@@ -21,6 +21,9 @@ namespace basalt::models::qwen4exp::backend_ext::cuda {
 void prompt_arithmetic(bool on);
 /// Whether they are in it.
 bool prompt_arithmetic();
+/// Whether they are in it and the GDN recurrence runs in chunks of 16 rows (backend_ext_gdn_chunk.hpp): the model asked
+/// (PromptProductsArgs::gdn_chunks), the card has FP16 tensor cores and no card of the run lacks them (fp32 not set).
+bool prompt_gdn_chunks();
 
 /// Whether prompt_product() takes this product now: the device is in the prompt arithmetic, prompt_products_op() readied it,
 /// and the format, the matrix and the row count suit it.

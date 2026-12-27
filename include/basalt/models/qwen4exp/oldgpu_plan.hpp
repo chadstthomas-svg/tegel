@@ -130,6 +130,9 @@ inline constexpr int64_t kPieceRows = 512;    ///< rows the dense stages take at
 /// it left where they were (docs/precision/qwen4-35b-a3b.md). Flash-Next keeps 16-bit codes until its own outputs are
 /// measured with 8.
 inline constexpr bool dense_rows_8bit(int64_t gdn_value_heads) { return gdn_value_heads == 32; }
+/// Whether a long prompt's GDN recurrence takes 16 rows at once on RTX cards: the 35B-A3B, for the same reason. Flash-Next
+/// keeps a row after the other until its own outputs are measured.
+inline constexpr bool gdn_in_chunks(int64_t gdn_value_heads) { return gdn_value_heads == 32; }
 inline constexpr int kStreamBlobs = 16;       ///< experts in a part of an upload or read buffer
 inline constexpr int kOwnParts = 3;           ///< parts of the upload buffer beside the experts' places
 inline constexpr int64_t kHistoryCells = 20480;   ///< of a layer's K/V on the card at least when the history lies in RAM

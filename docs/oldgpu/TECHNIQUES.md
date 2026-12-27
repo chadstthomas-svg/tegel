@@ -36,6 +36,7 @@ The last two are dense: they have no experts.
 | [14 Prompt attention on tensor cores](#14-prompt-attention-on-tensor-cores) (RTX) | yes | yes | yes | yes | yes | yes | yes |
 | [15 One read of the weights for a few rows](#15-one-read-of-the-weights-for-a-few-rows) | yes | yes | yes | yes | yes | yes | yes |
 | [16 Recurrence beside the next products](#16-recurrence-beside-the-next-products) | **COULD** | **COULD** | yes | **COULD** | - | **COULD** | - |
+| [25 Recurrence in chunks on tensor cores](#25-recurrence-in-chunks-on-tensor-cores) (RTX) | yes | **COULD** | **COULD** | - | - | **COULD** | - |
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
 | [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | **COULD** | - | - |
@@ -273,6 +274,19 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
 - **Where:** `gdp_pieces()` in `src/models/mistral5/oldgpu/stage.cpp` (ab4d0d320): it was 489 of 4,171 ms of a chunk there. Its gain alone was not
   measured. Same bits.
 - **Gap:** trace first. Nemotron's scan is a small part of a written token; its part of a chunk is unknown, as it is for Q4, FN and 27B.
+
+### 25 Recurrence in chunks on tensor cores
+- **What:** a delta-rule recurrence takes a row after the other, each a walk over the state. 16 rows can be solved at once: their
+  influence on each other is a 16 x 16 triangular system, and the state enters and leaves through products of 16 rows by the keys.
+  Those products run on the FP16 tensor cores with FP32 sums; the state stays FP32.
+- **When:** RTX cards, feeds in the prompt arithmetic (over 64 tokens). Not with a GTX card in the run, which keeps the row form on
+  every card. Changes the output, as 13 does: the rounding differs, and it depends on where the 16s begin.
+- **Where:** `src/models/qwen4exp/backend_ext_gdn_chunk.*`, chosen by `shape::gdn_in_chunks`. The chunked form is the one of
+  `src/kernels/cuda/gdn_prompt.cu` for newer cards, here with FP16 products of 8 values a step, which RTX 20 has.
+- **Measured:** the 35B-A3B's GDN of 512 rows, kernels alone: RTX 2070 SUPER 2,795 to 2,493 us, RTX 3070 1,807 to 1,459 us; against
+  the row form 2.9e-4 of the output's rms. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md).
+- **Gap:** Flash-Next has the kernels (3 value heads a key head are tested) and keeps the row form until its outputs are measured.
+  NemoChonk's and 27B's recurrences have other forms.
 
 ### 17 Short list of logits from the card
 - **What:** the card finds the highest logits. The host copies and searches these, not the whole vocabulary.

@@ -1,5 +1,6 @@
 // src/models/qwen4exp/backend_ext_prompt.cpp - see backend_ext_prompt.hpp.
 #include "models/qwen4exp/backend_ext_prompt.hpp"
+#include "models/qwen4exp/backend_ext_gdn_chunk.hpp"
 #include "models/qwen4exp/backend_ext_gemm.hpp"
 #include "models/qwen4exp/backend_ext_prompt_qsa.hpp"
 
@@ -33,6 +34,7 @@ struct Products {
     int32_t* spans = nullptr;      ///< {0, r} for r <= rows, the row bounds of a single matrix
     int32_t* identity = nullptr;   ///< i for i < the most rows of a launch
     PromptProductsArgs size;
+    bool gdn_chunks = false;       ///< size.gdn_chunks on a card with FP16 tensor cores, when no card of the run lacks them
 
     ~Products() {
         for (void* p : {activations, static_cast<void*>(spans), static_cast<void*>(identity)})
@@ -91,6 +93,7 @@ void load_prompt(const Products& p) {
         tiles(e.down_fmt, e.n_embd, true);
     }
     load_block_kernels();
+    if (p.gdn_chunks) load_gdn_chunk();
     load_qsa_kernels(a.kv_mode);
     load_prompt_qsa(a.kv_mode, core::device_tensor_cores() && !a.fp32);
 }
@@ -112,6 +115,7 @@ Result prompt_products_op(backend::Device&, const PromptProductsArgs& args) {
 
     auto p = std::make_unique<Products>();
     p->size = args;
+    p->gdn_chunks = args.gdn_chunks && core::device_tensor_cores() && !args.fp32;
     const int64_t most = std::max<int64_t>(args.rows, args.items);
     std::vector<int32_t> spans(2 * static_cast<size_t>(args.rows + 1), 0), identity(static_cast<size_t>(most));
     for (int32_t r = 0; r <= args.rows; ++r) spans[2 * static_cast<size_t>(r) + 1] = r;
@@ -137,6 +141,11 @@ void prompt_arithmetic(bool on) {
 bool prompt_arithmetic() {
     const int device = device_here();
     return device >= 0 && in_prompt_arithmetic[static_cast<size_t>(device)];
+}
+
+bool prompt_gdn_chunks() {
+    const Products* p = prompt_arithmetic() ? products_here() : nullptr;
+    return p != nullptr && p->gdn_chunks;
 }
 
 bool prompt_covers(const detail::MatView& w, int64_t rows) {

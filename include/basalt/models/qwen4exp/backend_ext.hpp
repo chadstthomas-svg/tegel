@@ -360,12 +360,15 @@ struct GdnArgs {
     backend::Stream stream;
 };
 
-/// Scratch bytes GdnArgs::scratch needs for `rows` tokens (projections, gates and head outputs of every row).
+/// Scratch bytes GdnArgs::scratch needs for `rows` tokens: projections, gates and head outputs of every row, and for every
+/// 16 rows what a long prompt's recurrence keeps of each key head (8,192 bytes) and value head (1,152 bytes).
 inline constexpr uint64_t gdn_scratch_bytes(int64_t rows, int64_t conv_channels, int64_t v_heads, int64_t state_size) {
     const uint64_t v = static_cast<uint64_t>(v_heads) * static_cast<uint64_t>(state_size);
     const uint64_t floats = static_cast<uint64_t>(rows) *
                             (static_cast<uint64_t>(conv_channels) + 2 * v + 2 * static_cast<uint64_t>(v_heads));
-    return (floats * 4ull + 255ull) & ~255ull;
+    const uint64_t k_heads = (static_cast<uint64_t>(conv_channels) / static_cast<uint64_t>(state_size) - static_cast<uint64_t>(v_heads)) / 2;
+    const uint64_t chunks = (static_cast<uint64_t>(rows) + 15) / 16;
+    return ((floats * 4ull + 255ull) & ~255ull) + chunks * (k_heads * 8192ull + static_cast<uint64_t>(v_heads) * 1152ull);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -706,6 +709,7 @@ struct PromptProductsArgs {
     QsaKvMode kv_mode = QsaKvMode::F16;                               ///< QsaAttnPlan's, as is fp32
     bool fp32 = false;
     bool dense8 = false;   ///< dense products take their rows in 8-bit codes, not 16-bit ones
+    bool gdn_chunks = false;   ///< the GDN recurrence takes 16 rows at once on FP16 tensor cores, where every card has them
 };
 
 ///   out[i] = down_e @ (silu(gate_e @ x) * (up_e @ x))   for item i, the items grouped by expert.  A down matrix is read

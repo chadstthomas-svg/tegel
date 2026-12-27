@@ -1101,6 +1101,71 @@ void bench_prompt_hc(bool coarse) {
     free_all();
 }
 
+/// The recurrence of a long prompt, in chunks of 16 rows on the FP16 tensor cores, against the row form on the same
+/// products; rows fed in parts that end with a chunk leave the same bits.  `HK`, `HV`: key and value heads.
+void test_prompt_gdn(int HK, int HV) {
+    const int rows = 150, N = 2048, S = 128, V = HV * S, C = (2 * HK + HV) * S, K = 4, most = 2048;
+    const auto qkv = mat(QuantFormat::Q5_K, C, N), gate = mat(QuantFormat::Q5_K, V, N), out = mat(QuantFormat::Q8_0, N, V),
+               al = mat(QuantFormat::BF16, HV, N), be = mat(QuantFormat::BF16, HV, N), conv = mat(QuantFormat::F32, C, K, 0.5f);
+    std::vector<float> sa(static_cast<size_t>(HV));
+    for (float& f : sa) f = -0.05f - 0.01f * static_cast<float>(rng() % 10);
+    const std::vector<float> st0 = randn(static_cast<size_t>(S * HV * S + C * (K - 1)), 0.1f);
+    ext::GdnPlan p;
+    p.qkv = qkv->d, p.gate = gate->d, p.out = out->d, p.alpha = al->d, p.beta = be->d, p.conv = conv->d;
+    p.norm_w = dev(randn(S)), p.dt_bias = dev(randn(static_cast<size_t>(HV))), p.ssm_a = dev(sa);
+    p.n_embd = N, p.conv_channels = C, p.k_heads = HK, p.v_heads = HV, p.state_size = S, p.conv_kernel = K, p.eps = 1e-6f;
+    const uint64_t sb = ext::gdn_scratch_bytes(most, C, HV, S);
+    const size_t n = static_cast<size_t>(rows) * N;
+    const float* x = dev(randn(n));
+    float *y = dev_zero<float>(n), *state = dev(st0);
+    void* scr = dev_zero<uint8_t>(sb);
+    const auto feed = [&](int from, int count) {
+        ext::GdnArgs a;
+        a.x = x + static_cast<size_t>(from) * N, a.out = y + static_cast<size_t>(from) * N, a.state = state, a.rows = count;
+        a.scratch = {scr, sb}, a.stream = bstream();
+        run(ops->gdn_chunk(*device, p, a), "prompt gdn");
+    };
+    std::vector<float> ys[2], states[2];
+    const std::string name = "prompt gdn " + std::to_string(HK) + " x " + std::to_string(HV) + " heads";
+    for (const bool rowwise : {true, false}) {
+        ext::PromptProductsArgs sizes{most, most, 2560};
+        sizes.gdn_chunks = !rowwise;
+        if (!ops->prompt_products(*device, sizes).ok()) {
+            free_all();
+            return;
+        }
+        ext::cuda::prompt_arithmetic(true);
+        put(state, st0);
+        feed(0, rows);
+        ys[rowwise] = fetch(y, n), states[rowwise] = fetch(state, st0.size());
+        if (!rowwise) {
+            put(state, st0);
+            feed(0, 64), feed(64, rows - 64);
+            same(name, fetch(y, n), ys[0]);
+            same(name + " state", fetch(state, st0.size()), states[0]);
+        }
+        {
+            const int T = 512;
+            const float* wide = dev(randn(static_cast<size_t>(T) * N));
+            float* to = dev_zero<float>(static_cast<size_t>(T) * N);
+            ext::GdnArgs a;
+            a.x = wide, a.out = to, a.state = state, a.rows = T, a.scratch = {scr, sb}, a.stream = bstream();
+            std::printf("  bench %s, %d rows, %s: %9.1f us\n", name.c_str(), T, rowwise ? "a row after the other" : "chunks of 16 where the card has the cores",
+                        micros([&] { ops->gdn_chunk(*device, p, a); }, 10));
+        }
+        ext::cuda::prompt_arithmetic(false);
+    }
+    if (core::device_tensor_cores()) {
+        // the state, q and k enter the products in FP16
+        compare_rounded(name, ys[0], ys[1], 1e-7, 5e-3);
+        compare_rounded(name + " state", states[0], states[1], 1e-7, 5e-3);
+    } else {
+        bits(name, ys[0], ys[1]);
+        bits(name + " state", states[0], states[1]);
+    }
+    free_all();
+}
+
 void test_prompt_products(bool coarse) {
     const int rows = 130, cols = 2048, outs = 256, most = 2048;
     const bool covered = 10 * device->caps().cc_major + device->caps().cc_minor >= basalt::prefill::mmq::kLeastCc;
@@ -1918,6 +1983,8 @@ int main(int argc, char** argv) {
     test_qsa_attention(16, 2, 256, 75, true, true);
     test_qsa_select();
     for (const bool coarse : {false, true}) test_prompt_products(coarse);
+    test_prompt_gdn(16, 32);
+    test_prompt_gdn(8, 24);
     test_row_products();
     test_row_products_of_one_format();
     test_row_hc({QuantFormat::BF16, QuantFormat::BF16, QuantFormat::BF16}, false);
