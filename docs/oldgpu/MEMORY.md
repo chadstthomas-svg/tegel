@@ -42,7 +42,8 @@ more room for them.
 
 It runs, and how fast depends on the SSD. All 16.3 GiB of experts lie in RAM when about 21 GiB are free at the start; a 16 GB PC has
 about 13. Then a server first sets RAM aside for its conversations, and as many experts as fit in the rest are held. With 11 GB
-for the program, an 8 GB card has 4.3 GiB of the experts, the RAM 8.2, and 3.8 GiB stay on the SSD.
+for the program, an 8 GB card has 4.3 GiB of the experts, the RAM 8.2, and 3.8 GiB stay on the SSD. With 24 GB of RAM (21.5 GiB free) it
+wrote about 12 % slower than with more, with an 8 GB card imitated on a larger one (6ee00e193).
 
 - **A prompt or turn of more than 64 tokens** reads the ones it uses of those on the SSD, a long one nearly all, and again after every
   8,192 tokens of it. All 3.8 GiB take 4 seconds at 1,000 MB/s and 20 at 200 MB/s (calculated).
