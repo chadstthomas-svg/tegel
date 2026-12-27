@@ -1,8 +1,9 @@
 """The guided setup: check the PC, choose a model, download it, convert it, verify it, choose the settings, start.
 
-A model comes from the table (serve/setup_models.py) or from a Hugging Face link (serve/setup_link.py). `Setup` holds the steps and does all that is done; a face (the terminal in serve/setup_cli.py, the page in serve/setup_page.py) calls its
-methods and shows what `view()` says. Long steps run in one thread and can be stopped. There is no state file: an unfinished download is NAME.part, a file
-with its final name had the right checksum, and a pack is there only when it is whole."""
+A model comes from the table (serve/setup_models.py) or from a Hugging Face link (serve/setup_link.py). `Setup` holds the steps and does
+all that is done; a face (the terminal in serve/setup_cli.py, the page in serve/setup_page.py) calls its methods and shows what `view()`
+says. Long steps run in one thread and can be stopped. There is no state file: an unfinished download is NAME.part, a file with its final
+name had the right checksum, and a pack is there only when it is whole."""
 from __future__ import annotations
 
 import contextlib

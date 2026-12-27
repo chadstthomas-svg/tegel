@@ -64,7 +64,7 @@ BAD = {"another site": {"Origin": "https://evil.example"}, "another program on t
 
 @pytest.mark.parametrize("why", BAD)
 def test_a_post_that_is_not_from_the_page_does_nothing(page, why, tmp_path):
-    for action, given in (("begin", {"model": "qwen4/UD-IQ4_XS"}), ("start", {}), ("delete", {})):
+    for action, given in (("begin", {"model": "qwen4/UD-IQ4_XS"}), ("start", {}), ("delete", {}), ("look", {"link": "a/b"})):
         assert ask(page, "POST", f"/api/setup/{action}", given, **{**good(page), **BAD[why]})[0] == 403
     assert page.setup.view()["state"] == "choose" and not (tmp_path / "models").exists()
 
