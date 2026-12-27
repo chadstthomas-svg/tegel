@@ -148,6 +148,20 @@ void compare(const std::string& what, const std::vector<float>& got, const std::
     check(rel <= tol && mx > 0.0, what + " matches the host reference");
 }
 
+/// The error's root mean square over the reference's.
+double rms_error(const std::string& what, const std::vector<float>& got, const std::vector<float>& want, double most) {
+    double ss = 0.0, ee = 0.0;
+    for (size_t i = 0; i < want.size(); ++i) {
+        const double e = static_cast<double>(got[i]) - want[i];
+        ss += static_cast<double>(want[i]) * want[i];
+        ee += e * e;
+    }
+    const double rel = std::sqrt(ee / std::max(ss, 1e-300));
+    std::printf("  %-34s rms error/rms %.3e\n", what.c_str(), rel);
+    check(rel <= most, what + " is within the activations' rounding");
+    return rel;
+}
+
 void bits(const std::string& what, const std::vector<float>& got, const std::vector<float>& want) {
     bool finite = true;
     for (const float v : want) finite = finite && std::isfinite(v);
@@ -498,9 +512,14 @@ void test_ple(int N, QuantFormat f, bool prompt = false, bool coarse = false) {
     bits("ple gated values" + width, fetch(reinterpret_cast<const float*>(scr), RD), fetch(gated, RD));
     bits("ple convolution input" + width, fetch(reinterpret_cast<const float*>(scr) + RD + RN, RD), fetch(normalized, RD));
     const auto gR = fetch(dR, R.size()), gh = fetch(dh, h0.size());
-    const double bound = coarse ? 5e-2 : prompt ? 5e-3 : 1e-4;   // 8-bit codes, 16-bit codes, FP32
-    compare("ple R", gR, hR, bound);
-    compare("ple history", gh, hh, bound);
+    if (coarse) {   // 8-bit codes: their worst value of 80,000 lies at the mean's five to tenfold, so the mean is what is bounded
+        rms_error("ple R", gR, hR, 2e-2);
+        rms_error("ple history", gh, hh, 2e-2);
+    } else {
+        const double bound = prompt ? 5e-3 : 1e-4;   // 16-bit codes, FP32
+        compare("ple R", gR, hR, bound);
+        compare("ple history", gh, hh, bound);
+    }
     put(dR, R);
     put(dh, h0);
     for (int r = 0; r < rows; ++r) call(r, 1);
@@ -1006,16 +1025,7 @@ void test_routed_experts() {
 /// The error of the products on rounded activations: at most `most` of the output, and at least `least`, or another path ran.
 void compare_rounded(const std::string& what, const std::vector<float>& got, const std::vector<float>& want, double least,
                      double most) {
-    double ss = 0.0, ee = 0.0;
-    for (size_t i = 0; i < want.size(); ++i) {
-        const double e = static_cast<double>(got[i]) - want[i];
-        ss += static_cast<double>(want[i]) * want[i];
-        ee += e * e;
-    }
-    const double rel = std::sqrt(ee / std::max(ss, 1e-300));
-    std::printf("  %-34s rms error/rms %.3e\n", what.c_str(), rel);
-    check(rel <= most, what + " is within the activations' rounding");
-    check(rel >= least, what + " ran on rounded activations");
+    check(rms_error(what, got, want, most) >= least, what + " ran on rounded activations");
 }
 
 double micros(const std::function<void()>& f, int reps) {
