@@ -27,11 +27,16 @@ setup ends by itself after ten minutes without a page and without work.
 
 The numbers are calculated from the sizes of the model's parts, for the recommended context:
 
-- **VRAM:** everything but the experts, the conversation and the program's buffers. VRAM beyond that holds experts, and RAM then needs less.
+- **VRAM:** the model without its experts, the conversation, and the program's buffers. VRAM beyond that holds experts, and RAM then needs
+  less.
 - **RAM:** the experts that are not in VRAM, and 4 GB beside them: 2 GB for the program and 2 GB that it leaves free. It is compared with what
   is free now, so closing other programs can change the answer.
-- **Does not fit in RAM:** the model runs, and reads the missing experts from the SSD. **Does not fit in VRAM:** a model without experts runs, and
-  computes a part of its layers from RAM. Both are slower. If even that is not enough, the size cannot be chosen.
+- **Slower: ... read from the SSD:** the experts do not all fit in RAM, and the missing ones are read when they are needed.
+- **Slower: ... run from RAM:** a model without experts does not fit in VRAM, and a part of its layers is computed from RAM.
+- **Does not fit:** even that is not enough, and the size cannot be chosen. About 0.6 GB of each card count as taken by the driver and a desktop.
+
+Qwen4-35B-A3B also has an n-gram table that stays in the file: 11 GB in the two smaller sizes, 20 GB in the others. A token waits for its
+rows unless RAM has kept them. So the larger sizes are recommended only if RAM has room for the table too, though they fit without it.
 
 [What each model needs](oldgpu/MEMORY.md) has more on this.
 

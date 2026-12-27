@@ -1,14 +1,16 @@
 """The words of the guided setup, for the terminal and the page alike: pure functions over what `Setup.view()` holds."""
 from __future__ import annotations
 
+import math
 import subprocess
 from pathlib import PurePath
 
 GB = 1e9
 HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "download": "Getting the model", "convert": "Getting the model",
-            "verify": "Getting the model", "look": "Looking at Hugging Face", "inspect": "Getting the model", "settings": "How should it run?", "ready": "Tegel is set up", "start": "Starting Tegel",
-            "running": "Tegel is running", "failed": "That did not work"}
-STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "download", "convert", "verify"), "Settings": ("settings",), "Start": ("ready", "start", "running")}
+            "verify": "Getting the model", "look": "Looking at Hugging Face", "inspect": "Getting the model", "settings": "How should it run?",
+            "ready": "Tegel is set up", "start": "Starting Tegel", "running": "Tegel is running", "failed": "That did not work"}
+STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "download", "convert", "verify"), "Settings": ("settings",),
+          "Start": ("ready", "start", "running")}
 OWN = "Set the values yourself"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
         "button": "Look at it"}
@@ -51,42 +53,44 @@ def pc(pc: dict, models_dir: str) -> list[str]:
     if pc["ram_mib"]:
         out.append(f"{pc['ram_mib'] / 1024:.0f} GB of RAM, {(pc['ram_free_mib'] or 0) / 1024:.0f} GB free")
     if pc["disk_free_bytes"] is not None:
-        out.append(f"{gb(pc['disk_free_bytes'])} free for {models_dir}")
+        out.append(f"{gb(pc['disk_free_bytes'])} of disk free in {models_dir}")
     return out
 
 
-def memory(n: float) -> str:
-    """RAM and card memory as they are sold: a card with 8 GB has 8 GiB."""
+def memory(n: float, up: bool = False) -> str:
+    """RAM and card memory as they are sold: a card with 8 GB has 8 GiB. `up` rounds up, so that a need never looks like what is there."""
     n /= 1 << 30
+    if up:
+        n = math.ceil(n * 10) / 10 if n < 9.9 else math.ceil(n)
     return f"{n:.1f} GB" if n < 9.95 else f"{n:.0f} GB"
 
 
-def need(f: dict) -> str:
-    """What a size takes and whether it fits; `f` is setup_models.fit's answer."""
-    how, over = f["verdict"], memory(f["over"])
-    if how == "vram":
-        return f"Does not fit: needs {memory(f['vram'])} of VRAM"
-    takes = f"Takes about {memory(f['total'])} of RAM and VRAM together" if "total" in f else f"Takes {memory(f['vram'])} of VRAM and {memory(f['ram'])} of RAM"
-    return takes + ". " + {
-        "fits": "Fits",
-        "together": f"Does not fit: {memory(f.get('free', 0))} are free",
-        "ssd": f"Does not fit in RAM, {memory(f['ram_free'])} are free: about {over} are read from the SSD, which is slower",
-        "mlp": f"Does not fit in VRAM: about {over} run from RAM, which is slower",
-        "ram": f"Does not fit: {memory(f['ram_free'])} of RAM are free",
-        "disk": f"Does not fit on the disk: needs {gb(f['disk'])}, {gb(f['disk_free'] or 0)} are free"}[how]
+def takes(f: dict) -> str:
+    """What a size takes on this PC; `f` is setup_models.fit's answer. Nothing where it cannot run: the verdict has the number."""
+    if f["fit"] == "no":
+        return ""
+    return f"up to {memory(f['total'])} VRAM and RAM" if "total" in f else f"{memory(f['vram'])} VRAM, {memory(f['ram'])} RAM"
 
 
-def model(about: str, pick: dict) -> list[str]:
-    """What stands under a model's name; `pick`: its recommended size, else its smallest."""
-    return [about, f"{'Recommended: ' if pick['fit'] == 'good' else ''}{pick['title']}. {pick['need']}"]
+def verdict(f: dict) -> str:
+    over, cards = memory(f["over"]), ("the card's" if len(f["cards"]) == 1 else "the cards'") + f" {sum(f['cards'])} GB"
+    return {
+        "fits": "Should fit" if "total" in f else "Fits",
+        "together": f"May not fit: {memory(f.get('free', 0))} are free",
+        "ssd": f"Slower: {over} are read from the SSD",
+        "mlp": f"Slower: {over} run from RAM",
+        "vram": f"Does not fit: needs {memory(f.get('vram', 0), up=True)} VRAM, {memory(f['vram_free'])} of {cards} are usable",
+        "ram": f"Does not fit: needs {memory(f.get('ram', 0), up=True)} RAM, {memory(f['ram_free'])} are free",
+        "disk": f"Does not fit: needs {gb(f['disk'])} of disk, {gb(f['disk_free'] or 0)} are free"}[f["verdict"]]
 
 
 def link_about(repo: str) -> str:
     return f"From {repo.split('/')[0]} on Hugging Face"
 
 
-def header_says(need: str) -> str:
-    return f"The files' headers say more than their sizes. {need}. Nothing was downloaded. Try again to set it up all the same, or choose another size"
+def header_says(quant: str, takes: str, verdict: str) -> str:
+    return (f"The files of {quant} hold more than their size told: {takes}. {verdict}.\nNothing was downloaded. Try again to set it up all the "
+            "same, or choose another size")
 
 
 def size_title(quant: str, repo: str) -> str:
@@ -105,15 +109,16 @@ def licence(name: str | None) -> str:
 def download(m: dict, models_dir: str) -> str:
     if m["installed"]:
         return f"{m['name']} {m['quant']} is in {models_dir} already."
-    return f"Tegel downloads {gb(m['download_bytes'])} to {models_dir} and makes its own file of {'about ' if m['estimate'] else ''}{gb(m['pack_bytes'])} from it."
+    pack = f"{'about ' if m['estimate'] else ''}{gb(m['pack_bytes'])}"
+    return f"Downloads {gb(m['download_bytes'])} and makes a file of {pack} from it"
 
 
 def leftover(path: str, size: int) -> str:
     return f"An earlier conversion left an unfinished file of {gb(size)}: {path}. If no conversion is running, you can delete it."
 
 
-def delete(pack: str) -> str:
-    return f"{pack} is ready, and it holds what the downloaded files hold. Tegel does not need them any more."
+def delete(pack: str, models_dir: str) -> str:
+    return f"{pack} is ready.\nTegel does not need the downloaded files in {models_dir} any more:"
 
 
 def config_exists(config: str, another: str) -> dict:

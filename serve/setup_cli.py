@@ -7,26 +7,54 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
-import textwrap
 import time
 from pathlib import Path
 
-from serve import ROOT, doctor
+from serve import ROOT, doctor, setup_text as words
+from serve.util.console import RESET, color_on, palette
+
+FITS = {"good": "ok", "slow": "warn", "no": "warn"}     # the colour of a verdict
+BAR = 24
 
 
-def say(text: str = "", indent: int = 0) -> None:
-    width = min(shutil.get_terminal_size().columns, 110) - 1
-    pad = " " * indent
-    print("\n".join(textwrap.fill(line, width, initial_indent=pad, subsequent_indent=pad, break_long_words=False, break_on_hyphens=False)
-                    for line in text.split("\n")), flush=True)
+def paint(text: str, role: str | None) -> str:
+    return palette()[role] + text + RESET if role and color_on() else text
+
+
+def columns() -> int:
+    return min(shutil.get_terminal_size().columns, 110) - 1
+
+
+def say(*parts: str | tuple[str, str], indent: int = 0, hang: int | None = None) -> None:
+    """Prints the parts, each a text or (text, colour), as one text wrapped at words. `hang`: where its further lines begin."""
+    out, col, space = " " * indent, indent, ""
+    fresh = True                            # nothing stands on this line yet
+    for part in parts:
+        text, role = (part, None) if isinstance(part, str) else part
+        for word in re.findall(r"\n|[^\S\n]+|\S+", text):
+            if word == "\n":
+                out, col, space, fresh = out + "\n" + " " * indent, indent, "", True
+            elif word.isspace():
+                space += word
+            else:
+                if not fresh and col + len(space) + len(word) > columns():
+                    col = indent if hang is None else hang
+                    out, space = out + "\n" + " " * col, ""
+                out, col, space, fresh = out + space + paint(word, role), col + len(space) + len(word), "", False
+    print(out.rstrip(" "), flush=True)
+
+
+def head(text: str, role: str = "accent") -> None:
+    say("\n", (text, role), "\n")
 
 
 def ask(question: str) -> str:
-    print(f"{question} ", end="", flush=True)
+    print(paint(question, "label") + " ", end="", flush=True)
     answer = sys.stdin.readline()
     if not answer:                          # the terminal is gone: nobody answers any more
         raise KeyboardInterrupt
@@ -48,96 +76,122 @@ def number(question: str, count: int, default: int = 0) -> int:
         say(f"A number from 1 to {count}, please.")
 
 
-def progress_text(p: dict) -> str:
-    return f"{p['text']}{': ' if p['total'] else ', '}{p['numbers']}"
+def bar(p: dict) -> str:
+    """The numbers of a running step, with a bar where its end is known."""
+    if not p["total"]:
+        return "  " + p["numbers"]
+    full = BAR * p["done"] // p["total"]
+    numbers = p["numbers"][:columns() - BAR - 6]
+    return "  " + paint("[", "dim") + paint("=" * full, "accent") + " " * (BAR - full) + paint("] ", "dim") + numbers
 
 
 def follow(setup) -> dict:
     """Shows the running step until it has ended; what there is to show then."""
     live, said, shown = sys.stdout.isatty(), 0.0, ""
+
+    def ended(well: bool) -> None:              # the line of its numbers goes, and "done" stands behind its name
+        print("\r\x1b[K\x1b[A\r\x1b[K" + shown + ("  " + paint("done", "ok") if well else ""), flush=True)
     while not setup.wait(0.2):
         p = setup.view().get("progress")
         if p is None:
             continue
-        if p["text"] != shown:                      # a new step gets a line of its own
-            if live and shown:
-                print()
-            shown, said = p["text"], 0.0
         if live:
-            print("\r\x1b[K" + progress_text(p)[:shutil.get_terminal_size().columns - 1], end="", flush=True)
-        elif time.monotonic() - said >= 10:
-            said = time.monotonic()
-            print(progress_text(p), flush=True)
+            if (text := p["text"][:columns() - 8]) != shown:
+                if shown:
+                    ended(True)
+                shown = text
+                print(shown)
+            print("\r\x1b[K" + bar(p), end="", flush=True)
+        elif p["text"] != shown or time.monotonic() - said >= 10:
+            shown, said = p["text"], time.monotonic()
+            print(f"{shown}, {p['numbers']}", flush=True)
+    view = setup.view()
     if live and shown:
-        print("\r\x1b[K" + shown + ": done" if setup.view()["error"] is None else "")
-    return setup.view()
+        ended(view["error"] is None)
+    return view
 
 
 def show_pc(view: dict) -> None:
-    for line in view["pc"]["lines"] + [f"Note: {note}" for note in view["notes"]]:
-        say(line, 2)
+    for line in view["pc"]["lines"]:
+        say(line, indent=2)
+    for note in view["notes"]:
+        say(("Note: ", "warn"), note, indent=2)
+
+
+def item(i: int, *parts: str | tuple[str, str]) -> None:
+    say((f"{i:>2}", "accent"), "  ", *parts, indent=1, hang=5)
 
 
 def choose_model(view: dict) -> dict | None:
     """The chosen size of a model; None: it comes from a link."""
-    can = [m for m in view["models"] if m["size"]]
-    say(f"\n{view['heading']}\n")
+    can, cannot = ([m for m in view["models"] if bool(m["size"]) is runs] for runs in (True, False))
+    head(view["heading"])
     for i, m in enumerate(can, 1):
-        say(f"{i}. {m['name']}", 2)
-        for line in m["lines"]:
-            say(line, 5)
-    say(f"{len(can) + 1}. {view['link']['title']}", 2)
-    if cannot := [m for m in view["models"] if not m["size"]]:
-        say("\nNot on this PC:")
+        item(i, (m["name"], "label"), ("  " + m["about"], "secondary"))
+        say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n", indent=5)
+    item(len(can) + 1, (view["link"]["title"], "label"))
+    if cannot:
+        head("Not on this PC", "label")
         for m in cannot:
-            say(f"{m['name']}, {m['lines'][-1]}", 2)
-        say("For another disk: tegel setup --models-dir DIR", 2)
+            say((m["name"], "label"), f"  {m['title']}. ", (m["verdict"], "warn"), indent=5)
     for left in view["leftovers"]:
-        say(f"\nNote: {left}")
+        say("\n", ("Note: ", "warn"), left)
     print()
     found = next((i for i, m in enumerate(can) if m["id"] == view["found"]), 0)
-    chosen = number("Number", len(can) + 1, found)
+    chosen = number("Model", len(can) + 1, found)
     return choose_size(can[chosen]) if chosen < len(can) else None
 
 
 def choose_size(m: dict) -> dict:
-    sizes = [s for s in m["sizes"] if s["fit"] != "no"]
-    say(f"\n{m['name']}, {m['page']}\n{m['licence_text']}\n")
-    for i, s in enumerate(sizes, 1):
-        say(f"{i}. {s['title']}  ({s['size']})", 2)
-        say(s["need"], 5)
-    for s in m["sizes"]:
-        if s["fit"] == "no":
-            say(f"-  {s['title']}  ({s['size']})", 2)
-            say(s["need"], 5)
+    """Shows the sizes as a table; asks where there is a choice."""
+    can = [s for s in m["sizes"] if s["fit"] != "no"]
+    say("\n", (m["name"], "accent"), "\n", (f"{m['page']}\n{m['licence_text']}", "secondary"), "\n")
+    def takes(s: dict) -> str:                          # the numbers of the two memories below each other
+        vram, _, ram = s["takes"].partition(", ")
+        return f"{vram:>11}, {ram:>10}" if ram else s["takes"]
+    rows = [("Size", "Download", "Takes"), *((s["title"], "installed" if s["installed"] else words.gb(s["download_bytes"]), takes(s)) for s in m["sizes"])]
+    wide = [max(len(r[i]) for r in rows) for i in range(3)]
+    lines = [f"{a:<{wide[0]}}  {b:>{wide[1]}}  {c:<{wide[2]}}  " for a, b, c in rows]
+    hang = min(5 + len(lines[0]), columns() - 30)
+    say((lines[0], "secondary"), indent=5)
+    for s, line in zip(m["sizes"], lines[1:]):
+        mark = f"{can.index(s) + 1:>2}" if s in can else " -"
+        best = s["id"] == m["size"] and s["fit"] == "good" and len(can) > 1
+        say((mark, "accent"), "  " + line, (s["verdict"], FITS[s["fit"]]), (", recommended" if best else "", "secondary"), indent=1, hang=hang)
     print()
-    return sizes[number("Size", len(sizes), next(i for i, s in enumerate(sizes) if s["id"] == m["size"]))]
+    if len(can) == 1:
+        return can[0]
+    return can[number("Size", len(can), next(i for i, s in enumerate(can) if s["id"] == m["size"]))]
 
 
 def get_model(setup, view: dict) -> dict:
     """From the choice to a pack that is ready."""
     from serve.setup import SetupError
+    linked = None                               # the model a link has just brought: its sizes come next
     while view["state"] == "choose":
-        m = choose_model(view)
+        m = choose_size(linked) if linked else choose_model(view)
+        linked = None
         try:
             if m is None:
-                say(f"\n{view['link']['text']}.")
+                say(f"\n{view['link']['text']}.\n")
                 if not (link := ask("Link:")):
                     continue
                 setup.look(link)
             else:
                 if not m["installed"]:
-                    say(f"\n{m['download_text']}")
-                    if not yes("Start?", True):
+                    say("\n" + m["download_text"])
+                    if not yes("Start the download?", True):
                         continue
+                print()
                 setup.begin(m["id"])
         except SetupError as e:
-            say(str(e))
+            say("\n", (str(e), "warn"))
             view = setup.view()
             continue
         view = follow(setup)
         while view["state"] == "failed":
-            say(f"\n{view['heading']}: {view['error']}")
+            head(view["heading"], "err")
+            say(view["error"] + "\n", indent=2)
             if yes("Try again?", view["step"] != "inspect"):
                 try:
                     setup.retry()
@@ -147,6 +201,8 @@ def get_model(setup, view: dict) -> dict:
             else:
                 setup.back()
                 view = setup.view()
+        if m is None and view["state"] == "choose":
+            linked = next((x for x in view["models"] if x["id"] == view["found"] and x["size"]), None)
     return view
 
 
@@ -155,7 +211,8 @@ def offer_delete(setup, view: dict) -> None:
         return
     say(f"\n{view['delete_text']}\n")
     for file in view["can_delete"]:
-        say(file, 2)
+        say(file, indent=2)
+    print()
     if yes("Delete them?", False):
         say(f"Deleted, {words.gb(setup.delete_sources())}.")
 
@@ -170,7 +227,7 @@ def own_values(setup, preset: dict) -> dict:
             try:
                 setup.changed(preset["id"], {field["key"]: value})
             except SetupError as e:
-                say(f"{e}", 2)
+                say((str(e), "warn"), indent=2)
                 continue
             changes[field["key"]] = value
             break
@@ -180,13 +237,13 @@ def own_values(setup, preset: dict) -> dict:
 def choose_settings(setup, view: dict) -> None:
     from serve.setup import ConfigExists, SetupError
     presets = view["presets"]
-    say(f"\n{view['heading']}\n")
+    head(view["heading"])
     for i, p in enumerate(presets, 1):
-        say(f"{i}. {p['title']}", 2)
+        item(i, (p["title"], "label"))
         if p["text"]:
-            say(p["text"], 5)
-    print()
-    preset = presets[number("Number", len(presets))]
+            say((p["text"], "secondary"), indent=5)
+        print()
+    preset = presets[number("Settings", len(presets))]
     changes = own_values(setup, preset) if "details" in preset else {}
     existing = None
     while True:
@@ -194,34 +251,38 @@ def choose_settings(setup, view: dict) -> None:
             setup.save(preset["id"], changes, existing)
             return
         except ConfigExists as e:
-            say(f"\n{e}")
+            say(f"\n{e}\n")
             for i, answer in enumerate(("beside", "replace"), 1):
-                say(f"{i}. {view['config_exists'][answer]}", 2)
-            existing = ("beside", "replace")[number("Number", 2)]
+                item(i, view["config_exists"][answer])
+            print()
+            existing = ("beside", "replace")[number("Answer", 2)]
         except SetupError as e:
-            say(f"\n{e}")
+            say("\n", (str(e), "warn"))
             if "details" not in preset:
                 raise SystemExit(1) from None
             changes = own_values(setup, preset)
 
 
 def run(setup) -> int:
-    say("Tegel setup\n")
+    say("\n", ("Tegel setup", "accent"))
     setup.check()
     view = follow(setup)
     if view["state"] == "failed":
-        say(f"\n{view['heading']}:\n{view['error']}")
+        head(view["heading"], "err")
+        say(view["error"] + "\n", indent=2)
         return 1
+    print()
     show_pc(view)
     view = get_model(setup, view)
     offer_delete(setup, view)
     choose_settings(setup, view)
     view, command = setup.view(), [*setup.launch_command(), "--open"]
-    say(f"\n{view['later']['text']}\n")
-    print(f"  {view['later']['command']}\n", flush=True)
+    head(view["heading"], "ok")
+    say(view["later"]["text"] + "\n")
+    print("  " + paint(view["later"]["command"], "label") + "\n", flush=True)
     if not yes("Start it now?", True):
         return 0
-    say(f"When the model is loaded, the page opens: {view['url']}. Ctrl+C here ends Tegel.\n")
+    say(f"\nWhen the model is loaded, the page opens: {view['url']}. Ctrl+C here ends Tegel.\n")
     if os.name == "nt":                     # no exec there: this process waits for the server
         return subprocess.call(command)
     os.execv(command[0], command)

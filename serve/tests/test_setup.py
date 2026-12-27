@@ -88,17 +88,14 @@ def test_the_need_is_that_of_the_memory_page(name, vram, ram, longest):
 def test_what_fits_and_what_does_not():
     def fit(name, rep, needed=0, free=10**12):
         f = table.fit(by_id(name), rep, needed, free)
-        return f["fit"], words.need(f)
-    assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "Takes 3.2 GB of VRAM and 17 GB of RAM. Fits")
-    assert fit("nemochonk/UD-Q4_K_XL", report(G1660)) == (table.NO, "Does not fit: needs 5.8 GB of VRAM")
-    how, why = fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13))
-    assert how == table.SLOW and "Does not fit in RAM, 13 GB are free: about 4.1 GB are read from the SSD" in why
-    how, why = fit("muse/GSQ-RCO-IQ3_S", report(R3070))
-    assert how == table.SLOW and "Does not fit in VRAM: about 5.7 GB run from RAM" in why
+        return f["fit"], words.takes(f), words.verdict(f)
+    assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "3.2 GB VRAM, 17 GB RAM", "Fits")
+    assert fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13)) == (table.SLOW, "3.2 GB VRAM, 17 GB RAM", "Slower: 4.1 GB are read from the SSD")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "13 GB VRAM, 12 GB RAM", "Slower: 5.7 GB run from RAM")
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, R2070))[0] == table.GOOD
-    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "Takes 13 GB of VRAM and 12 GB of RAM. Does not fit: 6.0 GB of RAM are free")
-    how, why = fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9)
-    assert how == table.NO and why.endswith("Does not fit on the disk: needs 70 GB, 40 GB are free")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", "Does not fit: needs 5.6 GB VRAM, 5.4 GB of the card's 6 GB are usable")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", "Does not fit: needs 13 GB RAM, 6.0 GB are free")
+    assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
 
 
 def test_more_card_memory_takes_less_ram():
@@ -125,15 +122,18 @@ def test_what_the_program_does_not_run_is_not_offered():
 
 def test_the_size_to_preselect():
     def pick(rep, name="qwen4", disk=10**12):
-        sizes = [(m, table.fit(m, rep, 2 * table.download_bytes(m), disk)["fit"]) for m in table.load() if m["model"] == name]
+        sizes = [(m, table.fit(m, rep, 2 * table.download_bytes(m), disk)) for m in table.load() if m["model"] == name]
         return (table.recommended(sizes) or {}).get("quant")
     assert pick(report(R3070, ram=15.5, free=13)) == pick(report(R3070), disk=50 * 10**9) == "UD-IQ1_S"
-    assert pick(report(R3070, ram=23, free=21)) == "UD-IQ4_XS" and pick(report(R3070, ram=31, free=28)) == "UD-Q6_K" and pick(report(R3070)) == "Q8_0"
+    # the larger sizes have a larger n-gram table: they are recommended only where RAM has room for it too
+    assert pick(report(R3070, ram=23, free=21)) == pick(report(R3070, ram=31, free=28)) == "UD-IQ4_XS"
+    assert pick(report(R3070, ram=62, free=50)) == "UD-Q6_K" and pick(report(R3070, ram=62, free=58)) == "Q8_0"
     assert pick(report(R3070, ram=7, free=5)) == "UD-IQ1_S" and pick(report(R3070), disk=10**9) is None
     guess = {**by_id("qwen4/Q8_0"), "id": "guess"}
     del guess["memory"]
-    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), table.GOOD), (guess, table.GOOD)])["quant"] == "UD-IQ1_S"
-    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), table.SLOW), (guess, table.GOOD)]) == guess
+    good, slow = ({"fit": how, "ram": 0, "ram_free": 0} for how in (table.GOOD, table.SLOW))
+    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), good), (guess, good)])["quant"] == "UD-IQ1_S"
+    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), slow), (guess, good)]) == guess
     assert table.presets(by_id("qwen4/Q8_0"), [R3070])[0]["settings"]["max-context"] == 8192
     flash = by_id("flash-next/GSQ-RCO-IQ3_XXS")                                         # a longer context only where the card has room for it
     assert ["longer" in [p["id"] for p in table.presets(flash, [c])] for c in (R3070, G1660)] == [True, False]
@@ -367,7 +367,7 @@ def test_a_stopped_conversion_leaves_nothing_unfinished(pc, tmp_path):
     other.check()
     arrive(other, "choose")
     other.begin("qwen4/UD-IQ4_XS")
-    assert "another setup" in arrive(other, "failed")["error"]
+    assert "Another setup" in arrive(other, "failed")["error"]
     pc.cancel()
     assert pc.view()["state"] == "choose" and pc.view()["leftovers"] == []
     assert not (tmp_path / "models/p.basalt").exists()
@@ -392,7 +392,7 @@ def test_a_pack_that_differs_is_deleted_and_its_sources_stay(pc, tmp_path):
 def test_a_pc_without_a_card_is_told_so(pc, tmp_path):
     (tmp_path / "report").write_text(json.dumps({**report(), "checks": [{"id": "gpu", "status": "fail", "message": "no card"}]}))
     pc.check()
-    assert arrive(pc, "failed")["error"] == "no card" and "models" not in pc.view()
+    assert arrive(pc, "failed")["error"] == "No card" and "models" not in pc.view()
     with pytest.raises(guided.SetupError):
         pc.begin("qwen4/UD-IQ4_XS")
 

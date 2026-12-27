@@ -240,9 +240,9 @@ def test_from_a_link_to_the_settings(link_pc, site, tiny, tmp_path):
     link_pc.look("a/Tiny-GGUF")
     view = arrive(link_pc, "choose")
     model = view["models"][-1]
-    assert view["found"] == model["id"] == "a/Tiny-GGUF" and model["lines"][0] == "From a on Hugging Face"
+    assert view["found"] == model["id"] == "a/Tiny-GGUF" and model["about"] == "From a on Hugging Face"
     size = model["sizes"][0]
-    assert size["estimate"] and size["need"] == "Takes about 4.0 GB of RAM and VRAM together. Fits"
+    assert size["estimate"] and (size["takes"], size["verdict"]) == ("up to 4.0 GB VRAM and RAM", "Should fit")
     link_pc.begin(size["id"])
     view = arrive(link_pc, "settings")
     assert "memory" in link_pc.model and "estimate" not in link_pc.model
@@ -280,7 +280,7 @@ def test_a_header_that_says_more_than_the_size_is_told_before_the_download(link_
     link_pc.look("a/Tiny-GGUF")
     link_pc.begin(arrive(link_pc, "choose")["models"][-1]["sizes"][0]["id"])
     error = arrive(link_pc, "failed")["error"]
-    assert "about 2.0 GB run from RAM" in error and "Nothing was downloaded" in error
+    assert "Slower: 2.0 GB run from RAM" in error and "Nothing was downloaded" in error
     link_pc.retry()                                                         # told once, it goes on
     arrive(link_pc, "settings")
 

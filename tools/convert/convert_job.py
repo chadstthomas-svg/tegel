@@ -123,8 +123,8 @@ class DryWriter:
 def print_plan(size: int, layout: bytes, experts: int, tensors: dict[str, int]) -> None:
     """The plan as one line of JSON, for `tegel setup`: the pack's bytes, the types of its experts, each [gate, up, down] once (an
     expert without a gate has its up rows' type twice), and the bytes of what it holds: `experts`; `card`, the tensors that lie on
-    the card; `mlp`, those of them that a dense model can run from RAM; `table`, the token table in RAM. The n-gram table stays in
-    the file and is not counted."""
+    the card; `mlp`, those of them that a dense model can run from RAM; `table`, the token table in RAM; `ngram`, the n-gram table,
+    which stays in the file."""
     types = set()
     for line in layout.decode().splitlines():
         if not line.startswith("#"):
@@ -134,7 +134,7 @@ def print_plan(size: int, layout: bytes, experts: int, tensors: dict[str, int]) 
     def held(names):
         return sum(n for name, n in tensors.items() if re.match(names, name))
     memory = {"card": held(r"(?!token_embd(\.|$)|per_layer_token_embd)"), "table": held(r"token_embd(\.|$)"), "experts": experts,
-              "mlp": 0 if experts else held(r"blk\.\d+\.ffn_(up|down|gate)\.")}
+              "mlp": 0 if experts else held(r"blk\.\d+\.ffn_(up|down|gate)\."), "ngram": held("per_layer_token_embd")}
     print("plan: " + json.dumps({"bytes": size, "expert-types": sorted(types), "memory": memory}))
 
 

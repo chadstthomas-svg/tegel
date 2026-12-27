@@ -1,5 +1,7 @@
 """`tegel setup` in the terminal, over the stand-ins of test_setup."""
 import json
+import os
+import re
 
 from serve import setup_cli
 from serve.tests.test_setup import hub, pc, posix  # noqa: F401 - fixtures
@@ -8,18 +10,41 @@ from serve.tests.test_setup import hub, pc, posix  # noqa: F401 - fixtures
 @posix
 def test_the_terminal_asks_and_starts(pc, tmp_path, monkeypatch, capsys):
     (tmp_path / "basalt_config.json").write_text("mine")
-    answers = iter(["x", "1", "", "", "", "4", "16k", "16384", "", "", "", "", "", "", ""])
+    answers = iter(["x", "1", "", "", "4", "16k", "16384", "", "", "", "", "", "", ""])
     started = []
     monkeypatch.setattr(setup_cli, "ask", lambda q: next(answers))
     monkeypatch.setattr(setup_cli.os, "execv", lambda path, words: started.append(words))
     setup_cli.run(pc)
     shown = capsys.readouterr().out
     shown = " ".join(shown.split())
-    assert "a whole number from 2,048" in shown and "RTX 3070, 8 GB" in shown and "A number from 1 to 2" in shown and "Recommended: UD-IQ4_XS by a. Takes 3.2 GB of VRAM and 17 GB of RAM. Fits" in shown
+    assert "a whole number from 2,048" in shown and "RTX 3070, 8 GB" in shown
+    assert "A number from 1 to 2" in shown and "UD-IQ4_XS by a: 3.2 GB VRAM, 17 GB RAM. Fits" in shown
     assert (tmp_path / "models/sub/0").exists()                             # Enter alone deletes nothing
     assert (tmp_path / "basalt_config.json").read_text() == "mine"          # nor does it replace the settings
     assert json.loads((tmp_path / "basalt_config-2.json").read_text())["models"][0]["max-context"] == 16384
     assert started and started[0][3] == str(tmp_path / "basalt_config-2.json")
+
+
+@posix
+def test_the_downloads_are_deleted_after_a_yes(pc, tmp_path, monkeypatch, capsys):
+    pc.check()
+    pc.wait()
+    pc.begin("qwen4/UD-IQ4_XS")
+    pc.wait()
+    monkeypatch.setattr(setup_cli, "ask", lambda q: "y")
+    setup_cli.offer_delete(pc, pc.view())
+    assert "Deleted, 1 MB." in capsys.readouterr().out and not (tmp_path / "models/sub/0").exists()
+
+
+def test_text_is_wrapped_at_words_and_coloured_after_that(monkeypatch, capsys):
+    monkeypatch.setattr(setup_cli.shutil, "get_terminal_size", lambda: os.terminal_size((20, 40)))
+    setup_cli.say(("Name", "label"), "  three little words", ("\nand one", "ok"), indent=2, hang=4)
+    plain = capsys.readouterr().out
+    assert plain == "  Name  three\n    little words\n  and one\n"
+    monkeypatch.setattr(setup_cli, "color_on", lambda: True)
+    setup_cli.say(("Name", "label"), "  three little words", ("\nand one", "ok"), indent=2, hang=4)
+    coloured = capsys.readouterr().out
+    assert "\x1b[" in coloured and re.sub(r"\x1b\[[0-9;]*m", "", coloured) == plain
 
 
 def test_without_a_terminal_it_says_so(monkeypatch, capsys):
@@ -39,9 +64,9 @@ def test_a_link_in_the_terminal(pc, monkeypatch, capsys):
             raise setup_fetch.FetchError("nothing there")
         return [{**known[0], "model": "a/b", "name": "Linked"}]
     monkeypatch.setattr(setup_link, "look", look)
-    answers = iter(["2", "", "2", "http://evil", "2", "a/b", "y", "", "", "", "", "1", "n"])
+    answers = iter(["2", "", "2", "http://evil", "2", "a/b", "y", "", "", "", "1", "n"])
     monkeypatch.setattr(setup_cli, "ask", lambda q: next(answers))
     setup_cli.run(pc)
     shown = capsys.readouterr().out
-    assert "This is no link" in shown and "nothing there" in shown and "Linked" in shown and [w["repo"] for w in asked] == ["a/b", "a/b"]
+    assert "This is no link" in shown and "Nothing there" in shown and "Linked" in shown and [w["repo"] for w in asked] == ["a/b", "a/b"]
     assert next(answers, None) is None and pc.view()["state"] == "ready"

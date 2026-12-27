@@ -39,11 +39,15 @@ def pack_name(path: str) -> str:
     return re.sub(r"(-\d{5}-of-\d{5})?\.gguf$", "", path.rsplit("/", 1)[-1]) + ".basalt"
 
 
-def recommended(sizes: list[tuple[dict, str]]) -> dict | None:
-    """The size to preselect, of (entry, fit) from the smallest to the largest: the largest that fits, else the smallest that runs.
-    A size whose need is only guessed from its files' size comes after those with a known one."""
-    good = [m for m, how in reversed(sizes) if how == GOOD]
-    return next((m for m in good if "memory" in m), None) or next(iter(good), None) or next((m for m, how in sizes if how == SLOW), None)
+def recommended(sizes: list[tuple[dict, dict]]) -> dict | None:
+    """The size to preselect, of (entry, what fit() says) from the smallest to the largest: the largest that fits, else the smallest that
+    runs. The n-gram table stays in the file, and every token waits for its rows where RAM has no room to keep them: a size with a larger
+    table than the smallest one's must leave room for it. A size whose need is only guessed comes after those with a known one."""
+    good = [(m, f) for m, f in reversed(sizes) if f["fit"] == GOOD]
+    known = [(m, f) for m, f in good if "memory" in m]
+    least = min((m["memory"]["ngram"] for m, _ in known), default=0)
+    return (next((m for m, f in known if m["memory"]["ngram"] <= least or f["ram"] + m["memory"]["ngram"] <= f["ram_free"]), None)
+            or next((m for m, _ in good), None) or next((m for m, f in sizes if f["fit"] == SLOW), None))
 
 
 def runs(model: dict, report: dict) -> bool:
@@ -105,7 +109,8 @@ def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> d
     others are read from the SSD."""
     cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
     room = sum(map(free_vram, cards))
-    out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0}
+    out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0, "vram_free": room,
+           "cards": [round((c.get("vram_mib") or 0) / 1024) for c in cards]}
 
     def answer(how, verdict, **more):
         if disk_free is not None and disk_needed > disk_free and how != NO:
@@ -144,10 +149,10 @@ def presets(model: dict, cards: list[dict]) -> list[dict]:
             "text": f"A chat can have {context['recommended']:,} tokens"}]
     if "longer" in context and vram(model, cards, context["longer"]) <= sum(map(free_vram, cards)):
         out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": context["longer"]},
-                    "text": f"Up to {context['longer']:,} tokens, for long documents and code. A long chat takes card memory and gets slower"})
+                    "text": f"Up to {context['longer']:,} tokens, for long documents and code. The longer a chat, the slower"})
     out.append({"id": "roomy", "title": "Leave room for other programs",
                 "settings": {**base, "max-context": small, "vram-reserve-mib": 1024, "idle-unload": 600},
-                "text": f"{small:,} tokens, 1 GiB of each card stays free, and the model leaves the memory after 10 minutes without a question"})
+                "text": f"{small:,} tokens, keeps 1 GB of each card free, unloads after 10 minutes without a question"})
     return out
 
 

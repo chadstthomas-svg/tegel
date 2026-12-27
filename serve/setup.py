@@ -223,7 +223,7 @@ class Setup:
     def view(self) -> dict:
         """Everything there is to show, as JSON types."""
         state = self.state
-        out = {"state": state, "step": self.step, "error": self.error, "models_dir": str(self.models_dir), "config": str(self.config),
+        out = {"state": state, "step": self.step, "error": self.error and self.error[0].upper() + self.error[1:], "models_dir": str(self.models_dir), "config": str(self.config),
                "heading": words.heading(state, self.step), "stages": words.stages(state, self.step),
                "notes": [c["message"] for c in self.report.get("checks", []) if c["id"] in (*NEEDED, "wsl") and c["status"] != "ok"]}
         if self.report:
@@ -246,8 +246,8 @@ class Setup:
         if state == DOWNLOAD:
             out["hint"] = words.GOES_ON
         if state == SETTINGS:
-            out["can_delete"] = [f"{p} ({words.gb(p.stat().st_size)})" for p in self._deletable()]
-            out["delete_text"] = words.delete(self.model["pack"])
+            out["can_delete"] = [f"{p.relative_to(self.models_dir).as_posix()} ({words.gb(p.stat().st_size)})" for p in self._deletable()]
+            out["delete_text"] = words.delete(self.model["pack"], str(self.models_dir))
             out["presets"] = [{k: p[k] for k in ("id", "title", "text")} for p in table.presets(self.model, self._cards())]
             out["presets"].append({"id": OWN, "title": words.OWN, "text": "",
                                    "details": table.details(self.model, self._cards(), self._settings(OWN))})
@@ -324,7 +324,7 @@ class Setup:
         self.found = [self.model if m["id"] == self.model["id"] else m for m in self.found]
         self._refuse(self.model)
         if (now := self._fit(self.model))["fit"] != guessed == table.GOOD:
-            raise SetupError(words.header_says(words.need(now)))
+            raise SetupError(words.header_says(self.model["quant"], words.takes(now), words.verdict(now)))
 
     def _prepare(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -496,7 +496,7 @@ class Setup:
 
     def _refuse(self, model: dict) -> None:
         if (fit := self._fit(model))["fit"] == table.NO:
-            raise SetupError(f"{model['name']} {model['quant']} cannot be set up here. {words.need(fit)}")
+            raise SetupError(f"{model['name']} {model['quant']} cannot be set up here. {words.verdict(fit)}")
 
     def _models(self) -> list[dict]:
         """What this program runs of the table, and what is behind the link."""
@@ -507,22 +507,22 @@ class Setup:
         out = []
         for name in dict.fromkeys(m["model"] for m in self._models()):
             entries = sorted((m for m in self._models() if m["model"] == name), key=table.download_bytes)
-            sizes = [self._size(m) for m in entries]
-            pick = table.recommended([(m, s["fit"]) for m, s in zip(entries, sizes)])
+            fits = [self._fit(m) for m in entries]
+            sizes = [self._size(m, f) for m, f in zip(entries, fits)]
+            pick = table.recommended(list(zip(entries, fits)))
             first = next(s for s in sizes if s["id"] == (pick or entries[0])["id"])
             source = entries[0]["source"]
-            out.append({"id": name, "name": entries[0]["name"], "size": pick and pick["id"], "sizes": sizes, "fit": first["fit"],
+            out.append({"id": name, "name": entries[0]["name"], "about": entries[0]["about"], "size": pick and pick["id"], "sizes": sizes,
                         "page": f"{fetching.HUB}/{source['repo']}", "licence_text": words.licence(source.get("licence")),
-                        "lines": words.model(entries[0]["about"], first)})
+                        **{k: first[k] for k in ("title", "fit", "takes", "verdict")}})
         rank = (table.GOOD, table.SLOW, table.NO)
         return sorted(out, key=lambda m: len(rank) if self.found and m["id"] == self.found[0]["model"] else rank.index(m["fit"]))
 
-    def _size(self, model: dict) -> dict:
-        fit = self._fit(model)
-        row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "fit": fit["fit"],
-               "need": words.need(fit), "installed": self._pack(model).exists(), "estimate": bool(model.get("estimate")), "download_bytes": table.download_bytes(model),
-               "pack_bytes": model["pack-bytes"]}
-        return {**row, "title": words.size_title(model["quant"], model["source"]["repo"]), "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
+    def _size(self, model: dict, fit: dict) -> dict:
+        row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model["quant"], model["source"]["repo"]),
+               "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": self._pack(model).exists(),
+               "estimate": bool(model.get("estimate")), "download_bytes": table.download_bytes(model), "pack_bytes": model["pack-bytes"]}
+        return {**row, "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
 
 
 def end(child: subprocess.Popen) -> None:

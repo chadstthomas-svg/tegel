@@ -38,18 +38,19 @@
     const all = rows.map(r => {
       const input = el("input", { type: "radio", name, value: r.id, checked: r.id === ticked[name], disabled: !!r.off, onchange: () => { ticked[name] = r.id; mark(); } });
       const more = r.more ? el("div", { className: "more" }, ...r.more) : null;
-      return { r, more, row: el("div", { className: r.off ? "row off" : "row" }, el("label", {}, input, el("span", { className: "t" }, el("b", { textContent: r.title }), r.side), el("span", { className: "s" }, ...r.below)), more) };
+      return { r, more, row: el("div", { className: r.off ? "row off" : "row" }, el("label", {}, input, el("span", { className: "t" }, el("span", {}, el("b", { textContent: r.title }), r.tag ? el("i", { className: "tag", textContent: r.tag }) : null), r.side), el("span", { className: "s" }, ...r.below)), more) };
     });
     const mark = () => all.forEach(({ r, more }) => { if (more) more.hidden = r.id !== ticked[name]; });
     mark();
     return el("div", { className: "choice", role: "radiogroup" }, ...all.map(x => x.row));
   }
   const LINK = "link";
-  const need = (x, text) => el("p", { className: x.fit === "good" ? "" : "but", textContent: text });
+  const need = x => el("p", {}, x.takes ? x.takes + ". " : null, el("span", { className: x.fit === "good" ? "fits" : "but", textContent: x.verdict }));
   const num = text => el("span", { className: "num", textContent: text });
   function sizes(m) {
-    return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.title, off: s.fit === "no", side: num(s.size),
-      below: [need(s, s.need)],
+    const best = s => s.id === m.size && m.sizes.length > 1 && s.fit === "good";
+    return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.title, tag: best(s) ? "Recommended" : "", off: s.fit === "no",
+      side: num(s.size), below: [need(s)],
       more: lines([s.download_text], "dl") })), m.size);
   }
 
@@ -59,12 +60,12 @@
       const link = el("input", { type: "text", className: "link", value: typed, spellcheck: false, ariaLabel: v.link.text, oninput: () => { typed = link.value; } });
       const look = () => post("look", { link: link.value });
       link.onkeydown = e => { if (e.key === "Enter") look(); };
-      const rows = can.map(m => ({ id: m.id, title: m.name, below: [...lines([m.lines[0]]), need(m, m.lines[1])],
+      const rows = can.map(m => ({ id: m.id, title: m.name, below: [...lines([m.about]), el("div", { className: "brief" }, el("b", { textContent: m.title }), need(m))],
         more: [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
           sizes(m), bar(button("Set this model up", () => post("begin", { model: ticked["size " + m.id] })))] }));
       rows.push({ id: LINK, title: v.link.title, below: [], more: [...lines([v.link.text]), link, bar(button(v.link.button, look))] });
       return [pc(v), choice("model", rows),
-        cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), ": " + m.lines[1]))) : null,
+        cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title + ". " + m.verdict))) : null,
         ...lines(v.leftovers, "note")];
     },
     settings(v) {
