@@ -230,7 +230,7 @@ class Setup:
     def view(self) -> dict:
         """Everything there is to show, as JSON types."""
         state = self.state
-        out = {"state": state, "step": self.step, "error": self.error and self.error[0].upper() + self.error[1:], 
+        out = {"state": state, "step": self.step, "error": self.error and self.error[0].upper() + self.error[1:],
                "models_dir": str(self.models_dir), "config": str(self.config),
                "heading": words.heading(state, self.step), "stages": words.stages(state, self.step),
                "notes": [c["message"] for c in self.report.get("checks", []) if c["id"] in (*NEEDED, "wsl") and c["status"] != "ok"]}
