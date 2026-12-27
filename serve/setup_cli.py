@@ -1,6 +1,6 @@
 """Set Tegel up by questions: check this PC, choose a model, download and convert it, choose the settings, start the server.
 
-    tegel setup [--models-dir DIR] [--config FILE]
+    tegel setup [--models-dir DIR] [--config FILE] [--web]
 
 An answer in [brackets] is what Enter alone gives. Ctrl+C stops at any time; an unfinished download goes on the next time."""
 from __future__ import annotations
@@ -216,8 +216,8 @@ def main(argv: list[str]) -> int:
     for key, entry in flag_table.load()["setup"].items():
         ap.add_argument(f"--{key}", **parser_arguments(key, entry))
     a = ap.parse_args(argv)
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("tegel setup: error: it asks questions: start it in a terminal", file=sys.stderr)
+    if not a.web and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("tegel setup: error: it asks questions: start it in a terminal, or with --web in the browser", file=sys.stderr)
         return 2
     from serve.setup import Setup
     here = Path(a.started_in)
@@ -230,10 +230,15 @@ def main(argv: list[str]) -> int:
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), ended)
     try:
+        if a.web:
+            import webbrowser
+            from serve import setup_page
+            return setup_page.run(setup, webbrowser.open)
         return run(setup)
     except KeyboardInterrupt:
-        setup.cancel()
-        print("\nStopped. What was downloaded stays: start tegel setup again to go on.", flush=True)
+        running = setup.state == "running"
+        setup.close()
+        print("\nStopped." + ("" if running else " What was downloaded stays: start tegel setup again to go on."), flush=True)
         return 130
 
 

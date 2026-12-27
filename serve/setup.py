@@ -207,7 +207,7 @@ class Setup:
         """Everything there is to show, as JSON types."""
         state = self.state
         out = {"state": state, "step": self.step, "error": self.error, "models_dir": str(self.models_dir), "config": str(self.config),
-               "heading": words.heading(state, self.step),
+               "heading": words.heading(state, self.step), "stages": words.stages(state, self.step),
                "notes": [c["message"] for c in self.report.get("checks", []) if c["id"] in (*NEEDED, "wsl") and c["status"] != "ok"]}
         if self.report:
             free = self._disk_free()

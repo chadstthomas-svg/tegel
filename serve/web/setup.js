@@ -1,0 +1,123 @@
+"use strict";
+/* The setup's page: shows what /api/setup says and posts the choices. Every sentence and every decision comes from serve/setup.py;
+   here are only the elements, the buttons' names and what is ticked. A load of the page changes nothing on the server. */
+(function () {
+  const TOKEN = document.querySelector('meta[name="setup-token"]').content;
+  const $ = id => document.getElementById(id);
+  let shown = "", timer = 0, ticked = {};
+
+  function el(tag, props, ...inside) {
+    const e = Object.assign(document.createElement(tag), props);
+    e.append(...inside.filter(x => x != null));
+    return e;
+  }
+  const lines = (texts, name) => texts.map(text => el("p", { className: name || "", textContent: text }));
+  function button(text, act, quiet) { return el("button", { type: "button", className: quiet ? "btn q" : "btn", textContent: text, onclick: act }); }
+  const bar = (...buttons) => el("div", { className: "acts" }, ...buttons);
+
+  async function post(action, values) {
+    refuse("");
+    document.querySelectorAll("#step button").forEach(b => { b.disabled = true; });
+    let answer = null;
+    try {
+      const r = await fetch("api/setup/" + action, { method: "POST", headers: { "Content-Type": "application/json", "X-Setup-Token": TOKEN }, body: JSON.stringify(values || {}) });
+      answer = await r.json();
+      if (r.ok) { show(answer); return null; }
+      refuse(answer.exists ? "" : answer.error);
+    } catch (_) { gone(true); }
+    document.querySelectorAll("#step button").forEach(b => { b.disabled = false; });
+    return answer;
+  }
+  function refuse(text) { $("refused").hidden = !text; $("refused").textContent = text; }
+  function gone(is) { $("gone").hidden = !is; }
+
+  // a list to choose one from: the row's radio button, its title, what stands at the right, and what stands below
+  function choice(name, rows) {
+    if (!rows.some(r => r.id === ticked[name])) ticked[name] = rows[0].id;
+    return el("div", { className: "choice", role: "radiogroup" }, ...rows.map(r => {
+      const input = el("input", { type: "radio", name, value: r.id, checked: r.id === ticked[name], onchange: () => { ticked[name] = r.id; } });
+      return el("label", {}, input, el("span", { className: "t" }, el("b", { textContent: r.title }), r.side), el("span", { className: "s" }, ...r.below));
+    }));
+  }
+
+  const steps = {
+    choose(v) {
+      const can = v.models.filter(m => m.fit !== "no"), cannot = v.models.filter(m => m.fit === "no");
+      const rows = can.map(m => ({ id: m.id, title: m.name + " " + m.quant, side: el("span", { className: "num", textContent: m.size }),
+        below: [...lines(m.lines.slice(0, m.lines.length - m.why.length)), ...lines(m.lines.slice(m.lines.length - m.why.length), "but"),
+          el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " · " + m.licence_text), ...lines([m.download_text])] }));
+      return [pc(v), rows.length ? choice("model", rows) : null,
+        rows.length ? bar(button("Set this model up", () => post("begin", { model: ticked.model }))) : null,
+        cannot.length ? el("details", { open: !rows.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name + " " + m.quant }), ": " + m.why.join("; ")))) : null,
+        ...lines(v.leftovers, "note")];
+    },
+    settings(v) {
+      const own = v.presets.find(p => p.details), inputs = {};
+      const fields = el("div", { className: "fields" }, ...own.details.map(f => {
+        const input = f.choices ? el("select", {}, ...f.choices.map(c => el("option", { value: c, textContent: c, selected: c === f.value })))
+          : el("input", { type: "number", min: f.min, max: f.max, value: f.value });
+        inputs[f.key] = () => f.choices ? input.value : input.valueAsNumber;
+        return el("label", {}, el("span", { textContent: f.label }), input);
+      }));
+      const mark = () => { fields.hidden = ticked.preset !== own.id; };
+      const list = choice("preset", v.presets.map(p => ({ id: p.id, title: p.title, below: lines(p.text ? [p.text] : []) })));
+      list.addEventListener("change", mark);
+      mark();
+      const ask = el("div", { className: "box", hidden: true });
+      const save = async existing => {
+        const changes = {};
+        if (ticked.preset === own.id) for (const f of own.details) if (inputs[f.key]() !== f.value) changes[f.key] = inputs[f.key]();
+        const no = await post("save", { preset: ticked.preset, changes, existing });
+        if (no && no.exists) ask.hidden = false;
+      };
+      if (v.config_exists) ask.append(...lines([v.config_exists.text]), bar(button(v.config_exists.beside, () => save("beside")), button(v.config_exists.replace, () => save("replace"), true)));
+      const gguf = v.can_delete.length ? el("div", { className: "box" }, ...lines([v.delete_text]), ...lines(v.can_delete, "path"),
+        bar(button("Delete the downloaded files", () => post("delete"), true))) : null;
+      return [gguf, list, fields, bar(button("Save the settings", () => save(null)), button("Choose another model", () => post("back"), true)), ask];
+    },
+    ready(v) {
+      return [...lines([v.later.text]), el("pre", { textContent: v.later.command }), bar(button("Start Tegel", () => post("start")), button("Set up another model", () => post("back"), true))];
+    },
+    running(v) { return [el("p", {}, el("a", { href: v.url, textContent: v.url }))]; },
+    failed(v) {
+      return [el("pre", { className: "why", textContent: v.error }), ...lines(v.notes, "note"),
+        bar(button(v.step === "check" ? "Check again" : "Try again", () => post("retry")), v.step === "check" ? null : button("Go back", () => post("back"), true))];
+    },
+  };
+  function pc(v) { return el("div", { className: "pc" }, ...lines(v.pc.lines), ...lines(v.notes, "note")); }
+
+  function working(v) {
+    const p = v.progress, known = p && p.total;
+    const track = el("div", { className: known ? "track" : "track busy", role: "progressbar" }, el("i"));
+    if (known) { track.firstChild.style.width = 100 * p.done / p.total + "%"; track.ariaValueNow = Math.floor(100 * p.done / p.total); }
+    return [...lines(p ? [p.text] : []), track, ...lines(p ? [p.numbers] : [], "num"), ...lines(v.hint ? [v.hint] : [], "note"),
+      v.step === "check" ? null : bar(button("Stop", () => post("cancel"), true))];
+  }
+
+  function show(v) {
+    gone(false);
+    const now = [v.state, v.step, v.error, v.config, (v.can_delete || []).length].join("\n");
+    if (now !== shown || !steps[v.state]) {          // a step with choices is drawn once, so that nothing ticked or typed is lost
+      if (now !== shown) refuse("");
+      $("heading").textContent = v.heading;
+      $("stages").replaceChildren(...v.stages.map(s => el("li", { className: s.is, textContent: s.title, ariaCurrent: s.is === "now" ? "step" : null })));
+      if (steps[v.state] || now !== shown) $("step").replaceChildren(...(steps[v.state] || working)(v).filter(x => x));
+      else update(v);
+      shown = now;
+      if (v.state === "running") location.replace(v.url);
+    }
+    clearTimeout(timer);
+    timer = setTimeout(poll, steps[v.state] ? 3000 : 1000);
+  }
+  // the running step is redrawn around its button, so that a click on it is never lost
+  function update(v) {
+    const fresh = working(v).filter(x => x), acts = $("step").querySelector(".acts");
+    if (acts) fresh[fresh.length - 1] = acts;
+    $("step").replaceChildren(...fresh);
+  }
+  async function poll() {
+    try { show(await (await fetch("api/setup")).json()); }
+    catch (_) { gone(true); clearTimeout(timer); timer = setTimeout(poll, 3000); }
+  }
+  poll();
+})();

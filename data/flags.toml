@@ -813,6 +813,8 @@ models-dir.flag = {value = "DIR"}
 models-dir.help = "where the models are downloaded to (default: models in Tegel's own folder)"
 config.flag = {value = "FILE"}
 config.help = "the settings file to write (default: basalt_config.json in Tegel's own folder)"
+web.flag = {action = "switch"}
+web.help = "ask in the browser, on a page that only this PC can open, instead of in the terminal"
 engine-bin.flag = {hidden = true}
 started-in.flag = {hidden = true, default = "."}
 

@@ -8,6 +8,7 @@ GB = 1e9
 HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "download": "Getting the model", "convert": "Getting the model",
             "verify": "Getting the model", "settings": "How should it run?", "ready": "Tegel is set up", "start": "Starting Tegel",
             "running": "Tegel is running", "failed": "That did not work"}
+STAGES = {"This PC": ("check",), "Model": ("choose", "download", "convert", "verify"), "Settings": ("settings",), "Start": ("ready", "start", "running")}
 OWN = "Set the values yourself"
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
 
@@ -24,13 +25,19 @@ def heading(state: str, step: str) -> str:
     return "Tegel cannot run on this PC yet" if state == "failed" and step == "check" else HEADINGS[state]
 
 
+def stages(state: str, step: str) -> list[dict]:
+    """The four parts of the way, and which one is on: "done", "now" or "next"."""
+    now = next(i for i, states in enumerate(STAGES.values()) if (step if state == "failed" else state) in states)
+    return [{"title": title, "is": "done" if i < now else "now" if i == now else "next"} for i, title in enumerate(STAGES)]
+
+
 def progress(p: dict) -> str:
     """The numbers beside a progress line's text."""
     if not p["total"]:
         return duration(p["elapsed_s"])
     out = f"{gb(p['done'])} of {gb(p['total'])}, {100 * p['done'] // p['total']} %"
     if p["rate"]:
-        out += f", {p['rate'] / 1e6:.0f} MB/s"
+        out += f", {p['rate'] / 1e6:.{0 if p['rate'] >= 1e7 else 1}f} MB/s"
     return out + (f", {duration(p['left_s'])} left" if p["left_s"] else "")
 
 
