@@ -397,7 +397,7 @@ class Setup:
         return {**{k: model[k] for k in ("id", "name", "quant", "about", "doc")}, "fit": how, "why": why, "installed": self._pack(model).exists(),
                 "download_bytes": table.download_bytes(model), "pack_bytes": model["pack-bytes"], "disk_bytes": self._still_needed(model),
                 "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards),
-                "page": f"{fetching.HUB}/{model['source']['repo']}"}
+                "page": f"{fetching.HUB}/{model['source']['repo']}", "licence": model["source"].get("licence")}
 
 
 def end(child: subprocess.Popen) -> None:
