@@ -1,0 +1,419 @@
+"""The guided setup: check the PC, choose a model, download it, convert it, verify it, choose the settings, start.
+
+`Setup` holds the steps and does all that is done; a face (the terminal in serve/setup_cli.py) calls its methods and shows what
+`view()` says. Long steps run in one thread and can be stopped. There is no state file: an unfinished download is NAME.part, a file
+with its final name had the right checksum, and a pack is there only when it is whole."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from serve import ROOT, setup_fetch as fetching, setup_models as table
+from serve.engine import lifeline
+
+CONVERTER = ROOT / "tools" / "convert" / "convert.py"
+CHECK, CHOOSE, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, FAILED = (
+    "check", "choose", "download", "convert", "verify", "settings", "ready", "failed")
+WORKING = (CHECK, DOWNLOAD, CONVERT, VERIFY)
+NEEDED = ("driver", "gpu", "python")        # doctor's checks that end the setup when they fail
+DOCTOR_S = 120                              # seconds doctor gets
+RATE_S = 5                                  # the download's speed is the mean of so many seconds
+PORT, PORTS = 8080, 20                      # the server's port: the first free one from here on
+SPARE = 1 << 30                             # free disk kept beside what a model needs
+
+
+class SetupError(Exception):
+    """Why a step did not work, in words for the user."""
+
+
+class ConfigExists(SetupError):
+    """The settings were not written, since the file is there already and nobody agreed to replace it."""
+
+
+@contextlib.contextmanager
+def only_one(folder: Path):
+    """Two setups must not write the same files: the second one is refused."""
+    with open(folder / ".setup.lock", "a+b") as f:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SetupError(f"another setup is already working in {folder}") from None
+        yield                                   # closing the file gives the lock back
+
+
+class Progress:
+    """How far the running step is; `total` 0: not known, only the time that passed."""
+
+    def __init__(self, text: str, total: int = 0):
+        self.text, self.total, self.done, self.start = text, total, 0, time.monotonic()
+        self.marks: deque = deque([(self.start, 0)])
+
+    def step(self, n: int) -> None:
+        self.done += n
+        now = time.monotonic()
+        if now - self.marks[-1][0] >= 0.2:
+            self.marks.append((now, self.done))
+            while now - self.marks[0][0] > RATE_S and len(self.marks) > 2:
+                self.marks.popleft()
+
+    def view(self) -> dict:
+        (t0, b0), (t1, b1) = self.marks[0], self.marks[-1]
+        rate = (b1 - b0) / (t1 - t0) if t1 - t0 >= 1 else None
+        left = (self.total - self.done) / rate if rate and self.total else None
+        return {"text": self.text, "done": self.done, "total": self.total, "rate": rate, "left_s": left,
+                "elapsed_s": time.monotonic() - self.start}
+
+
+class Setup:
+    def __init__(self, engine_bin: str, models_dir: Path, config: Path):
+        self.engine_bin, self.models_dir, self.config = engine_bin, Path(models_dir), Path(config)
+        self.state, self.step, self.error = CHECK, CHECK, None
+        self.report: dict = {}
+        self.model: dict | None = None
+        self.verified = False                   # this run compared the pack with its source files
+        self.progress: Progress | None = None
+        self.port = PORT
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ---- the steps, as a face calls them
+
+    def check(self) -> None:
+        """Asks doctor about this PC; ends in `choose` or `failed`."""
+        self._run(CHECK, self._check)
+
+    def begin(self, model_id: str) -> None:
+        """Gets the chosen model ready: ends in `settings`, in `failed`, or in `choose` after cancel()."""
+        if self.busy() or not self.report:
+            raise SetupError("the setup is not at this step")
+        model = next((m for m in table.load() if m["id"] == model_id), None)
+        if model is None:
+            raise SetupError("there is no such model")
+        how, why = self._fit(model)
+        if how == table.NO:
+            raise SetupError(f"{model['name']} {model['quant']} cannot be set up here: {'; '.join(why)}")
+        self.model, self.verified = model, False
+        self._run(DOWNLOAD, self._prepare)
+
+    def retry(self) -> None:
+        """The step that failed, once more."""
+        if self.state != FAILED:
+            raise SetupError("no step has failed")
+        self.check() if self.step == CHECK else self.begin(self.model["id"])
+
+    def cancel(self) -> None:
+        """Stops the running step. An unfinished download stays and goes on the next time. Only a server that has gone silent keeps
+        the step from ending at once: it is not waited for."""
+        self._stop.set()
+        self.wait(5)
+
+    def back(self) -> None:
+        """To the choice of a model again."""
+        if self.busy() or not self.report:
+            raise SetupError("the setup is not at this step")
+        self.state, self.model, self.error = CHOOSE, None, None
+
+    def delete_sources(self) -> int:
+        """Deletes the files the pack was made from and returns their bytes. Only after a comparison in this run; the face asks first."""
+        files = self._deletable()
+        if not files:
+            raise SetupError("nothing can be deleted: the pack has not been compared with its source files")
+        for path in files:
+            path.unlink()
+            fetching.part_of(path).unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # its folder goes when it is empty
+                if path.parent != self.models_dir:
+                    path.parent.rmdir()
+        return sum(f["bytes"] for f in self.model["source"]["files"])
+
+    def changed(self, preset: str, changes: dict) -> dict:
+        """The settings of a preset with a person's changes; SetupError names the value that is wrong."""
+        settings = self._settings(preset)
+        try:
+            return table.changed(settings, table.details(self.model, self._cards(), settings), changes)
+        except ValueError as e:
+            raise SetupError(str(e)) from None
+
+    def save(self, preset: str, changes: dict | None = None, replace: bool = False) -> None:
+        """Writes the settings, checked as `tegel config check` does. ConfigExists when there is a file and `replace` is not
+        given; the file it replaces stays beside it under another name."""
+        if self.state not in (SETTINGS, READY):
+            raise SetupError("the setup is not at this step")
+        settings = self.changed(preset, changes or {})
+        if self.config.exists() and not replace:
+            raise ConfigExists(f"{self.config} is there already")
+        self._write({"version": 2, "models": [{"model": self._pack_name(), "alias": self.model["name"].lower().replace(" ", "-"),
+                                               **{k: v for k, v in settings.items() if k != "port"}}],
+                     "server": {"port": settings["port"]}})
+        self.port = settings["port"]
+        self.state = READY
+
+    def another_config(self) -> Path:
+        """A name for the settings that is not taken."""
+        return next(p for i in range(2, 10000) if not (p := self.config.with_name(f"{self.config.stem}-{i}{self.config.suffix}")).exists())
+
+    def launch_command(self) -> list[str]:
+        return [self.engine_bin, "serve", "--config", str(self.config), "--open", "--python", sys.executable]
+
+    # ---- what a face shows
+
+    def busy(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Waits for the running step; whether it has ended."""
+        if self._thread is not None:
+            self._thread.join(timeout)
+        return not self.busy()
+
+    def view(self) -> dict:
+        """Everything there is to show, as JSON types."""
+        state = self.state
+        out = {"state": state, "step": self.step, "error": self.error, "models_dir": str(self.models_dir), "config": str(self.config),
+               "notes": [c["message"] for c in self.report.get("checks", []) if c["id"] in (*NEEDED, "wsl") and c["status"] != "ok"]}
+        if self.report:
+            free = self._disk_free()
+            ram = self.report.get("ram") or {}
+            out["pc"] = {"cards": [{"name": table.short_name(c), "vram_mib": c.get("vram_mib"), "usable": c in table.usable_cards(self.report)}
+                                   for c in self.report.get("gpus") or []],
+                         "ram_mib": ram.get("total_mib"), "ram_free_mib": ram.get("available_mib"), "disk_free_bytes": free}
+        if state in (CHOOSE, FAILED) and self.report.get("usable_gpus"):
+            out["models"] = [self._row(m) for m in table.load()]
+            out["leftovers"] = [{"path": str(p), "bytes": p.stat().st_size} for p in self._partials()]
+        if self.model:
+            out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
+        if state in WORKING and self.progress:
+            out["progress"] = self.progress.view()
+        if state == SETTINGS:
+            out["can_delete"] = [{"path": str(p), "bytes": p.stat().st_size} for p in self._deletable()]
+            out["presets"] = table.presets(self.model, self._cards())
+            for preset in out["presets"]:
+                settings = self._settings(preset["id"])
+                preset["details"] = table.details(self.model, self._cards(), settings)
+            out["config_exists"] = self.config.exists()
+        if state == READY:
+            out["url"] = f"http://127.0.0.1:{self.port}"
+        return out
+
+    # ---- inside
+
+    def _run(self, step: str, work) -> None:
+        if self.busy():
+            raise SetupError("a step is still running")
+        self._stop.clear()
+        self.state, self.step, self.error, self.progress = step, step, None, None
+
+        def body():
+            try:
+                work()
+            except fetching.Stopped:
+                self.state = CHOOSE if self.report else FAILED
+            except (SetupError, fetching.FetchError) as e:
+                self.state, self.error = FAILED, str(e)
+            except OSError as e:
+                self.state, self.error = FAILED, f"{e.filename or self.models_dir}: {e.strerror or e}"
+            except Exception as e:                      # a fault of the program: a face must not wait for ever
+                self.state, self.error = FAILED, f"{type(e).__name__}: {e}"
+        self._thread = threading.Thread(target=body, name="setup", daemon=True)
+        self._thread.start()
+
+    def _enter(self, step: str, text: str, total: int = 0) -> None:
+        self.progress = Progress(text, total)
+        self.state = self.step = step
+
+    def _check(self) -> None:
+        self.progress = Progress("Checking this PC")
+        run = subprocess.run([self.engine_bin, "doctor", "--json", "--models-dir", str(self.models_dir), "--python", sys.executable],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=DOCTOR_S)
+        try:
+            report = json.loads(run.stdout)
+            failed = [c["message"] for c in report["checks"] if c["id"] in NEEDED and c["status"] == "fail"]
+        except (ValueError, KeyError, TypeError):
+            raise SetupError(f"tegel doctor gave no report: {(run.stderr or run.stdout).strip()[-300:]}") from None
+        if failed:
+            raise SetupError("\n".join(failed))
+        self.report = report
+        self.state = CHOOSE
+
+    def _prepare(self) -> None:
+        model, source = self.model, self.model["source"]
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        with only_one(self.models_dir):
+            pack = self._pack()
+            made = not pack.exists()
+            if made:
+                need, free = self._still_needed(model), self._disk_free()
+                if free is not None and need > free:
+                    raise SetupError(f"{need / 1e9:.0f} GB of free disk are needed in {self.models_dir}, and {free / 1e9:.0f} GB are free")
+                self._download(source)
+                if source["kind"] == "gguf":
+                    self._convert(pack)
+            if source["kind"] == "gguf" and all(p.is_file() for p in self._sources()):
+                self._verify(pack, made)
+        self.port = free_port()
+        self.state = SETTINGS
+
+    def _download(self, source: dict) -> None:
+        files = list(zip(source["files"], self._sources()))
+        total = sum(f["bytes"] for f, _ in files)
+        base = 0
+        for i, (file, path) in enumerate(files):
+            name = f"{path.name} ({i + 1} of {len(files)})" if len(files) > 1 else path.name
+
+            def checking(on: bool, name=name, base=base, path=path):
+                have = 0 if on or not fetching.part_of(path).is_file() else fetching.part_of(path).stat().st_size
+                self._enter(DOWNLOAD, f"{'Checking' if on else 'Downloading'} {name}", total)
+                self.progress.done = base + have
+                self.progress.marks = deque([(self.progress.start, base + have)])
+            fetching.fetch(fetching.address(source, file), path, file["bytes"], file["sha256"], checking,
+                           lambda n: self.progress.step(n), self._stop.is_set)
+            base += file["bytes"]
+
+    def _words(self, pack: Path, what: str) -> list[str]:
+        """convert.py's arguments: `--out` makes the pack, `--verify` compares it."""
+        given = list(zip(self.model["source"]["files"], self._sources()))
+        first = next(p for f, p in given if "role" not in f)        # the other parts of a split model are found beside it
+        words = [what, str(pack), "--gguf", str(first)]
+        return words + [w for f, p in given if f.get("role") == "drafter" for w in ("--drafter", str(p))]
+
+    def _convert(self, pack: Path) -> None:
+        self._enter(CONVERT, f"Converting to {pack.name}", self.model["pack-bytes"])
+        before = set(self._partials())
+
+        def look():
+            new = [p for p in self._partials() if p not in before]
+            size = max((p.stat().st_size for p in new), default=0)
+            self.progress.step(min(size, self.progress.total) - self.progress.done)
+        try:
+            code, last = self._tool([*self._words(pack, "--out"), *self.model["convert"]], look)
+        finally:                                        # a stopped converter leaves its unfinished file
+            for p in self._partials():
+                if p not in before:
+                    p.unlink(missing_ok=True)
+        if code != 0 or not pack.is_file():
+            raise SetupError(f"the conversion did not work: {last}")
+
+    def _verify(self, pack: Path, made: bool) -> None:
+        self._enter(VERIFY, f"Comparing {pack.name} with the downloaded files")
+        code, last = self._tool(self._words(pack, "--verify"), lambda: None)
+        if code != 0:
+            if made:
+                pack.unlink()
+            raise SetupError(f"{pack.name} is not what the downloaded files say ({last}): "
+                             + ("it was deleted, try again" if made else f"delete {pack}, then try again"))
+        self.verified = True
+
+    def _tool(self, words: list[str], look) -> tuple[int, str]:
+        """Runs convert.py to its end and calls `look` meanwhile: its exit code and the last line it wrote."""
+        child = lifeline.popen([sys.executable, "-u", "-X", "utf8", str(CONVERTER), *words], cwd=str(ROOT), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        lines: deque = deque(maxlen=20)
+        reader = threading.Thread(target=lambda: lines.extend(s for line in child.stdout if (s := line.strip())), daemon=True)
+        reader.start()
+        while child.poll() is None:
+            if self._stop.wait(0.25):
+                end(child)
+                raise fetching.Stopped
+            with contextlib.suppress(FileNotFoundError):        # renamed between the list and the look at its size
+                look()
+        reader.join(5)
+        return child.returncode, lines[-1] if lines else f"exit code {child.returncode}"
+
+    def _write(self, doc: dict) -> None:
+        from serve.config_check import problems
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        new = self.config.with_name(f".{self.config.name}.new")
+        try:
+            new.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+            if wrong := problems(str(new), self.engine_bin):
+                raise SetupError("Tegel refuses these settings: " + "; ".join(e["message"] for e in wrong))
+            if self.config.exists():
+                self.config.rename(self.another_config())
+            os.replace(new, self.config)
+        finally:
+            new.unlink(missing_ok=True)
+
+    def _settings(self, preset: str) -> dict:
+        found = next((p for p in table.presets(self.model, self._cards()) if p["id"] == preset), None)
+        if found is None:
+            raise SetupError("there is no such choice of settings")
+        return {**found["settings"], "port": self.port}
+
+    def _cards(self) -> list[dict]:
+        return table.cards_for(self.model, self.report)
+
+    def _pack(self, model: dict | None = None) -> Path:
+        return self.models_dir / (model or self.model)["pack"]
+
+    def _pack_name(self) -> str:
+        """The pack as the config names it: relative to its folder where it lies below it."""
+        pack, folder = self._pack().resolve(), self.config.parent.resolve()
+        return pack.relative_to(folder).as_posix() if pack.is_relative_to(folder) else str(pack)
+
+    def _sources(self, model: dict | None = None) -> list[Path]:
+        model = model or self.model
+        if model["source"]["kind"] == "pack":
+            return [self._pack(model)]
+        return [self.models_dir / f["path"] for f in model["source"]["files"]]
+
+    def _deletable(self) -> list[Path]:
+        return [p for p in self._sources() if p.is_file()] if self.verified else []
+
+    def _partials(self) -> list[Path]:
+        """Unfinished files of the converter, for the chosen model or for every one of the table."""
+        packs = [self.model["pack"]] if self.model else [m["pack"] for m in table.load()]
+        return [p for name in packs for p in self.models_dir.glob(f".{name}.*.partial")]
+
+    def _still_needed(self, model: dict) -> int:
+        if self._pack(model).exists():
+            return 0
+        rest = sum(fetching.missing_bytes(p, f["bytes"]) for f, p in zip(model["source"]["files"], self._sources(model)))
+        return rest + (model["pack-bytes"] if model["source"]["kind"] == "gguf" else 0) + SPARE
+
+    def _disk_free(self) -> int | None:
+        from serve.doctor import disk_report
+        return disk_report(self.models_dir)[0]["free_bytes"]
+
+    def _fit(self, model: dict) -> tuple[str, list[str]]:
+        return table.fit(model, self.report, self._still_needed(model), self._disk_free())
+
+    def _row(self, model: dict) -> dict:
+        how, why = self._fit(model)
+        cards = table.cards_for(model, self.report)
+        return {**{k: model[k] for k in ("id", "name", "quant", "about", "doc")}, "fit": how, "why": why, "installed": self._pack(model).exists(),
+                "download_bytes": table.download_bytes(model), "pack_bytes": model["pack-bytes"], "disk_bytes": self._still_needed(model),
+                "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards),
+                "page": f"{fetching.HUB}/{model['source']['repo']}"}
+
+
+def end(child: subprocess.Popen) -> None:
+    """Ends a tool with the processes it started."""
+    if os.name == "nt":
+        child.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+
+
+def free_port() -> int:
+    from serve.server import check_listener
+    for port in range(PORT, PORT + PORTS):
+        with contextlib.suppress(OSError):
+            check_listener("127.0.0.1", port, "--port")
+            return port
+    return PORT

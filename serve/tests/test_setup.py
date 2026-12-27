@@ -1,0 +1,342 @@
+"""The guided setup against a small HTTP server, a stand-in for the program and one for the converter. No card, no network."""
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+import pytest
+
+from serve import setup as guided, setup_fetch, setup_models as table
+from serve.config_check import problems
+
+ROOT = Path(__file__).resolve().parents[2]
+posix = pytest.mark.skipif(os.name != "posix", reason="scripts stand in for programs")
+DATA = [bytes(range(256)) * 4096, b"second" * 50000]
+
+
+def card(index, name, arch, gib=8):
+    return {"index": index, "name": name, "arch": arch, "vram_mib": gib * 1024}
+
+
+def report(*cards, ram=64, free=50, usable=None):
+    return {"gpus": list(cards), "usable_gpus": [c["index"] for c in cards] if usable is None else usable,
+            "ram": {"total_mib": ram * 1024, "available_mib": free * 1024}, "checks": [{"id": "driver", "status": "ok", "message": ""}]}
+
+
+R3070, R2070, G1080, G1660 = (card(0, "RTX 3070", "8.6"), card(1, "RTX 2070 SUPER", "7.5"), card(0, "GTX 1080", "6.1"),
+                              card(0, "GTX 1660 SUPER", "7.5", 6))
+
+
+def by_id(name):
+    return next(m for m in table.load() if m["id"] == name)
+
+
+# ---- the table
+
+@pytest.mark.parametrize("model", table.load(), ids=lambda m: m["id"])
+def test_a_model_of_the_table_is_what_its_page_says(model, tmp_path):
+    page = (ROOT / model["doc"]).read_text(encoding="utf-8")
+    if model["id"].startswith("qwen4-"):                    # its commands are in the README, for both files
+        page = (ROOT / "README.md").read_text(encoding="utf-8")
+    if model["id"] == "nemochonk":
+        page = (ROOT / "docs/model-file/mistral5.md").read_text(encoding="utf-8")
+    source = model["source"]
+    assert source["repo"] in page and model["quant"].split(",")[0].split("-")[-1] in page
+    for word in model["convert"]:
+        assert word in page or word.lstrip("-").isdigit()
+    assert re.fullmatch(r"[0-9a-f]{40}", source["revision"]) and set(model["cards"]) <= set(table.FAMILIES)
+    assert all(re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) and f["bytes"] > 0 and not f["path"].startswith("/") for f in source["files"])
+    assert model["pack"].endswith(".basalt") and model["pack-bytes"] < 1.25 * table.download_bytes(model)
+    for cards in ([R3070], [R3070, R2070]):
+        for preset in table.presets(model, cards):
+            settings = {**preset["settings"], "port": 8080}
+            fields = table.details(model, cards, settings)
+            doc = table.changed(settings, fields, {f["key"]: f["value"] for f in fields if f["key"] != "ram-reserve-mib"})
+            file = tmp_path / "c.json"
+            file.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt", **{k: v for k, v in doc.items() if k != "port"}}]}))
+            assert problems(str(file)) == []
+
+
+def test_every_speed_stands_in_the_docs():
+    text = (ROOT / "docs/oldgpu/SPEED.md").read_text(encoding="utf-8")
+    for model in table.load():
+        for s in model["speeds"]:
+            assert re.search(rf"\| {s['prompt']:,} \| {s['read']:,} \| {s['write']} \|", text), (model["id"], s)
+
+
+# ---- which model fits
+
+def test_what_fits_and_why_not():
+    def fit(name, rep, needed=0, free=10**12):
+        return table.fit(by_id(name), rep, needed, free)
+    assert fit("qwen4-iq4", report(R3070)) == (table.GOOD, [])
+    how, why = fit("nemochonk", report(G1080))
+    assert how == table.NO and "GTX 10" in why[0]
+    assert fit("muse", report(G1660))[0] == table.NO                        # 7.5 without tensor cores is a GTX 16
+    how, why = fit("qwen4-iq4", report(R3070, ram=15.5, free=13))
+    assert how == table.NO and "24 GB of RAM" in why[0]
+    assert fit("qwen4-iq1", report(R3070, ram=15.5, free=13))[0] == table.GOOD
+    how, why = fit("flash-next", report(R3070, ram=31, free=28))
+    assert how == table.SLOW and "SSD" in why[0] and "more than this PC can give" in why[0]
+    how, why = fit("qwen4-iq4", report(R3070), 70 * 10**9, 40 * 10**9)
+    assert how == table.NO and "70 GB" in why[0] and "40 GB" in why[0]
+
+
+def test_only_cards_this_program_runs_on_are_used():
+    ada = card(2, "RTX 4090", "8.9", 24)
+    assert table.usable_cards(report(G1080, card(1, "RTX 3060", "8.6", 12), ada, usable=[0])) == [G1080]
+    assert table.cards_for(by_id("qwen4-iq4"), report(R2070, R3070)) == [R3070, R2070]     # equal memory: the newest is the main card
+    assert [c["index"] for c in table.cards_for(by_id("qwen4-iq4"), report(R3070, card(3, "RTX 3060", "8.6", 12)))] == [3, 0]
+
+
+def test_speeds_are_for_exactly_these_cards():
+    m = by_id("qwen4-iq4")
+    assert table.speed(m, [R3070])["write"] == 82.1 and table.speed(m, [R3070, R2070])["write"] == 95.7
+    assert table.speed(m, [card(0, "RTX 3070 Ti", "8.6")]) is None and table.speed(m, [card(0, "RTX 3060", "8.6", 8)]) is None
+
+
+def test_changes_are_checked():
+    cards = [R3070, R2070]
+    settings = {**table.presets(by_id("qwen4-iq4"), cards)[0]["settings"], "port": 8080}
+    fields = table.details(by_id("qwen4-iq4"), cards, settings)
+    assert table.changed(settings, fields, {"gpu": "1", "vram-reserve-mib": 0}) == {"gpu": "1", "max-context": 32768, "port": 8080}
+    for bad in ({"gpu": "7"}, {"max-context": "8k"}, {"max-context": 1}, {"port": 80}, {"model": "/etc/passwd"}, {"idle-unload": True}):
+        with pytest.raises(ValueError):
+            table.changed(settings, fields, bad)
+
+
+# ---- the download
+
+class Hub(BaseHTTPRequestHandler):
+    """Serves DATA as /repo/resolve/rev/N; `cut`: bytes after which a connection is dropped, once each."""
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        s = self.server
+        start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+        s.asked.append((self.path, start, self.headers.get("User-Agent")))
+        try:
+            data = DATA[int(self.path.rsplit("/", 1)[1])]
+        except (ValueError, IndexError):
+            self.send_error(404)
+            return
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Length", str(len(data) - start))
+        self.end_headers()
+        n = s.cut.pop(0) if s.cut else len(data)
+        self.wfile.write(data[start:start + n])
+        while s.hold and not s.closing:
+            time.sleep(0.02)
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    server.asked, server.cut, server.hold, server.closing = [], [], False, False
+    Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(setup_fetch, "HUB", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(setup_fetch, "PAUSES_S", (0, 0))
+    yield server
+    server.closing = True
+    server.shutdown()
+    server.server_close()
+
+
+def file_of(i, sha=None):
+    return {"path": f"sub/{i}", "bytes": len(DATA[i]), "sha256": sha or hashlib.sha256(DATA[i]).hexdigest()}
+
+
+def fetch(i, path, sha=None, stop=lambda: False, step=lambda n: None):
+    f = file_of(i, sha)
+    setup_fetch.fetch(setup_fetch.address({"repo": "a/b", "revision": "r"}, f), path, f["bytes"], f["sha256"], lambda on: None, step, stop)
+
+
+def test_a_lost_connection_goes_on_where_it_stopped(hub, tmp_path):
+    hub.cut = [300_000, 200_000]
+    fetch(0, tmp_path / "x")
+    assert (tmp_path / "x").read_bytes() == DATA[0] and not (tmp_path / "x.part").exists()
+    assert [a[1] for a in hub.asked] == [0, 300_000, 500_000] and {a[2] for a in hub.asked} == {"tegel"}
+
+
+def test_a_stopped_download_goes_on_the_next_time(hub, tmp_path):
+    hub.cut, hub.hold = [300_000], True
+    got = []
+    with pytest.raises(setup_fetch.Stopped):
+        fetch(0, tmp_path / "x", stop=lambda: sum(got) > 0, step=got.append)
+    have = (tmp_path / "x.part").stat().st_size
+    hub.hold = False
+    fetch(0, tmp_path / "x")
+    assert 0 < have == hub.asked[-1][1] and (tmp_path / "x").read_bytes() == DATA[0]
+
+
+def test_a_damaged_file_never_gets_its_name(hub, tmp_path):
+    with pytest.raises(setup_fetch.FetchError, match="checksum"):
+        fetch(0, tmp_path / "x", sha="0" * 64)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_that_is_there_is_checked_not_downloaded(hub, tmp_path):
+    (tmp_path / "x").write_bytes(DATA[0])
+    fetch(0, tmp_path / "x")
+    assert hub.asked == []
+    (tmp_path / "x").write_bytes(DATA[0][:-1] + b"?")
+    with pytest.raises(setup_fetch.FetchError, match="another file"):
+        fetch(0, tmp_path / "x")
+    assert (tmp_path / "x").exists()
+
+
+def test_no_answer_and_no_such_file(hub, tmp_path, monkeypatch):
+    with pytest.raises(setup_fetch.FetchError, match="404"):
+        setup_fetch.fetch(setup_fetch.HUB + "/none", tmp_path / "x", 5, "0", lambda on: None, lambda n: None, lambda: False)
+    monkeypatch.setattr(setup_fetch, "HUB", "http://127.0.0.1:9")
+    with pytest.raises(setup_fetch.FetchError, match="cannot be reached"):
+        fetch(0, tmp_path / "x")
+
+
+# ---- the whole way
+
+ENGINE = """#!{python}
+import json, sys
+if "--list-flags" in sys.argv:
+    print({flags!r})
+elif sys.argv[1] == "doctor":
+    print(open({report!r}).read())
+"""
+CONVERTER = """import sys, time, pathlib
+a = sys.argv[1:]
+if "--verify" in a:
+    print("verify: 1 problems" if pathlib.Path({bad!r}).exists() else "verify: OK"); sys.exit(pathlib.Path({bad!r}).exists())
+out = pathlib.Path(a[a.index("--out") + 1])
+part = out.with_name(f".{{out.name}}.ab.partial")
+part.write_bytes(b"p" * 10)
+if pathlib.Path({wait!r}).exists():
+    time.sleep(60)
+src = pathlib.Path(a[a.index("--gguf") + 1])
+part.write_bytes(src.read_bytes() + pathlib.Path(a[a.index("--drafter") + 1]).read_bytes()); part.rename(out)
+"""
+
+
+@pytest.fixture
+def pc(hub, tmp_path, monkeypatch):
+    from serve.config import ENGINE_FLAGS
+    (tmp_path / "report").write_text(json.dumps(report(R3070)))
+    engine = tmp_path / "tegel"
+    engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))
+    engine.chmod(0o755)
+    (tmp_path / "convert.py").write_text(CONVERTER.format(bad=str(tmp_path / "bad"), wait=str(tmp_path / "wait")))
+    monkeypatch.setattr(guided, "CONVERTER", tmp_path / "convert.py")
+    model = {**by_id("qwen4-iq4"), "pack": "p.basalt", "pack-bytes": 1000, "convert": [],
+             "source": {"kind": "gguf", "repo": "a/b", "revision": "r", "files": [file_of(0), {**file_of(1), "role": "drafter"}]}}
+    monkeypatch.setattr(table, "load", lambda: [model])
+    monkeypatch.setattr(guided, "SPARE", 0)
+    s = guided.Setup(str(engine), tmp_path / "models", tmp_path / "basalt_config.json")
+    yield s
+    s.cancel()
+
+
+def arrive(s, state):
+    assert s.wait(30)
+    view = s.view()
+    assert view["state"] == state, view["error"]
+    return view
+
+
+@posix
+def test_from_the_check_to_the_settings(pc, tmp_path):
+    pc.check()
+    view = arrive(pc, "choose")
+    assert view["pc"]["cards"] == [{"name": "RTX 3070", "vram_mib": 8192, "usable": True}] and view["models"][0]["fit"] == "good"
+    pc.begin("qwen4-iq4")
+    view = arrive(pc, "settings")
+    json.dumps(view)
+    assert (tmp_path / "models/p.basalt").read_bytes() == DATA[0] + DATA[1]
+    assert [Path(f["path"]).name for f in view["can_delete"]] == ["0", "1"]
+    pc.delete_sources()
+    assert sorted(p.name for p in (tmp_path / "models").iterdir()) == [".setup.lock", "p.basalt"]
+    pc.save("longer", {"max-context": 65536, "port": 9000})
+    written = json.loads((tmp_path / "basalt_config.json").read_text())
+    assert written == {"version": 2, "models": [{"model": "models/p.basalt", "alias": "qwen4-35b-a3b", "gpu": "0", "max-context": 65536}],
+                       "server": {"port": 9000}}
+    assert pc.view()["state"] == "ready" and pc.launch_command()[1:5] == ["serve", "--config", str(tmp_path / "basalt_config.json"), "--open"]
+
+
+@posix
+def test_a_settings_file_is_not_replaced_without_a_yes(pc, tmp_path):
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/p.basalt").write_bytes(b"ready")
+    (tmp_path / "basalt_config.json").write_text("mine")
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4-iq4")
+    assert arrive(pc, "settings")["can_delete"] == []                       # nothing was compared in this run
+    with pytest.raises(guided.SetupError):
+        pc.delete_sources()
+    with pytest.raises(guided.ConfigExists):
+        pc.save("recommended")
+    assert (tmp_path / "basalt_config.json").read_text() == "mine"
+    pc.save("recommended", replace=True)
+    assert (tmp_path / "basalt_config-2.json").read_text() == "mine"
+    assert sorted(p.name for p in tmp_path.glob("*.new")) == []
+
+
+@posix
+def test_settings_the_program_refuses_are_not_written(pc, tmp_path, monkeypatch):
+    monkeypatch.setitem(table.load()[0], "settings", {"no-such-flag": 1})
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/p.basalt").write_bytes(b"ready")
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4-iq4")
+    arrive(pc, "settings")
+    with pytest.raises(guided.SetupError, match="no-such-flag"):
+        pc.save("recommended")
+    assert not (tmp_path / "basalt_config.json").exists()
+
+
+@posix
+def test_a_stopped_conversion_leaves_nothing_unfinished(pc, tmp_path):
+    (tmp_path / "wait").touch()
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4-iq4")
+    end = time.monotonic() + 20
+    while not list((tmp_path / "models").glob(".p.basalt.*")) and time.monotonic() < end:
+        time.sleep(0.05)
+    other = guided.Setup(pc.engine_bin, pc.models_dir, pc.config)            # a second setup on the same folder
+    other.check()
+    arrive(other, "choose")
+    other.begin("qwen4-iq4")
+    assert "another setup" in arrive(other, "failed")["error"]
+    pc.cancel()
+    assert pc.view()["state"] == "choose" and pc.view()["leftovers"] == []
+    assert not (tmp_path / "models/p.basalt").exists()
+
+
+@posix
+def test_a_pack_that_differs_is_deleted_and_its_sources_stay(pc, tmp_path):
+    (tmp_path / "bad").touch()
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4-iq4")
+    assert "try again" in arrive(pc, "failed")["error"]
+    assert not (tmp_path / "models/p.basalt").exists() and (tmp_path / "models/sub/0").exists()
+    with pytest.raises(guided.SetupError):
+        pc.delete_sources()
+    (tmp_path / "bad").unlink()
+    pc.retry()
+    arrive(pc, "settings")
+
+
+@posix
+def test_a_pc_without_a_card_is_told_so(pc, tmp_path):
+    (tmp_path / "report").write_text(json.dumps({**report(), "checks": [{"id": "gpu", "status": "fail", "message": "no card"}]}))
+    pc.check()
+    assert arrive(pc, "failed")["error"] == "no card" and "models" not in pc.view()
+    with pytest.raises(guided.SetupError):
+        pc.begin("qwen4-iq4")

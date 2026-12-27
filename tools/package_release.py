@@ -37,7 +37,7 @@ EXECUTABLES = ("tegel",)                    # without the image encoder: picture
 CARDS = ("gtx16-rtx20-rtx30", "gtx10")      # what a build's kernels are for (release.yml)
 TOOLS = ("tools/tokenizer.py", "tools/model_file.py", "tools/gguf_reader.py", "tools/gguf_writer.py", "tools/ggufq.py",
          "tools/migrations/config_v1_to_v2.py")
-FILES = ("pyproject.toml", "uv.lock", "LICENSE", "THIRD_PARTY_LICENSES", "README.md", "data/flags.toml")
+FILES = ("pyproject.toml", "uv.lock", "LICENSE", "THIRD_PARTY_LICENSES", "README.md", "data/flags.toml", "data/setup-models.toml")
 TREES = ("serve", "tools/convert", "data/profiles", "data/draft-vocab", "data/bench", "docs")
 SKIP_DIRS = {"__pycache__", "tests", "testdata", "img", "community", "assets"}   # docs/img, docs/community, docs/assets are web-only
 SKIP_SUFFIXES = (".pyc",)
