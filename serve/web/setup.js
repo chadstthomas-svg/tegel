@@ -45,7 +45,7 @@
       const can = v.models.filter(m => m.fit !== "no"), cannot = v.models.filter(m => m.fit === "no");
       const rows = can.map(m => ({ id: m.id, title: m.name + " " + m.quant, side: el("span", { className: "num", textContent: m.size }),
         below: [...lines(m.lines.slice(0, m.lines.length - m.why.length)), ...lines(m.lines.slice(m.lines.length - m.why.length), "but"),
-          el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " · " + m.licence_text), ...lines([m.download_text])] }));
+          el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " · " + m.licence_text), ...lines([m.download_text], "dl")] }));
       return [pc(v), rows.length ? choice("model", rows) : null,
         rows.length ? bar(button("Set this model up", () => post("begin", { model: ticked.model }))) : null,
         cannot.length ? el("details", { open: !rows.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name + " " + m.quant }), ": " + m.why.join("; ")))) : null,

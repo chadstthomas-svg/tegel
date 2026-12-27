@@ -17,6 +17,7 @@
 .choice .t { display: flex; justify-content: space-between; gap: 16px; }
 .choice .t .num { color: var(--fg-3); font-size: var(--fs-meta); }
 .choice .s { grid-column: 2; font-size: var(--fs-body); }
+.choice label:not(:has(:checked)) .dl { display: none; }
 .choice .s:empty { display: none; }
 .wiz .but { color: var(--warn); }
 .wiz .note { margin-top: 12px; font-size: var(--fs-body); color: var(--fg-3); }
