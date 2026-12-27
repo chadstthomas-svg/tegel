@@ -254,7 +254,7 @@ class Setup:
             out["config_exists"] = words.config_exists(str(self.config), str(self.another_config())) if self.config.exists() else None
         if state in (READY, START, RUNNING):
             out["url"] = f"http://127.0.0.1:{self.port}"
-            out["later"] = words.later(str(self.config), self.launch_command()[:4])
+            out["later"] = words.later(*self._later())
         return out
 
     # ---- inside
@@ -469,6 +469,13 @@ class Setup:
         """The pack as the config names it: relative to its folder where it lies below it."""
         pack, folder = self._pack().resolve(), self.config.parent.resolve()
         return pack.relative_to(folder).as_posix() if pack.is_relative_to(folder) else str(pack)
+
+    def _later(self) -> tuple[str, str, list[str]]:
+        """The settings file, the folder to be in, and the command that starts Tegel: both paths relative to Tegel's folder where they
+        lie in it, so that the command is short enough for one line of a terminal."""
+        paths = [Path(self.engine_bin).absolute(), self.config.absolute()]
+        engine, config = (str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p) for p in paths)
+        return config, str(ROOT), [engine, "serve", "--config", config]
 
     def _sources(self, model: dict | None = None) -> list[Path]:
         return [self.models_dir / f.get("to", f["path"]) for f in (model or self.model)["source"]["files"]]

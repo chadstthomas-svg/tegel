@@ -347,6 +347,16 @@ def test_a_settings_file_is_not_replaced_without_a_yes(pc, tmp_path):
     assert sorted(p.name for p in tmp_path.glob("*.new")) == []
 
 
+def test_the_command_for_later_is_short(tmp_path):
+    def command(engine, config):
+        return guided.Setup(str(engine), tmp_path, config)._later()
+    assert command(ROOT / "bin/tegel", ROOT / "basalt_config.json") == (
+        "basalt_config.json", str(ROOT), [os.path.join("bin", "tegel"), "serve", "--config", "basalt_config.json"])
+    assert command(ROOT / "bin/tegel", tmp_path / "c.json")[2][3] == str(tmp_path / "c.json")
+    if os.name == "posix":
+        assert words.later("a b.json", "/x", ["bin/tegel", "--config", "a b.json"])["command"] == "bin/tegel --config 'a b.json'"
+
+
 @posix
 def test_settings_the_program_refuses_are_not_written(pc, tmp_path, monkeypatch):
     monkeypatch.setitem(table.load()[0], "settings", {"no-such-flag": 1})

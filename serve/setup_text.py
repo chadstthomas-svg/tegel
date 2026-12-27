@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import math
+import os
+import shlex
 import subprocess
 from pathlib import PurePath
 
@@ -128,5 +130,6 @@ def config_exists(config: str, another: str) -> dict:
             "beside": f"Keep it, and write {PurePath(another).name}"}
 
 
-def later(config: str, command: list[str]) -> dict:
-    return {"text": f"The settings are in {config}. To start Tegel later:", "command": subprocess.list2cmdline(command)}
+def later(config: str, folder: str, command: list[str]) -> dict:
+    return {"text": f"The settings are in {config}. To start Tegel later, run this in {folder}:",
+            "command": subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)}
