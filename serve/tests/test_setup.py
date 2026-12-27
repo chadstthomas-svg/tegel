@@ -82,7 +82,9 @@ def test_what_fits_and_why_not():
     assert how == table.SLOW and "read from the SSD" in why[0]                # docs/oldgpu/MEMORY.md: it runs, the drive decides
     assert fit("qwen4-iq1", report(R3070, ram=15.5, free=13))[0] == table.GOOD
     how, why = fit("flash-next", report(R3070, ram=31, free=28))
-    assert how == table.SLOW and "SSD" in why[0] and "more than this PC can give" in why[0]
+    assert how == table.SLOW and "SSD" in why[0] and "this PC has less" in why[0]
+    how, why = fit("nemotron", report(R3070, ram=23, free=20))
+    assert how == table.SLOW and why == ["it has not been tested with less than 32 GB of RAM, and this PC has 23 GB"]
     how, why = fit("qwen4-iq4", report(R3070), 70 * 10**9, 40 * 10**9)
     assert how == table.NO and "70 GB" in why[0] and "40 GB" in why[0]
 

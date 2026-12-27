@@ -57,22 +57,24 @@ def _card_reason(model: dict, report: dict) -> str:
     if not any(family(c) in model["cards"] for c in cards):
         have = " and ".join(sorted({f"{FAMILIES[family(c)]} cards" for c in cards})) or "this card"
         return f"it has not run on {have} yet, only on {', '.join(FAMILIES[f] for f in model['cards'])}"
-    return f"it needs a card with {round(model['vram-mib'] / 1024)} GB of memory"
+    return f"it has not run on a card with less than {round(model['vram-mib'] / 1024)} GB of memory"
 
 
 def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> tuple[str, list[str]]:
-    """How the model fits, and each reason in words. `disk_needed`: bytes still to be written."""
+    """How the model fits, and each reason in words. `disk_needed`: bytes still to be written. Too little RAM is never a no: what
+    it does not hold is read from the SSD, and most of the limits are only the smallest PC a model was tested on."""
     cards, ram = cards_for(model, report), report.get("ram") or {}
     total, free = ((ram.get(k) or 0) / 1024 for k in ("total_mib", "available_mib"))
     no, slow = [], []
     if not cards:
         no.append(_card_reason(model, report))
     if total and total < model["ram-gib"]:
-        no.append(f"it needs a PC with {_marketed(model['ram-gib'])} GB of RAM, this one has {total:.0f}")
-    elif free and free < model["ram-free-gib"] - RAM_SLACK_GIB:
-        slow.append(f"it wants {model['ram-free-gib']} GB of free RAM and {free:.0f} GB are free now: {model['ram-less']}. "
-                    "Closing other programs helps" if total >= model["ram-free-gib"] + 2 else
-                    f"it wants {model['ram-free-gib']} GB of free RAM, more than this PC can give: {model['ram-less']}")
+        slow.append(f"it has not been tested with less than {_marketed(model['ram-gib'])} GB of RAM, and this PC has {total:.0f} GB")
+    whole = model.get("ram-free-gib", 0)
+    if free and free < whole - RAM_SLACK_GIB:
+        slow.append(f"it is fastest with {whole} GB of free RAM, and " +
+                    (f"{free:.0f} GB are free now. Closing other programs helps" if total >= whole + 2 else "this PC has less")
+                    + ": what does not fit is read from the SSD")
     if disk_free is not None and disk_needed > disk_free:
         no.append(f"it needs {disk_needed / 1e9:.0f} GB of free disk while both files are there, and {disk_free / 1e9:.0f} GB are free")
     return (NO if no else SLOW if slow else GOOD), no or slow

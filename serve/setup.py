@@ -192,7 +192,7 @@ class Setup:
                                    for c in self.report.get("gpus") or []],
                          "ram_mib": ram.get("total_mib"), "ram_free_mib": ram.get("available_mib"), "disk_free_bytes": free}
         if state in (CHOOSE, FAILED) and self.report.get("usable_gpus"):
-            out["models"] = [self._row(m) for m in table.load()]
+            out["models"] = sorted((self._row(m) for m in table.load()), key=lambda m: (table.GOOD, table.SLOW, table.NO).index(m["fit"]))
             out["leftovers"] = [{"path": str(p), "bytes": p.stat().st_size} for p in self._partials()]
         if self.model:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
