@@ -91,6 +91,9 @@ class ServeLauncher(unittest.TestCase):
         start(subprocess.DEVNULL, DISPLAY=":0")
         argv = self.out.read_text().splitlines()
         self.assertEqual((argv[:2], argv[-1]), (["-m", "serve.setup_cli"], "--web"))
+        self.out.unlink()
+        r = subprocess.run([str(root / "bin" / ENGINE.name), "open"], capture_output=True, env=env)     # asked for by name: from anywhere
+        self.assertEqual((r.returncode, self.out.read_text().splitlines()[-1]), (0, "--web"))
         (root / "basalt_config.json").write_text("{}")
         self.out.unlink()
         start(subprocess.DEVNULL, WAYLAND_DISPLAY="w")

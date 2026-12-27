@@ -135,6 +135,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     if (argc >= 2 && std::strcmp(argv[1], "doctor") == 0) return doctor_subcommand(argc, argv);
     // TEGEL-BEGIN
     if (argc >= 2 && std::strcmp(argv[1], "bench") == 0) return module_subcommand(argc, argv, "serve.bench");
+    if (argc == 2 && std::strcmp(argv[1], "open") == 0) return click_subcommand(argv[0]);
     if (argc >= 2 && std::strcmp(argv[1], "setup") == 0) return module_subcommand(argc, argv, "serve.setup_cli");
     // TEGEL-END
     if (argc >= 2 && std::strcmp(argv[1], "config") == 0) return config_subcommand(argc, argv);
