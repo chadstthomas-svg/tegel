@@ -289,9 +289,8 @@ class Setup:
                 if free is not None and need > free:
                     raise SetupError(f"{need / 1e9:.0f} GB of free disk are needed in {self.models_dir}, and {free / 1e9:.0f} GB are free")
                 self._download(source)
-                if source["kind"] == "gguf":
-                    self._convert(pack)
-            if source["kind"] == "gguf" and all(p.is_file() for p in self._sources()):
+                self._convert(pack)
+            if all(p.is_file() for p in self._sources()):
                 self._verify(pack, made)
         self.port = free_port()
         self.state = SETTINGS
@@ -422,10 +421,7 @@ class Setup:
         return pack.relative_to(folder).as_posix() if pack.is_relative_to(folder) else str(pack)
 
     def _sources(self, model: dict | None = None) -> list[Path]:
-        model = model or self.model
-        if model["source"]["kind"] == "pack":
-            return [self._pack(model)]
-        return [self.models_dir / f["path"] for f in model["source"]["files"]]
+        return [self.models_dir / f["path"] for f in (model or self.model)["source"]["files"]]
 
     def _deletable(self) -> list[Path]:
         return [p for p in self._sources() if p.is_file()] if self.verified else []
@@ -439,7 +435,7 @@ class Setup:
         if self._pack(model).exists():
             return 0
         rest = sum(fetching.missing_bytes(p, f["bytes"]) for f, p in zip(model["source"]["files"], self._sources(model)))
-        return rest + (model["pack-bytes"] if model["source"]["kind"] == "gguf" else 0) + SPARE
+        return rest + model["pack-bytes"] + SPARE
 
     def _disk_free(self) -> int | None:
         from serve.doctor import disk_report

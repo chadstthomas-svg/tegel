@@ -245,7 +245,7 @@ def pc(hub, tmp_path, monkeypatch):
     (tmp_path / "convert.py").write_text(CONVERTER.format(bad=str(tmp_path / "bad"), wait=str(tmp_path / "wait")))
     monkeypatch.setattr(guided, "CONVERTER", tmp_path / "convert.py")
     model = {**by_id("qwen4-iq4"), "pack": "p.basalt", "pack-bytes": 1000, "convert": [],
-             "source": {"kind": "gguf", "repo": "a/b", "revision": "r", "files": [file_of(0), {**file_of(1), "role": "drafter"}]}}
+             "source": {"repo": "a/b", "revision": "r", "files": [file_of(0), {**file_of(1), "role": "drafter"}]}}
     monkeypatch.setattr(table, "load", lambda: [model])
     monkeypatch.setattr(guided, "SPARE", 0)
     s = guided.Setup(str(engine), tmp_path / "models", tmp_path / "basalt_config.json")

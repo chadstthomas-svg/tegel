@@ -9,7 +9,7 @@
 #   context       max-context of the presets, for one card and for two; no `longer`: longer ones have not been run
 #   speeds        rows of docs/oldgpu/SPEED.md or the README, for exactly these cards (vram-mib: of a card sold with less memory too); a test compares them
 #   source.licence  as the model's page on Hugging Face names it; left out where it names none
-#   source.kind   gguf (converted here) or pack (a ready .basalt, the only file). The files are pinned by revision and SHA-256
+#   source.files  GGUF files, pinned by the repository's revision and their SHA-256
 
 [[models]]
 id = "qwen4-iq4"
@@ -40,7 +40,6 @@ speeds = [
 ]
 
 [models.source]
-kind = "gguf"
 repo = "unsloth/Qwen4-35B-A3B-GGUF"
 licence = "apache-2.0"
 revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
@@ -69,7 +68,6 @@ speeds = [
 ]
 
 [models.source]
-kind = "gguf"
 repo = "unsloth/Qwen4-35B-A3B-GGUF"
 licence = "apache-2.0"
 revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
@@ -99,7 +97,6 @@ speeds = [
 ]
 
 [models.source]
-kind = "gguf"
 repo = "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"
 licence = "apache-2.0"
 revision = "c3e6af47c7b11706ce9e81bf93044468c696c2aa"
@@ -126,7 +123,6 @@ context = { one = { recommended = 32768, longer = 49152 }, two = { recommended =
 speeds = []
 
 [models.source]
-kind = "gguf"
 repo = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
 licence = "mistral-5-ecosystem-open-weight-license"
 revision = "230bd63684ec5070de38c6feecec8ce2767de429"
@@ -157,7 +153,6 @@ speeds = [
 ]
 
 [models.source]
-kind = "gguf"
 repo = "Jpluethe/Nemotron-Labs-Cascade-3-30B-A3B-GGUF"
 licence = "openmdw-1.1"
 revision = "9f05e941b64ea074ffef4bc4db71739ec5228a4d"
@@ -184,7 +179,6 @@ speeds = [
 ]
 
 [models.source]
-kind = "gguf"
 repo = "ggml-org/Inkling-2-Mini-GGUF"
 revision = "0bdc580634ceac4c4d921f452777bf44228de9af"
 files = [
@@ -210,7 +204,6 @@ speeds = [
 ]
 
 [models.source]
-kind = "gguf"
 repo = "unsloth/Qwen3.8-27B-GGUF"
 licence = "apache-2.0"
 revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
@@ -235,7 +228,6 @@ context = { one = { recommended = 8192 }, two = { recommended = 32768, longer = 
 speeds = []
 
 [models.source]
-kind = "gguf"
 repo = "unsloth/Qwen3.8-27B-GGUF"
 licence = "apache-2.0"
 revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
@@ -261,7 +253,6 @@ context = { one = { recommended = 8192 }, two = { recommended = 8192 } }
 speeds = []
 
 [models.source]
-kind = "gguf"
 repo = "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF"
 licence = "apache-2.0"
 revision = "910b6e20c9764098ef08b708df2e2be98a3c8394"
