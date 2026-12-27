@@ -62,7 +62,9 @@ def model(m: dict) -> list[str]:
     pick = next((s for s in m["sizes"] if s["id"] == m["size"]), None)
     if pick is None:
         return [m["about"]]
-    return [m["about"], f"{'Recommended' if m['fit'] == 'good' and not pick['estimate'] else 'Suggested size'} for this PC: {pick['quant']}, {size(pick)}", *but(m)]
+    speed = f"{pick['speed']['write']:.0f} tokens a second on {' and '.join(pick['cards'])}, " if pick["speed"] else ""
+    download = "installed" if pick["installed"] else f"{gb(pick['download_bytes'])} to download"
+    return [m["about"], f"{pick['title']}: {speed}{download}", *but(m)]
 
 
 def but(m: dict) -> list[str]:
@@ -76,12 +78,19 @@ def link_about(tested: list[str]) -> str:
 def one_size(m: dict) -> list[str]:
     """What stands under a size."""
     out = [m["about"]] if m["about"] else []
+    if m["same_word"]:
+        out.append(f"Picks the same next word as the original model {m['same_word']} % of the time")
     if m["estimate"]:
         out.append(f"Estimated: {gb(m['download_bytes'])} of RAM and card memory together hold all of it")
     if s := m["speed"]:
-        out.append(f"Measured with {' and '.join(m['cards'])}: writes {s['write']:.0f} tokens a second, reads {s['read']:,} "
+        out.append(f"Measured on {' and '.join(m['cards'])}: writes {s['write']:.0f} tokens a second, reads {s['read']:,} "
                    f"(prompt of {s['prompt']:,} tokens)")
     return out + but(m)
+
+
+def size_title(m: dict) -> str:
+    """The size with who made the file: the account on Hugging Face."""
+    return f"{m['quant']} by {m['source']['repo'].split('/')[0]}"
 
 
 def size(m: dict) -> str:

@@ -90,7 +90,7 @@ def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> t
     if not cards:
         no.append(_card_reason(model, report))
     elif len(cards) < model.get("tested-cards", 1):
-        slow.append("it has not been tested on one card, only on two")
+        slow.append("it has only run on two cards so far")
     if total and total < model.get("ram-gib", 0):
         slow.append(f"it has not been tested with less than {_marketed(model['ram-gib'])} GB of RAM, and this PC has {total:.0f} GB")
     memory = total + sum(c["vram_mib"] or 0 for c in cards) / 1024

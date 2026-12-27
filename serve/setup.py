@@ -515,7 +515,7 @@ class Setup:
     def _size(self, model: dict) -> dict:
         how, why = self._fit(model)
         cards = table.cards_for(model, self.report)
-        row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "about": model["size-about"], "fit": how, "why": why,
+        row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model), "about": model["size-about"], "same_word": model.get("same-word"), "fit": how, "why": why,
                "installed": self._pack(model).exists(), "estimate": bool(model.get("estimate")), "download_bytes": table.download_bytes(model),
                "pack_bytes": model["pack-bytes"], "disk_bytes": self._still_needed(model),
                "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards)}

@@ -48,7 +48,7 @@
   const said = x => x.lines.map((text, i) => el("p", { className: i < x.lines.length - x.why.length ? "" : "but", textContent: text }));   // the reasons against it come last
   const num = text => el("span", { className: "num", textContent: text });
   function sizes(m) {
-    return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.quant, off: s.fit === "no", side: num(s.size),
+    return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.title, off: s.fit === "no", side: num(s.size),
       below: said(s),
       more: lines([s.download_text], "dl") })), m.size);
   }

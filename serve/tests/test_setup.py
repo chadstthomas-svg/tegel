@@ -111,7 +111,7 @@ def test_the_size_to_preselect():
     assert pick(report(R3070, ram=15.5, free=13)) == pick(report(R3070), disk=50 * 10**9) == "UD-IQ1_S"
     assert pick(report(R3070, ram=7, free=5)) == "UD-IQ1_S" and pick(report(R3070), disk=10**9) is None
     how, why = table.fit(by_id("qwen4/Q8_0"), report(R3070), 0, 10**12)
-    assert how == table.SLOW and why == ["it has not been tested on one card, only on two"]
+    assert how == table.SLOW and why == ["it has only run on two cards so far"]
     assert table.fit(by_id("qwen4/Q8_0"), report(R3070, R2070), 0, 10**12)[0] == table.GOOD
     assert table.presets(by_id("qwen4/Q8_0"), [R3070])[0]["settings"]["max-context"] == 8192
 

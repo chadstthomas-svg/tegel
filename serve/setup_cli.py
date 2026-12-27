@@ -104,7 +104,7 @@ def choose_size(m: dict) -> dict:
     sizes = [s for s in m["sizes"] if s["fit"] != "no"]
     say(f"\n{m['name']}, {m['page']}\n{m['licence_text']}\n")
     for i, s in enumerate(sizes, 1):
-        say(f"{i}. {s['quant']}  ({s['size']})", 2)
+        say(f"{i}. {s['title']}  ({s['size']})", 2)
         for line in s["lines"]:
             say(line, 5)
     for s in m["sizes"]:
