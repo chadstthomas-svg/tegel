@@ -3,7 +3,9 @@
     BASALT_BIN=bin/basalt python3 -m unittest tools.test_serve_launcher
 """
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -68,6 +70,31 @@ class ServeLauncher(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.out.read_text().splitlines(), ["-m", "serve.bench", "--engine-bin", str(ENGINE), "--started-in", str(self.dir),
                                                              "--model", str(self.dir / "m.basalt"), "--gpu", "0", "--upload"])
+
+    @unittest.skipUnless(sys.platform == "linux", "another OS tells a double click in another way")
+    def test_without_arguments_from_the_desktop_and_from_a_program(self):
+        root = self.dir / "root"
+        (root / "bin").mkdir(parents=True)
+        (root / ".venv/bin").mkdir(parents=True)
+        shutil.copy2(ENGINE, root / "bin" / ENGINE.name)
+        shutil.copy2(self.stub, root / ".venv/bin/python")
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+
+        def start(out, **more):
+            return subprocess.run([str(root / "bin" / ENGINE.name)], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.PIPE, text=True,
+                                  env={**env, **more}, start_new_session=True)
+        for out, more in ((subprocess.PIPE, {"DISPLAY": ":0"}), (subprocess.DEVNULL, {})):   # a program reads it; no desktop
+            r = start(out, **more)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("setup", r.stderr + (r.stdout or ""))
+            self.assertFalse(self.out.exists())
+        start(subprocess.DEVNULL, DISPLAY=":0")
+        argv = self.out.read_text().splitlines()
+        self.assertEqual((argv[:2], argv[-1]), (["-m", "serve.setup_cli"], "--web"))
+        (root / "basalt_config.json").write_text("{}")
+        self.out.unlink()
+        start(subprocess.DEVNULL, WAYLAND_DISPLAY="w")
+        self.assertIn(str(root / "basalt_config.json"), self.out.read_text())
 
     def test_setup_starts_its_module(self):
         r = subprocess.run([str(ENGINE), "setup", "--models-dir", "m", "--config", "new.json", "--python", str(self.stub)],

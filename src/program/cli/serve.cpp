@@ -10,6 +10,8 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 
 namespace basalt::program::cli {
 
@@ -77,6 +79,17 @@ int module_subcommand(int argc, char** argv, const char* module) {
     basalt::log::error(tag.c_str(), "cannot run %s: %s: run `uv sync` in %s, or name an interpreter with --python", sa.python.c_str(),
                        std::strerror(errno), root.c_str());
     return 1;
+}
+
+int click_subcommand(char* program) {
+    std::string config = basalt::platform::install_root() + "/basalt_config.json";
+    std::error_code ec;
+    const bool configured = std::filesystem::exists(config, ec);
+    std::vector<std::string> words = configured ? std::vector<std::string>{"serve", "--config", config, "--open"} : std::vector<std::string>{"setup", "--web"};
+    std::vector<char*> argv = {program};
+    for (std::string& w : words) argv.push_back(w.data());
+    const int argc = static_cast<int>(argv.size());
+    return configured ? serve_subcommand(argc, argv.data()) : module_subcommand(argc, argv.data(), "serve.setup_cli");
 }
 // TEGEL-END
 
