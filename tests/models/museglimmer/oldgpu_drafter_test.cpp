@@ -4,7 +4,8 @@
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
-#include "models/museglimmer/oldgpu/drafter.hpp"
+#include "models/museglimmer/oldgpu/stage.hpp"
+#include "oldgpu/dflash2.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -13,7 +14,7 @@
 
 namespace {
 using namespace basalt::models::museglimmer;
-using oldgpu::Codebook, oldgpu::Drafter;
+using basalt::oldgpu::Codebook, basalt::oldgpu::Dflash2;
 
 constexpr int kF32 = 0, kQ8_0 = 8, kQ4_K = 12, kBf16 = 30, kPlanes = static_cast<int>(basalt::backend::QuantFormat::NVFP4_PLANES);
 constexpr int E = 256, kVocab = 300, kRank = 256;
@@ -68,9 +69,14 @@ Made made(int convs, int selector, int rest = kQ4_K) {
 }
 
 bool planned(const Made& m, uint64_t& bytes, std::string& err) {
-    Drafter::Setup s;
-    s.pack = &m.pack, s.file = m.file.data(), s.context = 256, s.chunk = 64;
-    return Drafter::need(s, bytes, err);
+    const DraftGeometry& g = m.pack.geo.draft;
+    Dflash2::Setup s;
+    basalt::oldgpu::Dflash2Shape& sh = s.shape;
+    sh.layers = g.layers, sh.block = g.block, sh.n_head = g.n_head, sh.n_kv = g.n_kv, sh.hd = g.hd, sh.n_ff = g.n_ff, sh.window = g.window;
+    sh.conv_group = g.conv_group, sh.rank = g.rank, sh.top_k = g.top_k, sh.taps = kTaps, sh.rope_base = g.rope_base, sh.width = E, sh.vocab = kVocab;
+    s.pack = [all = oldgpu::tensors(m.pack, m.file.data())](const std::string& name, basalt::oldgpu::PackTensor& out) { return all("dflash." + name, out); };
+    s.context = 256, s.chunk = 64;
+    return Dflash2::need(s, bytes, err);
 }
 
 void codebook(int type) {
@@ -78,7 +84,8 @@ void codebook(int type) {
     const std::string name = "type " + std::to_string(type);
     Codebook c;
     std::string err;
-    check(c.open(m.pack, m.file.data(), "dflash.selector.pred", kVocab, kRank, err), name + ": " + err);
+    const auto pack = oldgpu::tensors(m.pack, m.file.data());
+    check(c.open(pack, "dflash.selector.pred", kVocab, kRank, err), name + ": " + err);
     const uint8_t* w = m.file.data() + m.pack.find("dflash.selector.pred")->offset;
     bool same = true;
     for (int token = 0; token < kVocab; ++token) {
@@ -91,7 +98,7 @@ void codebook(int type) {
         same = same && std::memcmp(got, want, sizeof got) == 0;
     }
     check(same, name + ": a codebook's rows have the decoder's bits");
-    check(!c.open(m.pack, m.file.data(), "dflash.selector.pred", kVocab + 1, kRank, err), name + ": a codebook of another size is refused");
+    check(!c.open(pack, "dflash.selector.pred", kVocab + 1, kRank, err), name + ": a codebook of another size is refused");
 }
 
 /// Rows of int8 with the scale 0.5 beside them are read, and refused before a request when the scale is not there.

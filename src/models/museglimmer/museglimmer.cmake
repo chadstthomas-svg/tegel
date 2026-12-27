@@ -16,9 +16,9 @@ target_include_directories(museglimmer_glue PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/i
 target_link_libraries(museglimmer_glue PUBLIC ${_gpu_runtime_target})
 if(BASALT_TEGEL_OLDGPU)   # the attention for cards without FP4 tensor cores
   set_target_properties(museglimmer_glue PROPERTIES TEGEL_KEEP_PROFILE_ARCHS TRUE CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
-  add_library(museglimmer_oldgpu STATIC src/models/museglimmer/oldgpu/kernels.cu src/models/museglimmer/oldgpu/attend_chunk.cu)
+  add_library(museglimmer_oldgpu STATIC src/models/museglimmer/oldgpu/attend_chunk.cu)
   target_include_directories(museglimmer_oldgpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(museglimmer_oldgpu PUBLIC museglimmer_glue ${_gpu_runtime_target})
+  target_link_libraries(museglimmer_oldgpu PUBLIC museglimmer_glue tegel_oldgpu ${_gpu_runtime_target})
   set_target_properties(museglimmer_oldgpu PROPERTIES TEGEL_KEEP_PROFILE_ARCHS TRUE CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 endif()
 add_library(museglimmer_kernels STATIC src/models/museglimmer/kernels/attn.cu src/models/museglimmer/kernels/attn_mma.cu
@@ -37,8 +37,7 @@ target_include_directories(model_museglimmer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(model_museglimmer PUBLIC model tokenizer engine_session museglimmer_kernels session_core kernels window_gemm prefill_fp4 cublas_library core
   ${_gpu_runtime_target})
 if(BASALT_TEGEL_OLDGPU)
-  target_sources(model_museglimmer PRIVATE src/models/museglimmer/oldgpu/model.cpp src/models/museglimmer/oldgpu/stage.cpp
-    src/models/museglimmer/oldgpu/drafter.cpp)
+  target_sources(model_museglimmer PRIVATE src/models/museglimmer/oldgpu/model.cpp src/models/museglimmer/oldgpu/stage.cpp)
   target_link_libraries(model_museglimmer PUBLIC museglimmer_oldgpu tegel_oldgpu)
 endif()
 include(src/models/museglimmer/vision/vision.cmake)

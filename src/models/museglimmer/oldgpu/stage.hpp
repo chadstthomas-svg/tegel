@@ -6,6 +6,7 @@
 #include "models/museglimmer/oldgpu/kernels.hpp"
 #include "models/museglimmer/pack.hpp"
 #include "oldgpu/dense.hpp"
+#include "oldgpu/memory.hpp"
 #include "oldgpu/host_mlp.hpp"
 
 #include "basalt/core/checkpoint_regions.hpp"
@@ -24,59 +25,14 @@ namespace basalt::models::museglimmer::oldgpu {
 using Matrix = basalt::oldgpu::Matrix;
 using Dense = basalt::oldgpu::Dense;
 
-/// Device memory of one card's stage or drafter. While `counting`, take() adds up and gives nothing.
-class Memory {
-public:
-    Memory() = default;
-    ~Memory();
-    Memory(const Memory&) = delete;
-    Memory& operator=(const Memory&) = delete;
-    template <class T>
-    bool take(T*& p, size_t count, const std::string& what, std::string& err) {
-        void* v = nullptr;
-        if (!bytes(v, count * sizeof(T), what, err)) return false;
-        p = static_cast<T*>(v);
-        return true;
-    }
-    /// Page-locked, for every card.
-    template <class T>
-    bool take_host(T*& p, size_t count, std::string& err) {
-        void* v = nullptr;
-        if (!host_bytes(v, count * sizeof(T), err)) return false;
-        p = static_cast<T*>(v);
-        return true;
-    }
-    /// A tensor of `pack`: `n` values of F32 or BF16, `plus` added to each; a matrix (one in a newer card's form by rows()), or the `part`-th of
-    /// `parts` blocks of n_in columns of one. find() leaves the matrix in `file`.
-    bool f32(const Pack& pack, const uint8_t* file, const std::string& name, int64_t n, const float*& out, std::string& err, float plus = 0.0f);
-    bool matrix(const Pack& pack, const uint8_t* file, const std::string& name, int64_t n_out, int64_t n_in, Matrix& out, std::string& err,
-                int part = 0, int parts = 1);
-    bool find(const Pack& pack, const uint8_t* file, const std::string& name, int64_t n_out, int64_t n_in, Matrix& out, std::string& err, int parts = 1);
-    /// n_out rows from `first` on of a matrix of `rows` rows in a newer card's form (pack_form.hpp), `name`.weight with
-    /// `name`.scale; without `card` they stay in `made`.
-    bool rows(const Pack& pack, const uint8_t* file, const std::string& name, int64_t rows, int64_t first, int64_t n_out, int64_t n_in, bool card, Matrix& out, std::string& err);
-    std::vector<std::vector<uint8_t>> made;
-    /// The keys' and values' cells of a layer, `cap` of `width` values each, all zero: attend_chunk multiplies the cells after
-    /// the last row by zero too, which an Inf left in fresh memory would not survive.
-    bool cells(SegKv& kv, int64_t cap, size_t width, std::string& err);
-    uint64_t counted() const { return counted_; }
-    bool counting = false;
-    int device = 0;
-    Dense::Room room;              ///< what the matrices taken ask of the products
-
-private:
-    bool bytes(void*& p, size_t n, const std::string& what, std::string& err);
-    bool host_bytes(void*& p, size_t n, std::string& err);
-    uint64_t counted_ = 0;
-    std::vector<void*> owned_, owned_host_;
-};
-bool good(cudaError_t e, const char* what, std::string& err);
+using Memory = basalt::oldgpu::Memory;
+using basalt::oldgpu::good;
+/// The pack's tensors, in host memory at `file`.
+basalt::oldgpu::Tensors tensors(const Pack& pack, const uint8_t* file);
 /// Whether embedding_rows() reads the pack's embedding; else `err` says why.
 bool embedding_known(const Pack& pack, const uint8_t* file, std::string& err);
 /// The tokens' rows of the pack's embedding.
 bool embedding_rows(const Pack& pack, const uint8_t* file, const int32_t* tokens, int rows, float* out, std::string& err);
-/// The rotary tables of `positions` positions on the current card.
-bool take_rope(Memory& m, int head_dim, float base, int64_t positions, RopeTab& out, std::string& err);
 
 class Stage {
 public:
@@ -151,6 +107,7 @@ private:
 
     Setup s_;
     Geometry g_;
+    basalt::oldgpu::Tensors pack_;
     Memory mem_;
     cudaStream_t stream_ = nullptr;
     std::vector<Layer> layers_;
