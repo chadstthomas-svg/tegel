@@ -169,7 +169,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             survey.has_hc8_section = !srcs.hc8.empty();
             survey.has_vision_pack = !srcs.vision.empty();
             if (!srcs.mtp_dense.empty() || !srcs.dflash2.empty() || !srcs.dmtp.empty())
-                basalt::log::info("basalt generate", "this card's runtime does not draft with the pack's own drafter sections");
+                basalt::log::info("basalt generate", "this card's runtime does not draft with the pack's own drafter sections; --mtp FILE takes a drafter as a pack of its own");
             if (section_bytes("head_i8") > 0) survey.head_fmt = QF::Q8_0;
             survey.hc_fmt = QF::BF16;
             survey.router_fmt = QF::BF16;

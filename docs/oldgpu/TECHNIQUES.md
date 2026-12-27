@@ -384,6 +384,18 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Gaps:** a pack with a drafter is refused for Flash-Next. NemoChonk's release has a draft block, its GGUF does not. Inkling's drafter runs only on
   newer cards; on one 8 GB card a loss is calculated. Nemotron's pack has none.
 - **Part of the output matrix:** a draft needs only frequent tokens. 27B reads the first 65,536 rows, Qwen4 a list. Muse's drafter reads all 202,048.
+- **A block drafter for Qwen4 (DFlash 2):** `--mtp FILE` also takes a block drafter as a pack of its own (0.42 GB; 224 MiB on the card with the
+  head, its selector's codebooks stay in RAM). Code: `src/oldgpu/dflash2.*` (shared with Muse), `oldgpu_block_pack.*` and `block_*` in Qwen4's runtime.
+  The text is plain decode's. RTX 2070 SUPER alone, UD-IQ4_XS, prompts of 2,078 to 2,244 tokens, 256 written, two starts a side in the order A B B A
+  (dd4e259d5): code 79.1 to 103.1 tok/s, chat 80.4 to 87.5, a story 81.9 to 79.5; the second turn of each chat 77.9 to 105.8, 80.3 to 93.5, 83.8 to 81.1.
+  With the RTX 3070: code 98.7 to 134.6, chat 98.8 to 111.1, the story 98.6 to 93.0 and 99.6 to 98.8 in its second turn. The policy keeps drafting on
+  the story, where half to two thirds of the drafts are kept. The drafter takes the place of 166 of 2,846 experts on the single card.
+- **No small copy to the card while experts are on their way.** The block's 64 KB of embeddings took 4.3 ms as a copy: it waited behind the experts
+  that the tier sends over the link. Read in place from page-locked memory by a kernel they take 0.05 ms, and a draft 2.6 ms instead of 8.4 (same card).
+- **What a window's further row costs** (Qwen4, RTX 2070 SUPER, 2,048 tokens before, every draft right, synced after each stage, ms a window of 1, 2,
+  3, 4 rows): experts 5.2, 9.1, 12.4, 15.9; recurrence 3.3, 4.0, 5.3, 6.1; hyper-connections 2.4, 3.9, 4.6, 4.9; attention 1.5, 2.0, 2.5, 2.9; router
+  1.6, 1.9, 2.2, 2.4; head 1.1, 1.4, 1.8, 2.2; all 15.4, 22.7, 29.3, 35.3. A further row costs 6 to 7 ms of a plain token's 15.4, and more than half of
+  that is its experts, of which 72 % are in RAM there.
 
 ## Disk, RAM and CPU
 
@@ -442,6 +454,8 @@ it. The CPU's experts in 3 use AVX2 at most.
 | NemoChonk's split cut by the cards' measured rates (11) | 27 of 44 blocks on the RTX 3070: cold 60,000 tokens read 19 % sooner, a turn of 285 new tokens 3.5 to 6.6 % later (83de5c715) | the card with more layers holds a smaller part of their experts, and writing misses more |
 | NemoChonk's prompt recurrence with 8 or 16 threads for a state row in place of 4 | alone, 2,048 rows: RTX 3070 4.20 ms, 2.82 with 8 and 3.43 with 16; RTX 2070 SUPER 4.10, 3.81 and 4.84. In the engine with 8, RTX 3070 with RTX 2070 SUPER, two runs each: split at 262,144, cold 12,000 tokens read in 9.96 against 9.89 s and 60,000 in 36.15 against 35.99 s; helper at 175,000, cold 16,000 in 14.28 against 14.37 s (763daa5a9 against 724ef32f0) | not traced. In a long chunk the recurrence runs beside the next piece's products (16); the sums change order, so a prompt's last bits would change |
 | 16 rows in one pass of a window kernel | slower on RTX 20 and RTX 30 | not traced |
+| Qwen4's block drafter gives the further drafts of its last block while the text follows it, instead of a new block each window | RTX 2070 SUPER, 128 tokens after 1,610 to 1,846, one start each: code 102.6 to 100.8 tok/s, chat 83.4 to 83.7, story 75.3 to 76.8 | a block's later drafts are kept less often than a new block's first ones, and a draft costs only 2.6 ms |
+| The rows of written tokens wait on the card and join the block drafter's context in one pass before the next draft (Qwen4) | RTX 2070 SUPER, 256 tokens, two starts a side: chat 1.087 to 1.103 of plain, code 1.304 to 1.317, story 0.972 to 0.971 | the policy pauses the drafter too rarely on a story for the pass to save anything |
 | One launch for the three steps of a shared expert | 13.3 to 20.8 us, RTX 3070 | not traced |
 | Hyper-connections read in one launch on GTX 10 | 1 to 2 % slower | RTX cards do use it |
 | CPU share limit raised from 512 to 1,024 pairs | no change (f231390a3) | not traced |
