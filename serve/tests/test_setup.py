@@ -269,7 +269,11 @@ elif sys.argv[1] == "serve":
 """
 CONVERTER = """import sys, time, pathlib
 a = sys.argv[1:]
+with open({log!r}, "a") as f:
+    print(a[0], pathlib.Path(a[1]).name, file=f)
 if "--verify" in a:
+    if pathlib.Path({slow!r}).exists():
+        time.sleep(60)
     print("verify: 1 problems" if pathlib.Path({bad!r}).exists() else "verify: OK"); sys.exit(pathlib.Path({bad!r}).exists())
 out = pathlib.Path(a[a.index("--out") + 1])
 part = out.with_name(f".{{out.name}}.ab.partial")
@@ -288,7 +292,7 @@ def pc(hub, tmp_path, monkeypatch):
     engine = tmp_path / "tegel"
     engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))
     engine.chmod(0o755)
-    (tmp_path / "convert.py").write_text(CONVERTER.format(bad=str(tmp_path / "bad"), wait=str(tmp_path / "wait")))
+    (tmp_path / "convert.py").write_text(CONVERTER.format(bad=str(tmp_path / "bad"), **{k: str(tmp_path / k) for k in ("wait", "slow", "log")}))
     monkeypatch.setattr(guided, "CONVERTER", tmp_path / "convert.py")
     model = {**by_id("qwen4/UD-IQ4_XS"), "pack": "p.basalt", "pack-bytes": 1000, "convert": [],
              "source": {"repo": "a/b", "revision": "r", "files": [file_of(0), {**file_of(1), "role": "drafter"}]}}
@@ -416,12 +420,62 @@ def test_a_pack_that_differs_is_deleted_and_its_sources_stay(pc, tmp_path):
     arrive(pc, "choose")
     pc.begin("qwen4/UD-IQ4_XS")
     assert "try again" in arrive(pc, "failed")["error"]
-    assert not (tmp_path / "models/p.basalt").exists() and (tmp_path / "models/sub/0").exists()
+    assert not list((tmp_path / "models").glob("*.basalt*")) and (tmp_path / "models/sub/0").exists()
+    again = another(pc)
+    assert not any(m["installed"] for m in again.view()["models"])
     with pytest.raises(guided.SetupError):
         pc.delete_sources()
     (tmp_path / "bad").unlink()
     pc.retry()
     arrive(pc, "settings")
+
+
+def another(s):
+    """The setup, started once more."""
+    again = guided.Setup(s.engine_bin, s.models_dir, s.config)
+    again.check()
+    arrive(again, "choose")
+    return again
+
+
+@pytest.fixture
+def stopped(pc, tmp_path):
+    """The setup, stopped while it compared the pack."""
+    (tmp_path / "slow").touch()
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4/UD-IQ4_XS")
+    while pc.busy() and "--verify" not in ((tmp_path / "log").read_text() if (tmp_path / "log").exists() else ""):
+        time.sleep(0.05)
+    pc.cancel()
+    assert pc.wait(600) and pc.view()["state"] == "choose"
+    (tmp_path / "slow").unlink()
+    return pc
+
+
+@posix
+def test_a_pack_is_compared_before_it_gets_its_name(stopped, tmp_path):
+    folder = tmp_path / "models"
+    assert [p.name for p in folder.glob("*.basalt*")] == ["p.basalt.unchecked"]
+    again = another(stopped)
+    view = again.view()
+    assert view["models"][0]["installed"] and "not yet compared" in view["models"][0]["about"] and view["leftovers"] == []
+    again.begin(view["models"][0]["size"])
+    assert arrive(again, "settings")["can_delete"] and [p.name for p in folder.glob("*.basalt*")] == ["p.basalt"]
+    assert (tmp_path / "log").read_text().split() == ["--out", "p.basalt.unchecked"] + 2 * ["--verify", "p.basalt.unchecked"]    # one conversion
+    assert another(again).view()["models"][0]["about"] == "p.basalt"
+
+
+@posix
+def test_a_pack_that_cannot_be_compared_is_not_offered(stopped, hub, tmp_path):
+    (tmp_path / "models/sub/0").unlink()
+    again = another(stopped)
+    view = again.view()
+    assert not any(m["installed"] or s["installed"] for m in view["models"] for s in m["sizes"])
+    assert "p.basalt.unchecked" in view["leftovers"][0]
+    again.begin("qwen4/UD-IQ4_XS")                                          # downloaded once more, it is compared and not made again
+    arrive(again, "settings")
+    assert (tmp_path / "models/p.basalt").exists() and (tmp_path / "log").read_text().count("--out") == 1
 
 
 @posix

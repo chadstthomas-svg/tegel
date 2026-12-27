@@ -116,6 +116,10 @@ def download(m: dict, models_dir: str) -> str:
     return f"Downloads {gb(m['download_bytes'])} and makes a file of {gb(m['pack_bytes'])} from it"
 
 
+def unchecked(pack: str) -> str:
+    return f"{pack}, not yet compared with its downloaded files"
+
+
 def leftover(path: str, size: int) -> str:
     return f"An earlier conversion left an unfinished file of {gb(size)}: {path}. If no conversion is running, you can delete it."
 

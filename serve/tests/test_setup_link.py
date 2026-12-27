@@ -288,6 +288,10 @@ def test_the_disk_is_judged_by_the_size_in_the_header(link_pc, site, tiny, tmp_p
     assert size["fit"] == table.GOOD
     link_pc.begin(size["id"])
     assert "Does not fit: needs 14 MB of disk, 11 MB are free" in arrive(link_pc, "failed")["error"]
+    disk[0] = 100 * len(tiny)                                               # with room made for it, the yes is still asked for
+    link_pc.retry()
+    assert link_pc.view()["state"] == "confirm"
+    disk[0] = 6 * len(tiny)
     link_pc.back()
     assert link_pc.view()["models"][-1]["size"] is None and not (tmp_path / "models/a--Tiny-GGUF").exists()
     here = tmp_path / "models/a--Tiny-GGUF/Tiny-Q8_0.gguf"                  # what is downloaded already needs no more room
@@ -329,6 +333,40 @@ def test_a_pack_of_a_link_is_there_the_next_time(link_pc, site, tiny, tmp_path, 
     assert size["installed"] and not size["estimate"]
     again.begin(size["id"])
     assert again.view()["state"] == "settings"
+
+
+@posix
+def test_a_pack_of_a_link_that_was_not_compared(link_pc, site, tiny, tmp_path):
+    site.hold({"Q8/Tiny-Q8_0.gguf": tiny})
+    link_pc.look("a/Tiny-GGUF")
+    link_pc.begin(arrive(link_pc, "choose")["models"][-1]["sizes"][0]["id"])
+    link_pc.begin(arrive(link_pc, "confirm")["chosen"]["id"])
+    arrive(link_pc, "settings")
+    pack, asked = tmp_path / "models/a--Tiny-Q8_0.basalt", len(site.asked)
+    new, good = pack.with_name(pack.name + ".unchecked"), pack.read_bytes()
+
+    def start():
+        again = guided.Setup(link_pc.engine_bin, link_pc.models_dir, link_pc.config)
+        again.check()
+        return again, arrive(again, "choose")["models"][0]
+    pack.rename(new)
+    again, first = start()                                                  # without the link: the pack names the files it was made from
+    assert first["installed"] and "not yet compared" in first["about"]
+    again.begin(first["size"])
+    assert "a--Tiny-GGUF/Q8/Tiny-Q8_0.gguf" in arrive(again, "settings")["can_delete"][0] and pack.read_bytes() == good and not new.exists()
+    pack.unlink()
+    at = good.index(tiny[-4096:])
+    new.write_bytes(good[:at] + bytes([good[at] ^ 1]) + good[at + 1:])      # a damaged one is deleted, and made again from the same files
+    again, first = start()
+    again.begin(first["size"])
+    assert "it was deleted" in arrive(again, "failed")["error"] and not new.exists() and not pack.exists()
+    again.retry()
+    arrive(again, "settings")
+    assert pack.stat().st_size == len(good) and len(site.asked) == asked
+    pack.rename(new)
+    (tmp_path / "models/a--Tiny-GGUF/Q8/Tiny-Q8_0.gguf").unlink()
+    again, first = start()
+    assert not first["installed"] and new.name in again.view()["leftovers"][0]
 
 
 def test_a_pack_names_its_family_by_either_name(tmp_path):

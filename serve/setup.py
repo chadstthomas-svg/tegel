@@ -3,7 +3,7 @@
 A model comes from the table (serve/setup_models.py) or from a Hugging Face link (serve/setup_link.py). `Setup` holds the steps and does
 all that is done; a face (the terminal in serve/setup_cli.py, the page in serve/setup_page.py) calls its methods and shows what `view()`
 says. Long steps run in one thread and can be stopped. There is no state file: an unfinished download is NAME.part, a file with its final
-name had the right checksum, and a pack is there only when it is whole."""
+name had the right checksum, and a pack is NAME.basalt.unchecked until the comparison with its source files has passed."""
 from __future__ import annotations
 
 import contextlib
@@ -109,12 +109,16 @@ class Setup:
         only guessed, ends in `confirm` first; chosen again there, it is downloaded. A pack that is there already needs no work."""
         if self.busy() or not self.report:
             raise SetupError("the setup is not at this step")
-        model = next((m for m in self._models(self._packs()) if m["id"] == model_id), None)
+        packs = self._packs()
+        model = next((m for m in [*self._models(packs), *packs.values()] if m["id"] == model_id), None)
         if model is None:
             raise SetupError("there is no such model")
+        self._get(model)
+
+    def _get(self, model: dict) -> None:
         self._refuse(model)
         self.model, self.verified = model, False
-        if model["pack"] in self._packs():
+        if self._pack().exists() and model["pack"] in self._packs():
             self.state, self.step, self.error, self.port = SETTINGS, SETTINGS, None, free_port()
         elif model.get("estimate"):
             self._run(INSPECT, self._inspect)
@@ -140,8 +144,13 @@ class Setup:
             self._run(START, self._start)
         elif self.step == LOOK:
             self.look(self.link)
+        elif self.step == CHECK:
+            self.check()
+        elif self.step == INSPECT and not self.model.get("estimate"):       # its needs are known, and were too large
+            self._refuse(self.model)
+            self.state, self.error = CONFIRM, None
         else:
-            self.check() if self.step == CHECK else self.begin(self.model["id"])
+            self._get(self.model)
 
     def cancel(self) -> None:
         """Stops the running step. An unfinished download stays and goes on the next time. Only a server that has gone silent keeps
@@ -246,7 +255,7 @@ class Setup:
             out["link"] = words.LINK
             out["found"] = self.found[0]["model"] if self.found else None
             out["names"] = {"here": words.HERE, "not_here": words.NOT_HERE}
-            out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in self._partials()]
+            out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in [*self._partials(), *self._orphans()]]
         if self.model:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
         if state == CONFIRM:
@@ -340,17 +349,25 @@ class Setup:
     def _prepare(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         with only_one(self.models_dir):
-            pack = self._pack()
-            if pack.exists():
-                raise SetupError(f"{pack} is there already, and Tegel cannot use it: move it away or delete it, then try again")
-            self._download(self.model["source"])
-            self._convert(pack)
-            self._verify(pack)
+            pack, new = self._pack(), self._unchecked()
+            must_not_exist(pack)
+            if not new.exists() or self._to_download(self.model):
+                self._download(self.model["source"])
+            if not new.exists():
+                self._convert(new)
+            self._verify(new)
+            must_not_exist(pack)
+            new.rename(pack)
+            self.verified = True
         self.port = free_port()
         self.state = SETTINGS
 
     def _download(self, source: dict) -> None:
         files = list(zip(source["files"], self._sources()))
+        if not all("sha256" in f for f, _ in files):        # known only from the pack made from them
+            if self._to_download(self.model):
+                raise SetupError("the downloaded files are gone: choose the model by its link again")
+            return
         total = sum(f["bytes"] for f, _ in files)
         base = 0
         for i, (file, path) in enumerate(files):
@@ -373,7 +390,7 @@ class Setup:
         return words + [w for f, p in given if f.get("role") == "drafter" for w in ("--drafter", str(p))]
 
     def _convert(self, pack: Path) -> None:
-        self._enter(CONVERT, f"Converting to {pack.name}", self.model["pack-bytes"])
+        self._enter(CONVERT, f"Converting to {self.model['pack']}", self.model["pack-bytes"])
         before = set(self._partials())
 
         def look():
@@ -390,12 +407,11 @@ class Setup:
             raise SetupError(f"the conversion did not work: {lines[-1]}")
 
     def _verify(self, pack: Path) -> None:
-        self._enter(VERIFY, f"Comparing {pack.name} with the downloaded files")
+        self._enter(VERIFY, f"Comparing {self.model['pack']} with the downloaded files")
         code, lines = self._tool(self._words(pack, "--verify"), lambda: None)
         if code != 0:
             pack.unlink()
-            raise SetupError(f"{pack.name} is not what the downloaded files say ({lines[-1]}): it was deleted, try again")
-        self.verified = True
+            raise SetupError(f"{self.model['pack']} is not what the downloaded files say ({lines[-1]}): it was deleted, try again")
 
     def _tool(self, words: list[str], look) -> tuple[int, list[str]]:
         """Runs convert.py to its end and calls `look` meanwhile: its exit code and the last lines it wrote, one at least."""
@@ -467,6 +483,16 @@ class Setup:
     def _pack(self, model: dict | None = None) -> Path:
         return self.models_dir / (model or self.model)["pack"]
 
+    def _unchecked(self, model: dict | None = None) -> Path:
+        pack = self._pack(model)
+        return pack.with_name(pack.name + setup_packs.UNCHECKED)
+
+    def _orphans(self) -> list[Path]:
+        """Packs that were never compared, and cannot be, or are there under their own name too."""
+        packs = self._packs()
+        return [p for p in sorted(self.models_dir.glob("*.basalt" + setup_packs.UNCHECKED))
+                if (name := p.name.removesuffix(setup_packs.UNCHECKED)) not in packs or p.with_name(name).exists()]
+
     def _pack_name(self) -> str:
         """The pack as the config names it: relative to its folder where it lies below it."""
         pack, folder = self._pack().resolve(), self.config.parent.resolve()
@@ -487,11 +513,15 @@ class Setup:
 
     def _partials(self) -> list[Path]:
         """Unfinished files of the converter, for the chosen model or for every one there is to choose."""
-        packs = [self.model["pack"]] if self.model else dict.fromkeys(m["pack"] for m in self._models(self._packs()))
-        return [p for name in packs for p in self.models_dir.glob(f".{name}.*.partial")]
+        packs = {} if self.model else self._packs()
+        names = [self.model["pack"]] if self.model else dict.fromkeys([m["pack"] for m in self._models(packs)] + list(packs))
+        return [p for name in names for p in self.models_dir.glob(f".{name}.*.partial")]
 
     def _still_needed(self, model: dict) -> int:
-        return 0 if self._pack(model).exists() else self._to_download(model) + model["pack-bytes"] + SPARE
+        if self._pack(model).exists():
+            return 0
+        need = self._to_download(model) + (0 if self._unchecked(model).exists() else model["pack-bytes"])
+        return need and need + SPARE
 
     def _to_download(self, model: dict) -> int:
         return sum(fetching.missing_bytes(p, f["bytes"]) for f, p in zip(model["source"]["files"], self._sources(model)))
@@ -508,33 +538,39 @@ class Setup:
             raise SetupError(f"{model['name']} {model['quant']} cannot be set up here. {words.verdict(fit)}")
 
     def _packs(self) -> dict[str, dict]:
-        """The packs in the folder that this program runs, by file name. One with the name of the table's is that entry."""
+        """The packs in the folder that this program runs, by file name. One with the name of the table's is that entry. One that is not
+        yet compared is among them if its source files are there."""
         known, out = {m["pack"]: m for m in table.load()}, {}
-        for path in sorted(self.models_dir.glob("*.basalt")):
+        for path in sorted(self.models_dir.glob("*.basalt")) + sorted(self.models_dir.glob("*.basalt" + setup_packs.UNCHECKED)):
+            name = path.name.removesuffix(setup_packs.UNCHECKED)
             with contextlib.suppress(OSError):              # deleted in between
                 stat = path.stat()
                 key = path.name, stat.st_size, stat.st_mtime_ns
                 if key not in self._read:
-                    self._read[key] = known.get(path.name) or setup_packs.entry(path, table.load())
-                if (m := self._read[key]) and table.runs(m, self.report):
-                    out[path.name] = m
+                    self._read[key] = known.get(name) or setup_packs.entry(path, table.load())
+                m = self._read[key]
+                if m and path.name != name and name not in known:
+                    m = {**m, "source": {**m["source"], "files": setup_packs.source_files(m, self.models_dir)}}
+                if m and table.runs(m, self.report) and (path.name == name or m["source"]["files"] and not self._to_download(m)):
+                    out.setdefault(name, m)
         return out
 
     def _models(self, packs: dict[str, dict]) -> list[dict]:
-        """What this program runs of the table, what is behind the link, and `packs`. Of a file of the link that is a pack already, the
-        pack says what it needs."""
+        """What this program runs of the table, and what is behind the link. Of a file of the link that is in `packs`, the pack says what
+        it needs."""
         found = [{**packs[m["pack"]], **{k: m[k] for k in ("id", "model", "name", "quant", "about", "source")}}
                  if m.get("estimate") and m["pack"] in packs else m for m in self.found]
-        return [*(m for m in table.load() if table.runs(m, self.report)), *found, *(m for m in packs.values() if not m["source"]["files"])]
+        return [*(m for m in table.load() if table.runs(m, self.report)), *found]
 
     def _rows(self) -> list[dict]:
         """What there is to choose from: the packs that are here, then the models, each with its sizes; of both the ones that fit best
         first, the model behind the link last."""
         packs = self._packs()
         models, found = self._models(packs), self.found[0]["model"] if self.found else None
-        here = [self._row(m["id"], [m], packs) | {"about": m["pack"], "installed": True} for m in packs.values()]
+        here = [self._row(m["id"], [m], packs) | {"about": m["pack"] if self._pack(m).exists() else words.unchecked(m["pack"]),
+                                                  "installed": True} for m in packs.values()]
         out = []
-        for name in dict.fromkeys(m["model"] for m in models if m["source"]["files"]):
+        for name in dict.fromkeys(m["model"] for m in models):
             entries = sorted((m for m in models if m["model"] == name), key=table.download_bytes)
             if name == found or any(m["pack"] not in packs for m in entries):
                 source = entries[0]["source"]
@@ -556,6 +592,11 @@ class Setup:
                "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": installed,
                "estimate": bool(model.get("estimate")), "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
         return {**row, "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
+
+
+def must_not_exist(pack: Path) -> None:
+    if pack.exists():
+        raise SetupError(f"{pack} is there already, and Tegel cannot use it: move it away or delete it, then try again")
 
 
 def end(child: subprocess.Popen) -> None:

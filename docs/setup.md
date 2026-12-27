@@ -17,7 +17,8 @@ browser, as long as there is no `basalt_config.json` in Tegel's folder; with one
    takes of this PC's VRAM and RAM, and whether it fits. The largest size that fits is recommended; if none does, the smallest that runs.
    A model that Tegel cannot run on your cards is not in the list.
 3. **Download and conversion.** The files come from Hugging Face, at a fixed version, and are checked by their SHA-256. Tegel then makes its own
-   `.basalt` file from them and compares the two. After that it offers to delete the downloads; without a yes they stay.
+   `.basalt` file from them and compares the two. After that it offers to delete the downloads; without a yes they stay. Until the comparison
+   has passed, the file is called `NAME.basalt.unchecked`. If you stop setup before that, the next start compares it when you choose the model.
 4. **Settings.** Three choices, and a fourth to set the values yourself: context length, cards, memory left free, port. They are written to
    `basalt_config.json`. A file that is there already is never replaced without asking, and the old one is kept beside it.
 5. **Start.** Setup shows the command to start Tegel later, and starts it now if you like.
