@@ -19,7 +19,7 @@ int64_t process_id();
 /// Windows subsystem.
 std::string host_os_name();
 
-/// The Python the server runs under: the virtual environment in `root` (`install_root()`) when it has one, else the interpreter name
+/// The Python the server runs under: the one a release archive brings in `root`/python, else the virtual environment in `root` (`install_root()`) when it has one, else the interpreter name
 /// the platform puts on PATH.
 std::string python_interpreter(const std::string& root);
 

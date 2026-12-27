@@ -52,6 +52,8 @@ def serves_basalt(host: str, port: int) -> bool:
 
 
 def sync_fix(root: Path = ROOT) -> str:
+    if Path(sys.prefix) == root / "python":     # the archive's own Python: something of it is missing
+        return "unpack Tegel's archive again, into a new folder"
     return f"run `uv sync` in {root} (uv: {UV_URL})"
 
 

@@ -166,6 +166,8 @@ int64_t process_id() { return (int64_t) GetCurrentProcessId(); }
 std::string host_os_name() { return "Windows"; }
 
 std::string python_interpreter(const std::string& root) {
+    const std::string own = root + "/python/python.exe";   // TEGEL: a release archive brings its Python
+    if (path_executable(own)) return own;
     const std::string venv = root + "/.venv/Scripts/python.exe";
     return path_executable(venv) ? venv : "python";
 }
@@ -299,6 +301,8 @@ std::string host_os_name() {
 }
 
 std::string python_interpreter(const std::string& root) {
+    const std::string own = root + "/python/bin/python3";   // TEGEL: a release archive brings its Python
+    if (path_executable(own)) return own;
     const std::string venv = root + "/.venv/bin/python";
     return path_executable(venv) ? venv : "python3";
 }
