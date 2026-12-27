@@ -38,9 +38,9 @@ has never run on a card.
 - Linux x86-64 (Ubuntu 22.04, Debian 12, Fedora 36 or newer), a CPU with AVX2, and an NVIDIA card with this driver: 580 or newer for GTX
   16, RTX 20 and RTX 30, 535 or newer for GTX 10. Windows is experimental: the program is built for it, but nobody has run a model with
   it on a card yet. WSL2 has not been tried.
-- 32 GB of RAM for the pack of this example. With 24 GB (21.5 GiB free) it wrote about 12 % slower, and with 16 GB (14 GiB free) the
-  start was refused, both with an 8 GB card imitated on a larger one (6ee00e193).
-- With 16 GB of RAM take the smaller and less accurate UD-IQ1_S: put its name in place of UD-IQ4_XS in the steps below (44 GB of disk).
+- 32 GB of RAM for the pack of this example. With 24 GB (21.5 GiB free) it wrote about 12 % slower, with an 8 GB card imitated on a larger
+  one (6ee00e193). With 16 GB it runs too, and [the speed of the SSD decides](docs/oldgpu/MEMORY.md#qwen4-35b-a3b-on-a-pc-with-16-gb-of-ram).
+- With 16 GB of RAM the smaller and less accurate UD-IQ1_S fits in RAM: put its name in place of UD-IQ4_XS in the steps below (44 GB of disk).
   On a GTX 1660 SUPER with 6 GB it wrote at 54 tok/s with 14 GiB of RAM free, as with 60, at 52 with 10 GiB and at 48 with 8 GiB, where
   the first prompt of 5,500 tokens took 26 s instead of 10 (two NVMe drives as one; b1aa53c65). The
   converter itself needs 1.2 GiB.
