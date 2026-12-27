@@ -68,6 +68,11 @@
         cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title + ". " + m.verdict))) : null,
         ...lines(v.leftovers, "note")];
     },
+    confirm(v) {
+      const m = v.chosen;
+      return [el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title), need(m), ...lines([m.download_text]),
+        bar(button("Start the download", () => post("begin", { model: m.id })), button("Choose another model", () => post("back"), true))];
+    },
     settings(v) {
       const own = v.presets.find(p => p.details), inputs = {};
       const fields = el("div", { className: "fields" }, ...own.details.map(f => {

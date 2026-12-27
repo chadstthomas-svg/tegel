@@ -11,7 +11,7 @@ from threading import Thread
 
 import pytest
 
-from serve import setup as guided, setup_fetch as fetching, setup_link as linked, setup_models as table
+from serve import setup as guided, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_text as words
 from serve.tests.test_setup import ENGINE, R3070, arrive, posix, report
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -243,8 +243,14 @@ def test_from_a_link_to_the_settings(link_pc, site, tiny, tmp_path):
     assert view["found"] == model["id"] == "a/Tiny-GGUF" and model["about"] == "From a on Hugging Face"
     size = model["sizes"][0]
     assert size["estimate"] and (size["takes"], size["verdict"]) == ("up to 4.0 GB VRAM and RAM", "Should fit")
+    assert "makes a file" not in size["download_text"]                      # its size is not known yet
     link_pc.begin(size["id"])
+    confirmed = arrive(link_pc, "confirm")["chosen"]                        # now it is, and nothing is downloaded before the yes
+    assert not (tmp_path / "models/a--Tiny-GGUF").exists() and confirmed["pack_bytes"] > 5 * len(tiny)
+    assert confirmed["download_text"] == f"Downloads 2 MB and makes a file of {words.gb(confirmed['pack_bytes'])} from it"
+    link_pc.begin(confirmed["id"])
     view = arrive(link_pc, "settings")
+    assert (tmp_path / "models/a--Tiny-Q8_0.basalt").stat().st_size == confirmed["pack_bytes"]
     assert "memory" in link_pc.model and "estimate" not in link_pc.model
     assert (tmp_path / "models/a--Tiny-Q8_0.basalt").is_file() and "a--Tiny-GGUF/Tiny-Q8_0.gguf" in view["can_delete"][0]
     link_pc.save("recommended")
@@ -267,22 +273,31 @@ def test_a_file_that_cannot_be_used_is_not_downloaded(link_pc, site, tiny, tmp_p
     link_pc.begin(arrive(link_pc, "choose")["models"][-1]["sizes"][0]["id"])
     error = arrive(link_pc, "failed")["error"]
     assert why in error and "Nothing was downloaded" in error
-    assert site.sent <= fetching.HEAD_STEP and sorted(p.name for p in (tmp_path / "models").iterdir()) == [".setup.lock"]
+    assert site.sent <= fetching.HEAD_STEP and sorted(p.name for p in (tmp_path / "models").iterdir()) == []
     link_pc.back()
     assert link_pc.view()["found"] == "a/Tiny-GGUF"
 
 
 @posix
-def test_a_header_that_says_more_than_the_size_is_told_before_the_download(link_pc, site, tiny, monkeypatch):
-    real = table.fit
-    monkeypatch.setattr(table, "fit", lambda model, *a: {**real(model, *a), **({"fit": table.SLOW, "verdict": "mlp", "over": 2 << 30} if "memory" in model else {})})
+def test_the_disk_is_judged_by_the_size_in_the_header(link_pc, site, tiny, tmp_path, monkeypatch):
+    disk = [6 * len(tiny)]                                                  # room for the download and as much again, not for the pack
+    monkeypatch.setattr(link_pc, "_disk_free", lambda: disk[0])
     site.hold({"Tiny-Q8_0.gguf": tiny})
     link_pc.look("a/Tiny-GGUF")
-    link_pc.begin(arrive(link_pc, "choose")["models"][-1]["sizes"][0]["id"])
-    error = arrive(link_pc, "failed")["error"]
-    assert "Slower: 2.0 GB run from RAM" in error and "Nothing was downloaded" in error
-    link_pc.retry()                                                         # told once, it goes on
-    arrive(link_pc, "settings")
+    size = arrive(link_pc, "choose")["models"][-1]["sizes"][0]
+    assert size["fit"] == table.GOOD
+    link_pc.begin(size["id"])
+    assert "Does not fit: needs 14 MB of disk, 11 MB are free" in arrive(link_pc, "failed")["error"]
+    link_pc.back()
+    assert link_pc.view()["models"][-1]["size"] is None and not (tmp_path / "models/a--Tiny-GGUF").exists()
+    here = tmp_path / "models/a--Tiny-GGUF/Tiny-Q8_0.gguf"                  # what is downloaded already needs no more room
+    here.parent.mkdir()
+    here.with_name(here.name + ".part").write_bytes(tiny[:1000])
+    assert link_pc._still_needed(link_pc.found[0]) == len(tiny) - 1000 + link_pc.found[0]["pack-bytes"]
+    here.write_bytes(tiny)
+    disk[0] = link_pc.found[0]["pack-bytes"]
+    size = link_pc.view()["models"][-1]["sizes"][0]
+    assert size["fit"] == table.GOOD and size["size"] == "Downloaded" and size["download_text"].startswith("The files are downloaded")
 
 
 @posix

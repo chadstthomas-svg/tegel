@@ -149,7 +149,7 @@ def choose_size(m: dict) -> dict:
     def takes(s: dict) -> str:                          # the numbers of the two memories below each other
         vram, _, ram = s["takes"].partition(", ")
         return f"{vram:>11}, {ram:>10}" if ram else s["takes"]
-    rows = [("Size", "Download", "Takes"), *((s["title"], "installed" if s["installed"] else words.gb(s["download_bytes"]), takes(s)) for s in m["sizes"])]
+    rows = [("Size", "Download", "Takes"), *((s["title"], s["size"].removesuffix(" to download"), takes(s)) for s in m["sizes"])]
     wide = [max(len(r[i]) for r in rows) for i in range(3)]
     lines = [f"{a:<{wide[0]}}  {b:>{wide[1]}}  {c:<{wide[2]}}  " for a, b, c in rows]
     hang = min(5 + len(lines[0]), columns() - 30)
@@ -164,45 +164,49 @@ def choose_size(m: dict) -> dict:
     return can[number("Size", len(can), next(i for i, s in enumerate(can) if s["id"] == m["size"]))]
 
 
+def agreed(m: dict) -> bool:
+    say("\n" + m["download_text"])
+    return yes("Start the download?", True)
+
+
 def get_model(setup, view: dict) -> dict:
     """From the choice to a pack that is ready."""
     from serve.setup import SetupError
-    linked = None                               # the model a link has just brought: its sizes come next
-    while view["state"] == "choose":
-        m = choose_size(linked) if linked else choose_model(view)
-        linked = None
+    looked = False                              # a link has just brought a model: its sizes come next
+    while view["state"] in ("choose", "confirm", "failed"):
         try:
-            if m is None:
-                say(f"\n{view['link']['text']}.\n")
-                if not (link := ask("Link:")):
-                    continue
-                setup.look(link)
+            if view["state"] == "failed":
+                head(view["heading"], "err")
+                say(view["error"] + "\n", indent=2)
+                if yes("Try again?", view["step"] != "inspect"):
+                    setup.retry()
+                else:
+                    looked = False
+                    setup.back()
+            elif view["state"] == "confirm":
+                m = view["chosen"]
+                head(view["heading"])
+                say((m["name"], "label"), f"  {m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]))
+                if agreed(m):
+                    print()
+                    setup.begin(m["id"])
+                else:
+                    setup.back()
             else:
-                if not m["installed"]:
-                    say("\n" + m["download_text"])
-                    if not yes("Start the download?", True):
-                        continue
-                print()
-                setup.begin(m["id"])
+                linked = next((m for m in view["models"] if looked and m["id"] == view["found"] and m["size"]), None)
+                looked = False
+                m = choose_size(linked) if linked else choose_model(view)
+                if m is None:
+                    say(f"\n{view['link']['text']}.\n")
+                    if link := ask("Link:"):
+                        setup.look(link)
+                        looked = True
+                elif m["installed"] or m["estimate"] or agreed(m):      # of an estimate the yes is asked for when its numbers are known
+                    print()
+                    setup.begin(m["id"])
         except SetupError as e:
             say("\n", (str(e), "warn"))
-            view = setup.view()
-            continue
         view = follow(setup)
-        while view["state"] == "failed":
-            head(view["heading"], "err")
-            say(view["error"] + "\n", indent=2)
-            if yes("Try again?", view["step"] != "inspect"):
-                try:
-                    setup.retry()
-                    view = follow(setup)
-                except SetupError as e:
-                    view = {**view, "error": str(e)}
-            else:
-                setup.back()
-                view = setup.view()
-        if m is None and view["state"] == "choose":
-            linked = next((x for x in view["models"] if x["id"] == view["found"] and x["size"]), None)
     return view
 
 

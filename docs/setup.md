@@ -47,9 +47,9 @@ families in [the README's tables](../README.md#models-on-old-cards), also for ot
 
 - After you pick a size, setup reads only the beginning of the files, up to 20 MB each, and the converter judges by it whether Tegel can use
   them on your card. If not, it says why, and nothing large is downloaded.
-- Until then the memory is estimated from the file sizes alone, so a size with a calculated need is recommended before the others. If the
-  beginning of the files says that the size does not fit after all, setup tells you before the download. The context is the shortest one
-  proposed for the family.
+- If it can, setup shows how large Tegel's own file gets, what the size takes and whether it fits, and asks before it downloads. Until then
+  the need is estimated from the file sizes alone, so a size with a calculated need is recommended before the others.
+- The context is the shortest one proposed for the family.
 - A few checks need the values in the file, so in rare cases the conversion still refuses it after the download.
 - Drafters and image parts in the repository are left out. BF16 and F32 files are listed only if there is nothing else, or by a link to
   the file.

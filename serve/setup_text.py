@@ -8,10 +8,10 @@ import subprocess
 from pathlib import PurePath
 
 GB = 1e9
-HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "download": "Getting the model", "convert": "Getting the model",
+HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "confirm": "Ready to download", "download": "Getting the model", "convert": "Getting the model",
             "verify": "Getting the model", "look": "Looking at Hugging Face", "inspect": "Getting the model", "settings": "How should it run?",
             "ready": "Tegel is set up", "start": "Starting Tegel", "running": "Tegel is running", "failed": "That did not work"}
-STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "download", "convert", "verify"), "Settings": ("settings",),
+STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "confirm", "download", "convert", "verify"), "Settings": ("settings",),
           "Start": ("ready", "start", "running")}
 OWN = "Set the values yourself"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
@@ -92,18 +92,13 @@ def link_about(repo: str) -> str:
     return f"From {repo.split('/')[0]} on Hugging Face"
 
 
-def header_says(quant: str, takes: str, verdict: str) -> str:
-    return (f"The files of {quant} hold more than their size told: {takes}. {verdict}.\nNothing was downloaded. Try again to set it up all the "
-            "same, or choose another size")
-
-
 def size_title(quant: str, repo: str) -> str:
     """The size with who made the file: the account on Hugging Face."""
     return f"{quant} by {repo.split('/')[0]}"
 
 
 def size(m: dict) -> str:
-    return "installed" if m["installed"] else f"{gb(m['download_bytes'])} to download"
+    return "installed" if m["installed"] else f"{gb(m['download_bytes'])} to download" if m["download_bytes"] else "Downloaded"
 
 
 def licence(name: str | None) -> str:
@@ -113,8 +108,11 @@ def licence(name: str | None) -> str:
 def download(m: dict, models_dir: str) -> str:
     if m["installed"]:
         return f"{m['name']} {m['quant']} is in {models_dir} already."
-    pack = f"{'about ' if m['estimate'] else ''}{gb(m['pack_bytes'])}"
-    return f"Downloads {gb(m['download_bytes'])} and makes a file of {pack} from it"
+    if m["estimate"]:
+        return f"Downloads {gb(m['download_bytes'])}. Setup first reads the beginning of the files: it tells how large Tegel's own file gets"
+    if not m["download_bytes"]:
+        return f"The files are downloaded. Makes a file of {gb(m['pack_bytes'])} from them"
+    return f"Downloads {gb(m['download_bytes'])} and makes a file of {gb(m['pack_bytes'])} from it"
 
 
 def leftover(path: str, size: int) -> str:

@@ -70,3 +70,27 @@ def test_a_link_in_the_terminal(pc, monkeypatch, capsys):
     shown = capsys.readouterr().out
     assert "This is no link" in shown and "Nothing there" in shown and "Linked" in shown and [w["repo"] for w in asked] == ["a/b", "a/b"]
     assert next(answers, None) is None and pc.view()["state"] == "ready"
+
+
+@posix
+def test_the_yes_for_a_link_comes_when_its_numbers_are_known(pc, tmp_path, monkeypatch, capsys):
+    from serve import setup_link
+    from serve.tests.test_setup import table
+    entry = table.load()[0]
+    guess = {k: v for k, v in entry.items() if k != "memory"} | {"id": "x", "model": "a/b", "name": "Linked", "estimate": True, "pack-bytes": 1}
+    monkeypatch.setattr(setup_link, "look", lambda where, known: [guess])
+
+    def inspect():
+        pc.model = {**{k: v for k, v in guess.items() if k != "estimate"}, "memory": entry["memory"], "pack-bytes": 3_800_000_000}
+        pc.found, pc.state = [pc.model], "confirm"
+    monkeypatch.setattr(pc, "_inspect", inspect)
+    said = []
+
+    def answer(question, answers=iter(["2", "a/b", "n", "2", "y", "", "", "n"])):
+        said.append((question, capsys.readouterr().out))
+        return next(answers)
+    monkeypatch.setattr(setup_cli, "ask", answer)
+    setup_cli.run(pc)
+    asked = [out for q, out in said if q.startswith("Start the download?")]
+    assert len(asked) == 2 and all("makes a file of 3.8 GB" in " ".join(out.split()) for out in asked)      # a no, then a yes to the same size
+    assert pc.view()["state"] == "ready" and (tmp_path / "models/p.basalt").exists()

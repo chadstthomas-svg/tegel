@@ -23,8 +23,8 @@ from serve import ROOT, setup_fetch as fetching, setup_link as linked, setup_mod
 from serve.engine import lifeline
 
 CONVERTER = ROOT / "tools" / "convert" / "convert.py"
-CHECK, CHOOSE, LOOK, INSPECT, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, START, RUNNING, FAILED = (
-    "check", "choose", "look", "inspect", "download", "convert", "verify", "settings", "ready", "start", "running", "failed")
+CHECK, CHOOSE, LOOK, INSPECT, CONFIRM, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, START, RUNNING, FAILED = (
+    "check", "choose", "look", "inspect", "confirm", "download", "convert", "verify", "settings", "ready", "start", "running", "failed")
 WORKING = (CHECK, LOOK, INSPECT, DOWNLOAD, CONVERT, VERIFY, START)
 NEEDED = ("driver", "gpu", "python")        # doctor's checks that end the setup when they fail
 DOCTOR_S = 120                              # seconds doctor gets
@@ -104,7 +104,8 @@ class Setup:
         self._run(CHECK, self._check)
 
     def begin(self, model_id: str) -> None:
-        """Gets the chosen model ready: ends in `settings`, in `failed`, or in `choose` after cancel()."""
+        """Gets the chosen model ready: ends in `settings`, in `failed`, or in `choose` after cancel(). One behind a link, whose needs are
+        only guessed, ends in `confirm` first; chosen again there, it is downloaded."""
         if self.busy() or not self.report:
             raise SetupError("the setup is not at this step")
         model = next((m for m in self._models() if m["id"] == model_id), None)
@@ -112,7 +113,10 @@ class Setup:
             raise SetupError("there is no such model")
         self._refuse(model)
         self.model, self.verified = model, False
-        self._run(INSPECT if model.get("estimate") else DOWNLOAD, self._prepare)
+        if model.get("estimate"):
+            self._run(INSPECT, self._inspect)
+        else:
+            self._run(DOWNLOAD, self._prepare)
 
     def look(self, link: str) -> None:
         """Asks Hugging Face what is behind a link; ends in `choose` with one more model, or in `failed`."""
@@ -240,6 +244,8 @@ class Setup:
             out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in self._partials()]
         if self.model:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
+        if state == CONFIRM:
+            out["chosen"] = self._size(self.model, self._fit(self.model))
         if state in WORKING and self.progress:
             out["progress"] = self.progress.view()
             out["progress"]["numbers"] = words.progress(out["progress"])
@@ -306,7 +312,7 @@ class Setup:
         """Lets the converter judge the files of a link by their headers, before anything large is downloaded."""
         self._enter(INSPECT, "Reading what the files hold")
         model, files = self.model, self.model["source"]["files"]
-        guessed = self._fit(model)["fit"]
+        self.models_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.models_dir, prefix=".headers-") as tmp:
             heads = [Path(tmp) / f["path"].rsplit("/", 1)[-1] for f in files]
             facts = [linked.header(fetching.address(model["source"], f), f["bytes"], path, self._stop.is_set) for f, path in zip(files, heads)]
@@ -323,14 +329,11 @@ class Setup:
         self.model = {**{k: v for k, v in model.items() if k != "estimate"}, "pack-bytes": plan["bytes"], "memory": plan["memory"]}
         self.found = [self.model if m["id"] == self.model["id"] else m for m in self.found]
         self._refuse(self.model)
-        if (now := self._fit(self.model))["fit"] != guessed == table.GOOD:
-            raise SetupError(words.header_says(self.model["quant"], words.takes(now), words.verdict(now)))
+        self.state = CONFIRM
 
     def _prepare(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         with only_one(self.models_dir):
-            if self.model.get("estimate"):
-                self._inspect()
             model, source = self.model, self.model["source"]
             pack = self._pack()
             made = not pack.exists()
@@ -489,10 +492,10 @@ class Setup:
         return [p for name in packs for p in self.models_dir.glob(f".{name}.*.partial")]
 
     def _still_needed(self, model: dict) -> int:
-        if self._pack(model).exists():
-            return 0
-        rest = sum(fetching.missing_bytes(p, f["bytes"]) for f, p in zip(model["source"]["files"], self._sources(model)))
-        return rest + model["pack-bytes"] + SPARE
+        return 0 if self._pack(model).exists() else self._to_download(model) + model["pack-bytes"] + SPARE
+
+    def _to_download(self, model: dict) -> int:
+        return sum(fetching.missing_bytes(p, f["bytes"]) for f, p in zip(model["source"]["files"], self._sources(model)))
 
     def _disk_free(self) -> int | None:
         from serve.doctor import disk_report
@@ -528,7 +531,7 @@ class Setup:
     def _size(self, model: dict, fit: dict) -> dict:
         row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model["quant"], model["source"]["repo"]),
                "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": self._pack(model).exists(),
-               "estimate": bool(model.get("estimate")), "download_bytes": table.download_bytes(model), "pack_bytes": model["pack-bytes"]}
+               "estimate": bool(model.get("estimate")), "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
         return {**row, "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
 
 
