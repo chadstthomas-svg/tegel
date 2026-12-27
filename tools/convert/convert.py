@@ -10,6 +10,7 @@
     python3 tools/convert/convert.py --verify PACK.basalt --gguf MODEL-00001-of-0000N.gguf
     python3 tools/convert/convert.py --dspark FILE --into PACK.basalt --undo-dir DIR
     python3 tools/convert/convert.py --drafter DFLASH2_DIR --into QWEN4EXP_PACK.basalt --undo-dir DIR
+    python3 tools/convert/convert.py --drafter DFLASH2_DIR --out DRAFTER.basalt [--name NAME] [--force]
     python3 tools/convert/convert.py --dmtp DMTP_DIR --into QWEN4EXP_PACK.basalt --undo-dir DIR
     python3 tools/convert/convert.py --sections-from BASE.basalt --checkpoint DIR --out MODEL.basalt [--dense-q8-0] [--mtp-dense FILE] \\
         [--name NAME] [--workers N] [--force]
@@ -917,6 +918,12 @@ def main():
         sys.exit(0 if ok else 1)
     if not a.out:
         ap.error("--out is required")
+    if a.drafter and not (a.gguf or a.checkpoint or a.splice or a.exl3 or a.requant_dense_q6k):
+        if a.sections_from or a.dspark or a.dflash2 or a.dfly or a.nvfp4 or a.mmproj or a.mtp_source or a.dry_run or not Path(a.drafter).is_dir():
+            ap.error("--drafter with --out alone takes a DFlash 2 drafter's directory, --name and --force: the drafter as a pack of its own")
+        from dflash2_attach import write_pack
+        write_pack(a, source_record)
+        return
     if a.dspark and (a.checkpoint or a.requant_dense_q6k or a.sections_from):
         ap.error("--dspark goes with --gguf")
     if a.requant_dense_q6k:

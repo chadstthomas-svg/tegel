@@ -242,3 +242,39 @@ def add_dflash2(a, source_record=None) -> None:
     if not m.verify(SECTION) or not m.verify("meta"):
         die(f"{pack}: the new sections do not read back as written; --roll-back puts the file back")
     print(f"done: {pack} is {pack.stat().st_size} bytes, {len(m.names())} sections")
+
+
+def write_pack(a, source_record) -> None:
+    """--drafter with --out alone: the drafter as a pack of its own, the `dflash2` section and meta.dflash2 as a model's pack
+    would hold them, for a model whose pack has no drafter.  The engine checks it against the model at the start."""
+    import model_sections as S
+    out = Path(a.out)
+    if out.exists() and not a.force:
+        die(f"{out} exists (use --force to overwrite)")
+    d = Path(a.drafter)
+    src, cfg_path = d / "model.safetensors", d / "config.json"
+    if not src.is_file() or not cfg_path.is_file():
+        die(f"{d}: expected model.safetensors and config.json")
+    cfg = json.loads(cfg_path.read_text())
+    targets = (cfg.get("dflash_config") or {}).get("target_layer_ids") or [0]
+    rec = dflash2_record(src, cfg, int(cfg["hidden_size"]), int(cfg["vocab_size"]), max(int(t) for t in targets) + 2)
+    partial, w = S.stage_pack(out)
+    ok = False
+    try:
+        with staged_file(out.parent, ".dflash2-") as tmp:
+            write_section(src, rec["tensors"], tmp)
+            rec["bytes"] = tmp.tell()
+            tmp.close()
+            w.add_file(SECTION, tmp.name)
+        w.add_bytes("meta", json.dumps({
+            "format": "basalt", "version": 2, "name": a.name or d.name, "converter": {"tool": "tools/convert/convert.py"},
+            "sources": [source_record(src)], "gguf_kv": {"general.architecture": "qwen4exp"}, "dflash2": rec,
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        w.close()
+        ok = True
+    finally:
+        if not ok:
+            w.f.close()
+            partial.unlink(missing_ok=True)
+    S.publish_pack(partial, out, a.force)
+    print(f"done: {out} is {out.stat().st_size} bytes")
