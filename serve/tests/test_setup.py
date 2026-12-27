@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -209,6 +210,16 @@ if "--list-flags" in sys.argv:
     print({flags!r})
 elif sys.argv[1] == "doctor":
     print(open({report!r}).read())
+elif sys.argv[1] == "serve":
+    import http.server
+    port = json.load(open(sys.argv[3]))["server"]["port"]
+    if port == 9:
+        sys.exit("no such card")
+
+    class Health(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.end_headers(); self.wfile.write(b'{{"loaded": true}}')
+    http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
 """
 CONVERTER = """import sys, time, pathlib
 a = sys.argv[1:]
@@ -242,6 +253,12 @@ def pc(hub, tmp_path, monkeypatch):
     s.cancel()
 
 
+def free():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def arrive(s, state):
     assert s.wait(30)
     view = s.view()
@@ -258,14 +275,14 @@ def test_from_the_check_to_the_settings(pc, tmp_path):
     view = arrive(pc, "settings")
     json.dumps(view)
     assert (tmp_path / "models/p.basalt").read_bytes() == DATA[0] + DATA[1]
-    assert [Path(f["path"]).name for f in view["can_delete"]] == ["0", "1"]
+    assert [re.search(r"/(\d) \(", line)[1] for line in view["can_delete"]] == ["0", "1"]
     pc.delete_sources()
     assert sorted(p.name for p in (tmp_path / "models").iterdir()) == [".setup.lock", "p.basalt"]
     pc.save("longer", {"max-context": 65536, "port": 9000})
     written = json.loads((tmp_path / "basalt_config.json").read_text())
     assert written == {"version": 2, "models": [{"model": "models/p.basalt", "alias": "qwen4-35b-a3b", "gpu": "0", "max-context": 65536}],
                        "server": {"port": 9000}}
-    assert pc.view()["state"] == "ready" and pc.launch_command()[1:5] == ["serve", "--config", str(tmp_path / "basalt_config.json"), "--open"]
+    assert pc.view()["state"] == "ready" and pc.launch_command()[1:5] == ["serve", "--config", str(tmp_path / "basalt_config.json"), "--python"]
 
 
 @posix
@@ -282,7 +299,7 @@ def test_a_settings_file_is_not_replaced_without_a_yes(pc, tmp_path):
     with pytest.raises(guided.ConfigExists):
         pc.save("recommended")
     assert (tmp_path / "basalt_config.json").read_text() == "mine"
-    pc.save("recommended", replace=True)
+    pc.save("recommended", existing="replace")
     assert (tmp_path / "basalt_config-2.json").read_text() == "mine"
     assert sorted(p.name for p in tmp_path.glob("*.new")) == []
 
@@ -342,3 +359,37 @@ def test_a_pc_without_a_card_is_told_so(pc, tmp_path):
     assert arrive(pc, "failed")["error"] == "no card" and "models" not in pc.view()
     with pytest.raises(guided.SetupError):
         pc.begin("qwen4-iq4")
+
+
+@posix
+def test_the_server_starts_below_the_setup_and_ends_with_it(pc, tmp_path, monkeypatch):
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/p.basalt").write_bytes(b"ready")
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4-iq4")
+    arrive(pc, "settings")
+    with pytest.raises(guided.SetupError):
+        pc.start()                                                          # nothing is saved yet
+    pc.save("recommended", {"port": free()})
+    pc.start()
+    assert arrive(pc, "running")["url"].endswith(str(pc.port)) and pc.server.poll() is None
+    pc.close()
+    assert pc.server.poll() is not None
+
+
+@posix
+def test_a_server_that_ends_says_why_and_the_settings_come_back(pc, tmp_path, monkeypatch):
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/p.basalt").write_bytes(b"ready")
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4-iq4")
+    arrive(pc, "settings")
+    pc.save("recommended", {"port": free()})
+    doc = json.loads(pc.config.read_text())
+    pc.config.write_text(json.dumps({**doc, "server": {"port": 9}}))
+    pc.start()
+    assert "no such card" in arrive(pc, "failed")["error"]
+    pc.back()
+    assert pc.view()["state"] == "settings"

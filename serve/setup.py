@@ -1,7 +1,7 @@
 """The guided setup: check the PC, choose a model, download it, convert it, verify it, choose the settings, start.
 
-`Setup` holds the steps and does all that is done; a face (the terminal in serve/setup_cli.py) calls its methods and shows what
-`view()` says. Long steps run in one thread and can be stopped. There is no state file: an unfinished download is NAME.part, a file
+`Setup` holds the steps and does all that is done; a face (the terminal in serve/setup_cli.py, the page in serve/setup_page.py) calls its
+methods and shows what `view()` says. Long steps run in one thread and can be stopped. There is no state file: an unfinished download is NAME.part, a file
 with its final name had the right checksum, and a pack is there only when it is whole."""
 from __future__ import annotations
 
@@ -13,20 +13,22 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections import deque
 from pathlib import Path
 
-from serve import ROOT, setup_fetch as fetching, setup_models as table
+from serve import ROOT, setup_fetch as fetching, setup_models as table, setup_text as words
 from serve.engine import lifeline
 
 CONVERTER = ROOT / "tools" / "convert" / "convert.py"
-CHECK, CHOOSE, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, FAILED = (
-    "check", "choose", "download", "convert", "verify", "settings", "ready", "failed")
-WORKING = (CHECK, DOWNLOAD, CONVERT, VERIFY)
+CHECK, CHOOSE, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, START, RUNNING, FAILED = (
+    "check", "choose", "download", "convert", "verify", "settings", "ready", "start", "running", "failed")
+WORKING = (CHECK, DOWNLOAD, CONVERT, VERIFY, START)
 NEEDED = ("driver", "gpu", "python")        # doctor's checks that end the setup when they fail
 DOCTOR_S = 120                              # seconds doctor gets
 RATE_S = 5                                  # the download's speed is the mean of so many seconds
 PORT, PORTS = 8080, 20                      # the server's port: the first free one from here on
+OWN = "own"                                 # the choice of settings that starts from the recommended ones and is changed by hand
 SPARE = 1 << 30                             # free disk kept beside what a model needs
 
 
@@ -89,6 +91,7 @@ class Setup:
         self.port = PORT
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.server: subprocess.Popen | None = None
 
     # ---- the steps, as a face calls them
 
@@ -113,7 +116,10 @@ class Setup:
         """The step that failed, once more."""
         if self.state != FAILED:
             raise SetupError("no step has failed")
-        self.check() if self.step == CHECK else self.begin(self.model["id"])
+        if self.step == START:
+            self._run(START, self._start)
+        else:
+            self.check() if self.step == CHECK else self.begin(self.model["id"])
 
     def cancel(self) -> None:
         """Stops the running step. An unfinished download stays and goes on the next time. Only a server that has gone silent keeps
@@ -122,10 +128,13 @@ class Setup:
         self.wait(5)
 
     def back(self) -> None:
-        """To the choice of a model again."""
-        if self.busy() or not self.report:
+        """To the choice of a model again, or from a start that failed to the settings."""
+        if self.busy() or not self.report or self.state == RUNNING:
             raise SetupError("the setup is not at this step")
-        self.state, self.model, self.error = CHOOSE, None, None
+        if self.state == FAILED and self.step == START:
+            self.state, self.error, self.port = SETTINGS, None, free_port()
+        else:
+            self.state, self.model, self.error = CHOOSE, None, None
 
     def delete_sources(self) -> int:
         """Deletes the files the pack was made from and returns their bytes. Only after a comparison in this run; the face asks first."""
@@ -148,14 +157,17 @@ class Setup:
         except ValueError as e:
             raise SetupError(str(e)) from None
 
-    def save(self, preset: str, changes: dict | None = None, replace: bool = False) -> None:
-        """Writes the settings, checked as `tegel config check` does. ConfigExists when there is a file and `replace` is not
-        given; the file it replaces stays beside it under another name."""
+    def save(self, preset: str, changes: dict | None = None, existing: str | None = None) -> None:
+        """Writes the settings, checked as `tegel config check` does. Where a file is already, `existing` is the person's answer:
+        "replace" (the old one stays beside it under another name) or "beside" (that one is left alone); without one, ConfigExists."""
         if self.state not in (SETTINGS, READY):
             raise SetupError("the setup is not at this step")
         settings = self.changed(preset, changes or {})
-        if self.config.exists() and not replace:
-            raise ConfigExists(f"{self.config} is there already")
+        if self.config.exists():
+            if existing not in ("replace", "beside"):
+                raise ConfigExists(words.config_exists(str(self.config), "")["text"])
+            if existing == "beside":
+                self.config = self.another_config()
         self._write({"version": 2, "models": [{"model": self._pack_name(), "alias": self.model["name"].lower().replace(" ", "-"),
                                                **{k: v for k, v in settings.items() if k != "port"}}],
                      "server": {"port": settings["port"]}})
@@ -167,7 +179,18 @@ class Setup:
         return next(p for i in range(2, 10000) if not (p := self.config.with_name(f"{self.config.stem}-{i}{self.config.suffix}")).exists())
 
     def launch_command(self) -> list[str]:
-        return [self.engine_bin, "serve", "--config", str(self.config), "--open", "--python", sys.executable]
+        return [self.engine_bin, "serve", "--config", str(self.config), "--python", sys.executable]
+
+    def start(self) -> None:
+        """Starts the server below this process, for a face that stays: ends in `running` when the model is loaded."""
+        if self.state != READY:
+            raise SetupError("the setup is not at this step")
+        self._run(START, self._start)
+
+    def close(self) -> None:
+        """Ends what runs, the server too."""
+        self.cancel()
+        lifeline.reap(15)
 
     # ---- what a face shows
 
@@ -184,6 +207,7 @@ class Setup:
         """Everything there is to show, as JSON types."""
         state = self.state
         out = {"state": state, "step": self.step, "error": self.error, "models_dir": str(self.models_dir), "config": str(self.config),
+               "heading": words.heading(state, self.step),
                "notes": [c["message"] for c in self.report.get("checks", []) if c["id"] in (*NEEDED, "wsl") and c["status"] != "ok"]}
         if self.report:
             free = self._disk_free()
@@ -191,22 +215,27 @@ class Setup:
             out["pc"] = {"cards": [{"name": table.short_name(c), "vram_mib": c.get("vram_mib"), "usable": c in table.usable_cards(self.report)}
                                    for c in self.report.get("gpus") or []],
                          "ram_mib": ram.get("total_mib"), "ram_free_mib": ram.get("available_mib"), "disk_free_bytes": free}
+            out["pc"]["lines"] = words.pc(out["pc"], str(self.models_dir))
         if state in (CHOOSE, FAILED) and self.report.get("usable_gpus"):
             out["models"] = sorted((self._row(m) for m in table.load()), key=lambda m: (table.GOOD, table.SLOW, table.NO).index(m["fit"]))
-            out["leftovers"] = [{"path": str(p), "bytes": p.stat().st_size} for p in self._partials()]
+            out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in self._partials()]
         if self.model:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
         if state in WORKING and self.progress:
             out["progress"] = self.progress.view()
+            out["progress"]["numbers"] = words.progress(out["progress"])
+        if state == DOWNLOAD:
+            out["hint"] = words.GOES_ON
         if state == SETTINGS:
-            out["can_delete"] = [{"path": str(p), "bytes": p.stat().st_size} for p in self._deletable()]
-            out["presets"] = table.presets(self.model, self._cards())
-            for preset in out["presets"]:
-                settings = self._settings(preset["id"])
-                preset["details"] = table.details(self.model, self._cards(), settings)
-            out["config_exists"] = self.config.exists()
-        if state == READY:
+            out["can_delete"] = [f"{p} ({words.gb(p.stat().st_size)})" for p in self._deletable()]
+            out["delete_text"] = words.delete(self.model["pack"])
+            out["presets"] = [{k: p[k] for k in ("id", "title", "text")} for p in table.presets(self.model, self._cards())]
+            out["presets"].append({"id": OWN, "title": words.OWN, "text": "",
+                                   "details": table.details(self.model, self._cards(), self._settings(OWN))})
+            out["config_exists"] = words.config_exists(str(self.config), str(self.another_config())) if self.config.exists() else None
+        if state in (READY, START, RUNNING):
             out["url"] = f"http://127.0.0.1:{self.port}"
+            out["later"] = words.later(str(self.config), self.launch_command()[:4])
         return out
 
     # ---- inside
@@ -221,7 +250,7 @@ class Setup:
             try:
                 work()
             except fetching.Stopped:
-                self.state = CHOOSE if self.report else FAILED
+                self.state = READY if step == START else CHOOSE if self.report else FAILED
             except (SetupError, fetching.FetchError) as e:
                 self.state, self.error = FAILED, str(e)
             except OSError as e:
@@ -333,6 +362,33 @@ class Setup:
         reader.join(5)
         return child.returncode, lines[-1] if lines else f"exit code {child.returncode}"
 
+    def _start(self) -> None:
+        self.progress = Progress("Loading the model")
+        try:
+            check_port(self.port)
+        except OSError:
+            raise SetupError(f"port {self.port} is in use by another program: choose the settings again") from None
+        self.server = lifeline.popen(self.launch_command(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8", errors="replace")
+        lines: deque = deque(maxlen=5)
+
+        def pass_on(server=self.server):                # its log goes on to this program's own output
+            for line in server.stdout:
+                with contextlib.suppress(OSError):      # nobody reads that output any more: the server must not wait for it
+                    print(line, end="", flush=True)
+                if line.strip():
+                    lines.append(line.strip())
+        reader = threading.Thread(target=pass_on, daemon=True)
+        reader.start()
+        while not answers(self.port):
+            if self.server.poll() is not None:
+                reader.join(5)
+                raise SetupError("\n".join(["the server has ended:", *lines]))
+            if self._stop.wait(0.5):
+                lifeline.reap(15)
+                raise fetching.Stopped
+        self.state = RUNNING
+
     def _write(self, doc: dict) -> None:
         from serve.config_check import problems
         self.config.parent.mkdir(parents=True, exist_ok=True)
@@ -348,7 +404,8 @@ class Setup:
             new.unlink(missing_ok=True)
 
     def _settings(self, preset: str) -> dict:
-        found = next((p for p in table.presets(self.model, self._cards()) if p["id"] == preset), None)
+        presets = table.presets(self.model, self._cards())
+        found = presets[0] if preset == OWN else next((p for p in presets if p["id"] == preset), None)
         if found is None:
             raise SetupError("there is no such choice of settings")
         return {**found["settings"], "port": self.port}
@@ -394,10 +451,12 @@ class Setup:
     def _row(self, model: dict) -> dict:
         how, why = self._fit(model)
         cards = table.cards_for(model, self.report)
-        return {**{k: model[k] for k in ("id", "name", "quant", "about", "doc")}, "fit": how, "why": why, "installed": self._pack(model).exists(),
-                "download_bytes": table.download_bytes(model), "pack_bytes": model["pack-bytes"], "disk_bytes": self._still_needed(model),
-                "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards),
-                "page": f"{fetching.HUB}/{model['source']['repo']}", "licence": model["source"].get("licence")}
+        row = {**{k: model[k] for k in ("id", "name", "quant", "about")}, "fit": how, "why": why, "installed": self._pack(model).exists(),
+               "download_bytes": table.download_bytes(model), "pack_bytes": model["pack-bytes"],
+               "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards),
+               "page": f"{fetching.HUB}/{model['source']['repo']}", "licence": model["source"].get("licence")}
+        return {**row, "size": words.size(row), "lines": words.model(row), "licence_text": words.licence(row),
+                "download_text": words.download(row, str(self.models_dir))}
 
 
 def end(child: subprocess.Popen) -> None:
@@ -410,10 +469,23 @@ def end(child: subprocess.Popen) -> None:
     child.wait()
 
 
-def free_port() -> int:
+def answers(port: int) -> bool:
+    """Whether the server has its model loaded."""
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+            return bool(json.load(r).get("loaded"))
+    except (OSError, ValueError):
+        return False
+
+
+def check_port(port: int) -> None:
     from serve.server import check_listener
+    check_listener("127.0.0.1", port, "--port")
+
+
+def free_port() -> int:
     for port in range(PORT, PORT + PORTS):
         with contextlib.suppress(OSError):
-            check_listener("127.0.0.1", port, "--port")
+            check_port(port)
             return port
     return PORT

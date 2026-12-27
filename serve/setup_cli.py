@@ -17,16 +17,6 @@ from pathlib import Path
 
 from serve import ROOT, doctor
 
-GB = 1e9
-
-
-def gb(n: float) -> str:
-    return f"{n / 1e6:.0f} MB" if n < GB else f"{n / GB:.1f} GB" if n < 10 * GB else f"{n / GB:.0f} GB"
-
-
-def duration(s: float) -> str:
-    return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min" if s < 5400 else f"{s / 3600:.1f} h"
-
 
 def say(text: str = "", indent: int = 0) -> None:
     width = min(shutil.get_terminal_size().columns, 110) - 1
@@ -59,12 +49,7 @@ def number(question: str, count: int) -> int:
 
 
 def progress_text(p: dict) -> str:
-    if not p["total"]:
-        return f"{p['text']}, {duration(p['elapsed_s'])}"
-    out = f"{p['text']}: {gb(p['done'])} of {gb(p['total'])}, {100 * p['done'] // p['total']} %"
-    if p["rate"]:
-        out += f", {p['rate'] / 1e6:.0f} MB/s"
-    return out + (f", {duration(p['left_s'])} left" if p["left_s"] else "")
+    return f"{p['text']}{': ' if p['total'] else ', '}{p['numbers']}"
 
 
 def follow(setup) -> dict:
@@ -89,40 +74,25 @@ def follow(setup) -> dict:
 
 
 def show_pc(view: dict) -> None:
-    pc = view["pc"]
-    for c in pc["cards"]:
-        size = f", {round(c['vram_mib'] / 1024)} GB" if c["vram_mib"] else ""
-        say(f"{c['name']}{size}{'' if c['usable'] else ' (this Tegel cannot use it)'}", 2)
-    say(f"{pc['ram_mib'] / 1024:.0f} GB of RAM, {pc['ram_free_mib'] / 1024:.0f} GB free", 2)
-    say(f"{gb(pc['disk_free_bytes'])} free for {view['models_dir']}", 2)
-    for note in view["notes"]:
-        say(f"Note: {note}", 2)
-
-
-def show_model(i: int, m: dict) -> None:
-    say(f"{i}. {m['name']} {m['quant']}" + ("  (installed)" if m["installed"] else f"  ({gb(m['download_bytes'])} to download)"), 2)
-    say(m["about"], 5)
-    if s := m["speed"]:
-        say(f"Measured with {' and '.join(m['cards'])}: writes {s['write']:.0f} tokens a second, reads {s['read']:,} "
-            f"(prompt of {s['prompt']:,} tokens)", 5)
-    for reason in m["why"]:
-        say(f"But {reason}", 5)
+    for line in view["pc"]["lines"] + [f"Note: {note}" for note in view["notes"]]:
+        say(line, 2)
 
 
 def choose_model(view: dict) -> dict:
     can = [m for m in view["models"] if m["fit"] != "no"]
     if can:
-        say("\nWhich model?\n")
+        say(f"\n{view['heading']}\n")
         for i, m in enumerate(can, 1):
-            show_model(i, m)
+            say(f"{i}. {m['name']} {m['quant']}  ({m['size']})", 2)
+            for line in m["lines"]:
+                say(line, 5)
     if cannot := [m for m in view["models"] if m["fit"] == "no"]:
         say("\nNot on this PC:")
         for m in cannot:
             say(f"{m['name']} {m['quant']}: {'; '.join(m['why'])}", 2)
         say("For another disk: tegel setup --models-dir DIR", 2)
     for left in view["leftovers"]:
-        say(f"\nNote: an earlier conversion left an unfinished file of {gb(left['bytes'])}: {left['path']}. If no conversion is running, "
-            "you can delete it.")
+        say(f"\nNote: {left}")
     print()
     if not can:
         raise SystemExit("No model can be set up on this PC as it is.")
@@ -135,8 +105,7 @@ def get_model(setup, view: dict) -> dict:
     while view["state"] == "choose":
         m = choose_model(view)
         if not m["installed"]:
-            say(f"\nTegel downloads {gb(m['download_bytes'])} from {m['page']} to {view['models_dir']} and makes its own file of "
-                f"{gb(m['pack_bytes'])} from it.")
+            say(f"\n{m['download_text']}\n{m['page']}\n{m['licence_text']}")
             if not yes("Start?", True):
                 continue
         try:
@@ -147,7 +116,7 @@ def get_model(setup, view: dict) -> dict:
             continue
         view = follow(setup)
         while view["state"] == "failed":
-            say(f"\nThat did not work: {view['error']}")
+            say(f"\n{view['heading']}: {view['error']}")
             if yes("Try again?", True):
                 try:
                     setup.retry()
@@ -161,14 +130,13 @@ def get_model(setup, view: dict) -> dict:
 
 
 def offer_delete(setup, view: dict) -> None:
-    files = view["can_delete"]
-    if not files:
+    if not view["can_delete"]:
         return
-    say(f"\n{view['model']['pack']} is ready, and it holds what the downloaded files hold. Tegel does not need them any more:")
-    for f in files:
-        say(f"{f['path']} ({gb(f['bytes'])})", 2)
+    say(f"\n{view['delete_text']}\n")
+    for file in view["can_delete"]:
+        say(file, 2)
     if yes("Delete them?", False):
-        say(f"Deleted, {gb(setup.delete_sources())}.")
+        say(f"Deleted, {words.gb(setup.delete_sources())}.")
 
 
 def own_values(setup, preset: dict) -> dict:
@@ -191,28 +159,27 @@ def own_values(setup, preset: dict) -> dict:
 def choose_settings(setup, view: dict) -> None:
     from serve.setup import ConfigExists, SetupError
     presets = view["presets"]
-    say("\nHow should it run?\n")
+    say(f"\n{view['heading']}\n")
     for i, p in enumerate(presets, 1):
         say(f"{i}. {p['title']}", 2)
-        say(p["text"], 5)
-    say(f"{len(presets) + 1}. Set the values yourself\n", 2)
-    n = number("Number", len(presets) + 1)
-    own = n == len(presets)
-    preset = presets[0 if own else n]
-    changes = own_values(setup, preset) if own else {}
-    replace = False
+        if p["text"]:
+            say(p["text"], 5)
+    print()
+    preset = presets[number("Number", len(presets))]
+    changes = own_values(setup, preset) if "details" in preset else {}
+    existing = None
     while True:
         try:
-            setup.save(preset["id"], changes, replace)
+            setup.save(preset["id"], changes, existing)
             return
         except ConfigExists as e:
-            say(f"\n{e}.")
-            replace = yes("Replace it? The old one stays beside it under another name.", False)
-            if not replace:
-                setup.config = setup.another_config()
+            say(f"\n{e}")
+            for i, answer in enumerate(("beside", "replace"), 1):
+                say(f"{i}. {view['config_exists'][answer]}", 2)
+            existing = ("beside", "replace")[number("Number", 2)]
         except SetupError as e:
             say(f"\n{e}")
-            if not own:
+            if "details" not in preset:
                 raise SystemExit(1) from None
             changes = own_values(setup, preset)
 
@@ -222,18 +189,18 @@ def run(setup) -> int:
     setup.check()
     view = follow(setup)
     if view["state"] == "failed":
-        say(f"\nTegel cannot run on this PC yet:\n{view['error']}")
+        say(f"\n{view['heading']}:\n{view['error']}")
         return 1
     show_pc(view)
     view = get_model(setup, view)
     offer_delete(setup, view)
     choose_settings(setup, view)
-    command = setup.launch_command()
-    say(f"\nThe settings are in {setup.config}. To start Tegel later:\n")
-    print(f"  {subprocess.list2cmdline(command[:4])}\n", flush=True)
+    view, command = setup.view(), [*setup.launch_command(), "--open"]
+    say(f"\n{view['later']['text']}\n")
+    print(f"  {view['later']['command']}\n", flush=True)
     if not yes("Start it now?", True):
         return 0
-    say(f"When the model is loaded, the page opens: {setup.view()['url']}. Ctrl+C here ends Tegel.\n")
+    say(f"When the model is loaded, the page opens: {view['url']}. Ctrl+C here ends Tegel.\n")
     if os.name == "nt":                     # no exec there: this process waits for the server
         return subprocess.call(command)
     os.execv(command[0], command)
