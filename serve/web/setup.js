@@ -60,12 +60,12 @@
       const link = el("input", { type: "text", className: "link", value: typed, spellcheck: false, ariaLabel: v.link.text, oninput: () => { typed = link.value; } });
       const look = () => post("look", { link: link.value });
       link.onkeydown = e => { if (e.key === "Enter") look(); };
-      const rows = can.map(m => ({ id: m.id, title: m.name, below: [...lines([m.about]), el("div", { className: "brief" }, el("b", { textContent: m.title }), need(m))],
-        more: [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
+      const rows = can.map(m => ({ id: m.id, title: m.name, tag: m.installed ? v.names.here : "", below: [...lines([m.about]), el("div", { className: "brief" }, el("b", { textContent: m.title }), need(m))],
+        more: m.installed ? [bar(button("Use this model", () => post("begin", { model: m.id })))] : [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
           sizes(m), bar(button("Set this model up", () => post("begin", { model: ticked["size " + m.id] })))] }));
       rows.push({ id: LINK, title: v.link.title, below: [], more: [...lines([v.link.text]), link, bar(button(v.link.button, look))] });
       return [pc(v), choice("model", rows),
-        cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title + ". " + m.verdict))) : null,
+        cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: v.names.not_here }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title + ": " + m.why))) : null,
         ...lines(v.leftovers, "note")];
     },
     confirm(v) {

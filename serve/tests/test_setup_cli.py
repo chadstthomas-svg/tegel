@@ -94,3 +94,15 @@ def test_the_yes_for_a_link_comes_when_its_numbers_are_known(pc, tmp_path, monke
     asked = [out for q, out in said if q.startswith("Start the download?")]
     assert len(asked) == 2 and all("makes a file of 3.8 GB" in " ".join(out.split()) for out in asked)      # a no, then a yes to the same size
     assert pc.view()["state"] == "ready" and (tmp_path / "models/p.basalt").exists()
+
+
+@posix
+def test_a_pack_that_is_there_goes_straight_to_the_settings(pc, tmp_path, monkeypatch, capsys):
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/p.basalt").write_bytes(b"ready")
+    answers = iter(["", "", "n"])                                           # the model, the settings, no start
+    monkeypatch.setattr(setup_cli, "ask", lambda q: next(answers))
+    setup_cli.run(pc)
+    shown = capsys.readouterr().out
+    assert next(answers, None) is None and shown.index("On this PC") < shown.index("p.basalt") < shown.index("Another model from")
+    assert pc.view()["state"] == "ready"

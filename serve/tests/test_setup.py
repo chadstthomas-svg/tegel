@@ -36,6 +36,9 @@ R3070, R2070, G1080, G1660 = (card(0, "RTX 3070", "8.6"), card(1, "RTX 2070 SUPE
                               card(0, "GTX 1660 SUPER", "7.5", 6))
 
 
+table_as_shipped = table.load               # the fixture `pc` puts another one in its place
+
+
 def by_id(name):
     return next(m for m in table.load() if m["id"] == name)
 
@@ -345,6 +348,22 @@ def test_a_settings_file_is_not_replaced_without_a_yes(pc, tmp_path):
     pc.save("recommended", existing="replace")
     assert (tmp_path / "basalt_config-2.json").read_text() == "mine"
     assert sorted(p.name for p in tmp_path.glob("*.new")) == []
+
+
+@posix
+def test_a_pack_that_is_there_comes_first(pc, tmp_path, monkeypatch):
+    flash = {**next(m for m in table_as_shipped() if m["id"] == "flash-next/GSQ-RCO-IQ3_XXS"), "pack": "q.basalt"}
+    monkeypatch.setattr(table, "load", lambda known=[*table.load(), flash]: known)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/q.basalt").write_bytes(b"ready")
+    pc.check()
+    rows = arrive(pc, "choose")["models"]
+    assert [(m["id"], m["installed"]) for m in rows] == [("flash-next/GSQ-RCO-IQ3_XXS", True), ("qwen4", False)]    # and not a second time below
+    pc.begin(rows[0]["size"])
+    assert pc.view()["state"] == "settings"
+    pc.back()
+    (tmp_path / "models/q.basalt").unlink()
+    assert not any(m["installed"] for m in pc.view()["models"])
 
 
 def test_the_command_for_later_is_short(tmp_path):

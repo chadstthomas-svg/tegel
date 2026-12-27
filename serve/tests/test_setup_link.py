@@ -11,7 +11,7 @@ from threading import Thread
 
 import pytest
 
-from serve import setup as guided, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_text as words
+from serve import setup as guided, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_packs, setup_text as words
 from serve.tests.test_setup import ENGINE, R3070, arrive, posix, report
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -298,6 +298,44 @@ def test_the_disk_is_judged_by_the_size_in_the_header(link_pc, site, tiny, tmp_p
     disk[0] = link_pc.found[0]["pack-bytes"]
     size = link_pc.view()["models"][-1]["sizes"][0]
     assert size["fit"] == table.GOOD and size["size"] == "Downloaded" and size["download_text"].startswith("The files are downloaded")
+
+
+@posix
+def test_a_pack_of_a_link_is_there_the_next_time(link_pc, site, tiny, tmp_path, monkeypatch):
+    site.hold({"Tiny-Q8_0.gguf": tiny})
+    link_pc.look("a/Tiny-GGUF")
+    link_pc.begin(arrive(link_pc, "choose")["models"][-1]["sizes"][0]["id"])
+    link_pc.begin(arrive(link_pc, "confirm")["chosen"]["id"])
+    arrive(link_pc, "settings")
+    made, asked = link_pc.model, len(site.asked)
+    (tmp_path / "models/broken.basalt").write_bytes(b"BASALTMF" + bytes(100))
+    again = guided.Setup(link_pc.engine_bin, link_pc.models_dir, link_pc.config)
+    monkeypatch.setattr(again, "_disk_free", lambda: 0)
+    again.check()
+    rows = arrive(again, "choose")["models"]
+    first = rows[0]
+    assert [m["id"] for m in rows if m["installed"]] == ["pack/a--Tiny-Q8_0.basalt"] == [first["size"]] and not any(m["size"] for m in rows[1:])
+    assert (first["name"], first["title"], first["about"], first["verdict"]) == ("Tiny", "Q8_0 by a", "a--Tiny-Q8_0.basalt", "Fits")
+    again.begin(first["size"])
+    view = again.view()                                                     # at once: nothing to download, to convert or to ask Hugging Face
+    assert view["state"] == "settings" and view["can_delete"] == [] and len(site.asked) == asked
+    assert {k: again.model[k] for k in ("memory", "takes", "context", "two-cards", "expert-types")} == {
+        k: made[k] for k in ("memory", "takes", "context", "two-cards")} | {"expert-types": []}
+    again.save("recommended")
+    assert json.loads(again.config.read_text())["models"][0]["model"] == "models/a--Tiny-Q8_0.basalt"
+    again.back()
+    again.look("a/Tiny-GGUF")                                               # behind its link it is marked, and not downloaded again
+    size = arrive(again, "choose")["models"][-1]["sizes"][0]
+    assert size["installed"] and not size["estimate"]
+    again.begin(size["id"])
+    assert again.view()["state"] == "settings"
+
+
+def test_a_pack_names_its_family_by_either_name(tmp_path):
+    kv = {"general.architecture": "mistral5", "mistral5.embedding_length": 3072, "mistral5.block_count": 72}
+    facts = setup_packs._facts({"gguf_kv": kv, "geometry": {"gguf_block_count": 40}}, table.load())
+    assert facts == {"general.architecture": "nemochonk", "nemochonk.embedding_length": 3072, "nemochonk.block_count": 40}
+    assert setup_packs._facts({"gguf_kv": {"general.architecture": "new"}}, table.load()) is None
 
 
 @posix

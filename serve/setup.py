@@ -19,7 +19,7 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-from serve import ROOT, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_text as words
+from serve import ROOT, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_packs, setup_text as words
 from serve.engine import lifeline
 
 CONVERTER = ROOT / "tools" / "convert" / "convert.py"
@@ -91,6 +91,7 @@ class Setup:
         self.link = ""
         self.found: list[dict] = []             # the sizes behind the link
         self.verified = False                   # this run compared the pack with its source files
+        self._read: dict[tuple, dict | None] = {}   # what each file in the folder is, by name, size and time
         self.progress: Progress | None = None
         self.port = PORT
         self._stop = threading.Event()
@@ -105,15 +106,17 @@ class Setup:
 
     def begin(self, model_id: str) -> None:
         """Gets the chosen model ready: ends in `settings`, in `failed`, or in `choose` after cancel(). One behind a link, whose needs are
-        only guessed, ends in `confirm` first; chosen again there, it is downloaded."""
+        only guessed, ends in `confirm` first; chosen again there, it is downloaded. A pack that is there already needs no work."""
         if self.busy() or not self.report:
             raise SetupError("the setup is not at this step")
-        model = next((m for m in self._models() if m["id"] == model_id), None)
+        model = next((m for m in self._models(self._packs()) if m["id"] == model_id), None)
         if model is None:
             raise SetupError("there is no such model")
         self._refuse(model)
         self.model, self.verified = model, False
-        if model.get("estimate"):
+        if model["pack"] in self._packs():
+            self.state, self.step, self.error, self.port = SETTINGS, SETTINGS, None, free_port()
+        elif model.get("estimate"):
             self._run(INSPECT, self._inspect)
         else:
             self._run(DOWNLOAD, self._prepare)
@@ -227,7 +230,8 @@ class Setup:
     def view(self) -> dict:
         """Everything there is to show, as JSON types."""
         state = self.state
-        out = {"state": state, "step": self.step, "error": self.error and self.error[0].upper() + self.error[1:], "models_dir": str(self.models_dir), "config": str(self.config),
+        out = {"state": state, "step": self.step, "error": self.error and self.error[0].upper() + self.error[1:], 
+               "models_dir": str(self.models_dir), "config": str(self.config),
                "heading": words.heading(state, self.step), "stages": words.stages(state, self.step),
                "notes": [c["message"] for c in self.report.get("checks", []) if c["id"] in (*NEEDED, "wsl") and c["status"] != "ok"]}
         if self.report:
@@ -241,11 +245,12 @@ class Setup:
             out["models"] = self._rows()
             out["link"] = words.LINK
             out["found"] = self.found[0]["model"] if self.found else None
+            out["names"] = {"here": words.HERE, "not_here": words.NOT_HERE}
             out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in self._partials()]
         if self.model:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
         if state == CONFIRM:
-            out["chosen"] = self._size(self.model, self._fit(self.model))
+            out["chosen"] = self._size(self.model, self._fit(self.model), False)
         if state in WORKING and self.progress:
             out["progress"] = self.progress.view()
             out["progress"]["numbers"] = words.progress(out["progress"])
@@ -301,6 +306,7 @@ class Setup:
         if failed:
             raise SetupError("\n".join(failed))
         self.report = report
+        self._packs()                                   # a pack's first look takes up to half a second
         self.state = CHOOSE
 
     def _look(self, where: dict) -> None:
@@ -334,17 +340,12 @@ class Setup:
     def _prepare(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         with only_one(self.models_dir):
-            model, source = self.model, self.model["source"]
             pack = self._pack()
-            made = not pack.exists()
-            if made:
-                need, free = self._still_needed(model), self._disk_free()
-                if free is not None and need > free:
-                    raise SetupError(f"{need / 1e9:.0f} GB of free disk are needed in {self.models_dir}, and {free / 1e9:.0f} GB are free")
-                self._download(source)
-                self._convert(pack)
-            if all(p.is_file() for p in self._sources()):
-                self._verify(pack, made)
+            if pack.exists():
+                raise SetupError(f"{pack} is there already, and Tegel cannot use it: move it away or delete it, then try again")
+            self._download(self.model["source"])
+            self._convert(pack)
+            self._verify(pack)
         self.port = free_port()
         self.state = SETTINGS
 
@@ -388,14 +389,12 @@ class Setup:
         if code != 0 or not pack.is_file():
             raise SetupError(f"the conversion did not work: {lines[-1]}")
 
-    def _verify(self, pack: Path, made: bool) -> None:
+    def _verify(self, pack: Path) -> None:
         self._enter(VERIFY, f"Comparing {pack.name} with the downloaded files")
         code, lines = self._tool(self._words(pack, "--verify"), lambda: None)
         if code != 0:
-            if made:
-                pack.unlink()
-            raise SetupError(f"{pack.name} is not what the downloaded files say ({lines[-1]}): "
-                             + ("it was deleted, try again" if made else f"delete {pack}, then try again"))
+            pack.unlink()
+            raise SetupError(f"{pack.name} is not what the downloaded files say ({lines[-1]}): it was deleted, try again")
         self.verified = True
 
     def _tool(self, words: list[str], look) -> tuple[int, list[str]]:
@@ -488,7 +487,7 @@ class Setup:
 
     def _partials(self) -> list[Path]:
         """Unfinished files of the converter, for the chosen model or for every one there is to choose."""
-        packs = [self.model["pack"]] if self.model else dict.fromkeys(m["pack"] for m in self._models())
+        packs = [self.model["pack"]] if self.model else dict.fromkeys(m["pack"] for m in self._models(self._packs()))
         return [p for name in packs for p in self.models_dir.glob(f".{name}.*.partial")]
 
     def _still_needed(self, model: dict) -> int:
@@ -508,29 +507,53 @@ class Setup:
         if (fit := self._fit(model))["fit"] == table.NO:
             raise SetupError(f"{model['name']} {model['quant']} cannot be set up here. {words.verdict(fit)}")
 
-    def _models(self) -> list[dict]:
-        """What this program runs of the table, and what is behind the link."""
-        return [*(m for m in table.load() if table.runs(m, self.report)), *self.found]
+    def _packs(self) -> dict[str, dict]:
+        """The packs in the folder that this program runs, by file name. One with the name of the table's is that entry."""
+        known, out = {m["pack"]: m for m in table.load()}, {}
+        for path in sorted(self.models_dir.glob("*.basalt")):
+            with contextlib.suppress(OSError):              # deleted in between
+                stat = path.stat()
+                key = path.name, stat.st_size, stat.st_mtime_ns
+                if key not in self._read:
+                    self._read[key] = known.get(path.name) or setup_packs.entry(path, table.load())
+                if (m := self._read[key]) and table.runs(m, self.report):
+                    out[path.name] = m
+        return out
+
+    def _models(self, packs: dict[str, dict]) -> list[dict]:
+        """What this program runs of the table, what is behind the link, and `packs`. Of a file of the link that is a pack already, the
+        pack says what it needs."""
+        found = [{**packs[m["pack"]], **{k: m[k] for k in ("id", "model", "name", "quant", "about", "source")}}
+                 if m.get("estimate") and m["pack"] in packs else m for m in self.found]
+        return [*(m for m in table.load() if table.runs(m, self.report)), *found, *(m for m in packs.values() if not m["source"]["files"])]
 
     def _rows(self) -> list[dict]:
-        """The models to choose from, each with its sizes; the ones that fit best first, the one behind the link last."""
+        """What there is to choose from: the packs that are here, then the models, each with its sizes; of both the ones that fit best
+        first, the model behind the link last."""
+        packs = self._packs()
+        models, found = self._models(packs), self.found[0]["model"] if self.found else None
+        here = [self._row(m["id"], [m], packs) | {"about": m["pack"], "installed": True} for m in packs.values()]
         out = []
-        for name in dict.fromkeys(m["model"] for m in self._models()):
-            entries = sorted((m for m in self._models() if m["model"] == name), key=table.download_bytes)
-            fits = [self._fit(m) for m in entries]
-            sizes = [self._size(m, f) for m, f in zip(entries, fits)]
-            pick = table.recommended(list(zip(entries, fits)))
-            first = next(s for s in sizes if s["id"] == (pick or entries[0])["id"])
-            source = entries[0]["source"]
-            out.append({"id": name, "name": entries[0]["name"], "about": entries[0]["about"], "size": pick and pick["id"], "sizes": sizes,
-                        "page": f"{fetching.HUB}/{source['repo']}", "licence_text": words.licence(source.get("licence")),
-                        **{k: first[k] for k in ("title", "fit", "takes", "verdict")}})
+        for name in dict.fromkeys(m["model"] for m in models if m["source"]["files"]):
+            entries = sorted((m for m in models if m["model"] == name), key=table.download_bytes)
+            if name == found or any(m["pack"] not in packs for m in entries):
+                source = entries[0]["source"]
+                out.append(self._row(name, entries, packs) | {"about": entries[0]["about"], "page": f"{fetching.HUB}/{source['repo']}",
+                                                              "licence_text": words.licence(source.get("licence")), "installed": False})
         rank = (table.GOOD, table.SLOW, table.NO)
-        return sorted(out, key=lambda m: len(rank) if self.found and m["id"] == self.found[0]["model"] else rank.index(m["fit"]))
+        return [*sorted(here, key=lambda m: rank.index(m["fit"])), *sorted(out, key=lambda m: len(rank) if m["id"] == found else rank.index(m["fit"]))]
 
-    def _size(self, model: dict, fit: dict) -> dict:
+    def _row(self, name: str, entries: list[dict], packs: dict[str, dict]) -> dict:
+        fits = [self._fit(m) for m in entries]
+        sizes = [self._size(m, f, m["pack"] in packs) for m, f in zip(entries, fits)]
+        pick = table.recommended(list(zip(entries, fits)))
+        first = next(s for s in sizes if s["id"] == (pick or entries[0])["id"])
+        return {"id": name, "name": entries[0]["name"], "size": pick and pick["id"], "sizes": sizes, "why": first["verdict"].removeprefix(words.NO),
+                **{k: first[k] for k in ("title", "fit", "takes", "verdict")}}
+
+    def _size(self, model: dict, fit: dict, installed: bool) -> dict:
         row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model["quant"], model["source"]["repo"]),
-               "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": self._pack(model).exists(),
+               "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": installed,
                "estimate": bool(model.get("estimate")), "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
         return {**row, "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
 

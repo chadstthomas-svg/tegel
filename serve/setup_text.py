@@ -16,6 +16,7 @@ STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "confirm
 OWN = "Set the values yourself"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
         "button": "Look at it"}
+HERE, NOT_HERE, NO = "On this PC", "Does not fit this PC", "Does not fit: "     # the packs in the folder; the models that cannot be chosen
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
 
 
@@ -83,9 +84,9 @@ def verdict(f: dict) -> str:
         "together": f"May not fit: {memory(f.get('free', 0))} are free",
         "ssd": f"Slower: {over} are read from the SSD",
         "mlp": f"Slower: {over} run from RAM",
-        "vram": f"Does not fit: needs {memory(f.get('vram', 0), up=True)} VRAM, {memory(f['vram_free'])} of {cards} are usable",
-        "ram": f"Does not fit: needs {memory(f.get('ram', 0), up=True)} RAM, {memory(f['ram_free'])} are free",
-        "disk": f"Does not fit: needs {gb(f['disk'])} of disk, {gb(f['disk_free'] or 0)} are free"}[f["verdict"]]
+        "vram": f"{NO}needs {memory(f.get('vram', 0), up=True)} VRAM, {memory(f['vram_free'])} of {cards} are usable",
+        "ram": f"{NO}needs {memory(f.get('ram', 0), up=True)} RAM, {memory(f['ram_free'])} are free",
+        "disk": f"{NO}needs {gb(f['disk'])} of disk, {gb(f['disk_free'] or 0)} are free"}[f["verdict"]]
 
 
 def link_about(repo: str) -> str:
@@ -93,12 +94,12 @@ def link_about(repo: str) -> str:
 
 
 def size_title(quant: str, repo: str) -> str:
-    """The size with who made the file: the account on Hugging Face."""
-    return f"{quant} by {repo.split('/')[0]}"
+    """The size with who made the file: the account on Hugging Face, where it is known."""
+    return f"{quant} by {repo.split('/')[0]}" if repo else quant
 
 
 def size(m: dict) -> str:
-    return "installed" if m["installed"] else f"{gb(m['download_bytes'])} to download" if m["download_bytes"] else "Downloaded"
+    return HERE if m["installed"] else f"{gb(m['download_bytes'])} to download" if m["download_bytes"] else "Downloaded"
 
 
 def licence(name: str | None) -> str:

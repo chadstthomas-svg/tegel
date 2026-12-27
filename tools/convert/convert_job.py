@@ -18,6 +18,7 @@ import hc8 as H  # noqa: E402
 import model_sections as S  # noqa: E402
 from gguf_reader import GGML_TYPES  # noqa: E402
 from model_file import SECTION_ALIGN, TENSOR_ALIGN, ModelFile, ModelWriter, part_size  # noqa: E402
+from pack_plan import loaded, plan  # noqa: E402
 
 
 FINGERPRINT_BYTES = 64 << 20
@@ -113,29 +114,13 @@ class DryWriter:
             print(f"         {name:<28} {off:>16} {size:>16}")
         print(f"dry run: {len(self.entries)} sections, {self.pos} bytes ({self.pos / (1 << 30):.3f} GiB) -> {out}")
         tensors = {name: t["bytes"] for name, t in json.loads(self.kept["meta"])["tensors"].items()}
-        # of a tensor that is in `dense` too, that copy is loaded; of a hyper-connection's matrices the quantized one
-        for line in self.kept.get("dense.index", b"").decode().splitlines():
-            if not line.startswith("#") and len(f := line.split()) > 6 and int(f[6]):
-                tensors[f[0]] = min(int(f[6]), tensors.get(f[0], 1 << 62)) if "hc_" in f[0] else int(f[6])
-        print_plan(self.pos, self.kept.get("experts.layout", b""), sum(e[2] for e in self.entries if e[0] == "experts"), tensors)
+        print_plan(self.pos, self.kept.get("experts.layout", b""), sum(e[2] for e in self.entries if e[0] == "experts"),
+                   loaded(tensors, self.kept.get("dense.index", b"")))
 
 
 def print_plan(size: int, layout: bytes, experts: int, tensors: dict[str, int]) -> None:
-    """The plan as one line of JSON, for `tegel setup`: the pack's bytes, the types of its experts, each [gate, up, down] once (an
-    expert without a gate has its up rows' type twice), and the bytes of what it holds: `experts`; `card`, the tensors that lie on
-    the card; `mlp`, those of them that a dense model can run from RAM; `table`, the token table in RAM; `ngram`, the n-gram table,
-    which stays in the file."""
-    types = set()
-    for line in layout.decode().splitlines():
-        if not line.startswith("#"):
-            _, gate, down, _, _, *up = (int(v) for v in line.split())
-            types.add(tuple(GGML_TYPES.get(t, f"type{t}") for t in (gate, up[0] if up else gate, down)))
-
-    def held(names):
-        return sum(n for name, n in tensors.items() if re.match(names, name))
-    memory = {"card": held(r"(?!token_embd(\.|$)|per_layer_token_embd)"), "table": held(r"token_embd(\.|$)"), "experts": experts,
-              "mlp": 0 if experts else held(r"blk\.\d+\.ffn_(up|down|gate)\."), "ngram": held("per_layer_token_embd")}
-    print("plan: " + json.dumps({"bytes": size, "expert-types": sorted(types), "memory": memory}))
+    """The plan (tools/pack_plan.py) as one line of JSON, for `tegel setup`."""
+    print("plan: " + json.dumps(plan(size, layout, experts, tensors, GGML_TYPES)))
 
 
 class Job:

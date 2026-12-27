@@ -83,13 +83,18 @@ def _groups(files: list[dict]) -> dict[str, list[dict]]:
     return groups
 
 
+def quant_of(stem: str) -> str:
+    """The quant at the end of a file's name, else the whole name."""
+    m = QUANT.search(stem)
+    return m[0] if m else stem
+
+
 def _entry(source: dict, files: list[dict]) -> dict:
     owner, repo = source["repo"].split("/")
     stem = table.pack_name(files[0]["path"]).removesuffix(".basalt")
-    quant = QUANT.search(stem)
     folder = f"{owner}--{repo}"
     return {"id": f"{source['repo']}/{files[0]['path']}", "model": source["repo"], "name": re.sub(r"[-_.]GGUF$", "", repo, flags=re.I),
-            "quant": quant[0] if quant else stem, "estimate": True, "two-cards": "split", "pack": f"{owner}--{stem}.basalt",
+            "quant": quant_of(stem), "estimate": True, "two-cards": "split", "pack": f"{owner}--{stem}.basalt",
             "pack-bytes": sum(f["bytes"] for f in files), "convert": [],
             "source": {**source, "files": [{**f, "to": f"{folder}/{f['path']}"} for f in files]}}
 

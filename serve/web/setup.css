@@ -28,7 +28,7 @@
 .wiz .fits { color: var(--ok); }
 .brief { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .brief b { font-weight: 500; }
-.row:has(> label > :checked) > label .brief { display: none; }      /* its sizes are open below */
+.row:has(> label > :checked):has(.choice) > label .brief { display: none; }      /* its sizes are open below */
 .tag { margin-left: 10px; color: var(--fg-3); font: 400 var(--fs-meta)/1 var(--font-sans); }
 .wiz .note { margin-top: 12px; font-size: var(--fs-body); color: var(--fg-3); }
 .wiz .path, .wiz pre { font: 400 var(--fs-body)/1.6 var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; }

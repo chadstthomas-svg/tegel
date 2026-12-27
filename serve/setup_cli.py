@@ -125,21 +125,26 @@ def item(i: int, *parts: str | tuple[str, str]) -> None:
 def choose_model(view: dict) -> dict | None:
     """The chosen size of a model; None: it comes from a link."""
     can, cannot = ([m for m in view["models"] if bool(m["size"]) is runs] for runs in (True, False))
+    here = sum(m["installed"] for m in can)
     head(view["heading"])
     for i, m in enumerate(can, 1):
+        if here and i in (1, here + 1):
+            say((view["names"]["here"] if i == 1 else "To download", "label"), "\n")
         item(i, (m["name"], "label"), ("  " + m["about"], "secondary"))
         say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n", indent=5)
     item(len(can) + 1, (view["link"]["title"], "label"))
     if cannot:
-        head("Not on this PC", "label")
+        head(view["names"]["not_here"], "label")
         for m in cannot:
-            say((m["name"], "label"), f"  {m['title']}. ", (m["verdict"], "warn"), indent=5)
+            say((m["name"], "label"), f"  {m['title']}: ", (m["why"], "warn"), indent=5)
     for left in view["leftovers"]:
         say("\n", ("Note: ", "warn"), left)
     print()
     found = next((i for i, m in enumerate(can) if m["id"] == view["found"]), 0)
     chosen = number("Model", len(can) + 1, found)
-    return choose_size(can[chosen]) if chosen < len(can) else None
+    if chosen == len(can):
+        return None
+    return can[chosen]["sizes"][0] if can[chosen]["installed"] else choose_size(can[chosen])
 
 
 def choose_size(m: dict) -> dict:

@@ -11,9 +11,11 @@ browser, as long as there is no `basalt_config.json` in Tegel's folder; with one
 ## The steps
 
 1. **This PC.** `tegel doctor` checks the driver, the card and Python. If one of them is missing, setup says how to get it and stops.
-2. **Model and size.** Each model comes in one or more sizes, called quants, with the Hugging Face account that made the file. Each size shows
-   its download, what it takes of this PC's VRAM and RAM, and whether it fits. The largest size that fits is recommended; if none does, the
-   smallest that runs. A model that Tegel cannot run on your cards is not in the list.
+2. **Model and size.** What is in the models folder already comes first, under "On this PC". It needs no download, and choosing it leads
+   straight to step 4. A `.basalt` file you made yourself is listed too, if its model family is one that setup knows. Below that, each
+   model comes in one or more sizes, called quants, with the Hugging Face account that made the file. Each size shows its download, what it
+   takes of this PC's VRAM and RAM, and whether it fits. The largest size that fits is recommended; if none does, the smallest that runs.
+   A model that Tegel cannot run on your cards is not in the list.
 3. **Download and conversion.** The files come from Hugging Face, at a fixed version, and are checked by their SHA-256. Tegel then makes its own
    `.basalt` file from them and compares the two. After that it offers to delete the downloads; without a yes they stay.
 4. **Settings.** Three choices, and a fourth to set the values yourself: context length, cards, memory left free, port. They are written to
