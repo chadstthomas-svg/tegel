@@ -92,6 +92,8 @@ bool Dflash2::open(const Setup& s, std::string& err) {
     size_t before = 0, after = 0, all = 0;
     cudaMemGetInfo(&before, &all);
     if (!load(err) || !buffers(err) || !dense_.open(mem_.room, err)) return false;
+    const std::vector<int32_t> masks(static_cast<size_t>(d_.block - 1), d_.mask_id);   // a block's rows after the anchor's are always these
+    if (!s_.embed(masks.data(), d_.block - 1, emb_h_ + width_, err)) return false;
     for (Matrix& m : fc_) dense_.load(m);
     dense_.load(select_);
     for (Layer& l : layers_)
@@ -109,6 +111,16 @@ bool Dflash2::project(int j, const float* x, int row0, int rows, bool cores, std
     float* sum = sum_ + static_cast<size_t>(row0) * static_cast<size_t>(width_);
     if (!dense_.run(stream_, fc_[static_cast<size_t>(j)], x, j == first_ ? sum : tmp_, rows, cores, err)) return false;
     if (j != first_) add(sum, tmp_, static_cast<int64_t>(rows) * width_, stream_);
+    return true;
+}
+
+/// Rows of page-locked memory to the card. A block's worth at most is read in place by a kernel: a copy would wait behind
+/// the weights that are on their way to the card.
+bool Dflash2::from_host(float* to, const float* host, int rows, std::string& err) {
+    const size_t n = static_cast<size_t>(rows) * static_cast<size_t>(width_);
+    if (rows > d_.block) return good(cudaMemcpyAsync(to, host, n * 4, cudaMemcpyHostToDevice, stream_), "the drafter's rows", err);
+    if (!good(cudaMemsetAsync(to, 0, n * 4, stream_), "the drafter's rows", err)) return false;
+    add(to, host, static_cast<int64_t>(n), stream_);
     return true;
 }
 
@@ -130,7 +142,7 @@ bool Dflash2::begin(int rows, bool cores, cudaEvent_t after, float* spare, int s
     const int piece = s_.piece > 0 ? s_.piece : s_.chunk;
     for (int j = 0; j < s_.crossing; ++j) {
         if ((crossed_[slot] >> j & 1u) == 0) continue;
-        if (!good(cudaMemcpyAsync(spare, taps_h_[slot][static_cast<size_t>(j)], static_cast<size_t>(rows) * width_ * 4, cudaMemcpyHostToDevice, stream_), "the drafter's rows", err)) return false;
+        if (!from_host(spare, taps_h_[slot][static_cast<size_t>(j)], rows, err)) return false;
         for (int r = 0; r < rows; r += piece)
             if (!project(j, spare + static_cast<size_t>(r) * static_cast<size_t>(width_), r, std::min(piece, rows - r), cores, err)) return false;
     }
@@ -165,8 +177,8 @@ void Dflash2::rings(std::vector<core::DeviceRegion>& r) const {
 // ---- a block ----------------------------------------------------------------------------------------------------------
 
 bool Dflash2::cores(const Matrix& m) const { return s_.half_cores && m.type != kBf16; }
-bool Dflash2::layer(const Layer& l, int64_t pos, std::string& err) {
-    const int B = d_.block, E = width_, groups = E / d_.conv_group;
+bool Dflash2::layer(const Layer& l, int64_t pos, int B, std::string& err) {
+    const int E = width_, groups = E / d_.conv_group;
     const int64_t ld = 4 * static_cast<int64_t>(groups);
     add_norm(x_, nullptr, l.attn_norm, B, E, d_.eps, xn_, stream_);
     if (!dense_.run(stream_, l.conv_a, xn_, dyn_, B, cores(l.conv_a), err)) return false;
@@ -200,13 +212,10 @@ bool Dflash2::draft(int32_t anchor, int64_t pos, int n, int32_t* ids, float* cha
     const size_t E = static_cast<size_t>(width_);
     n = std::min(n, B - 1);
     if (n < 1) return true;
-    std::vector<int32_t> tokens(static_cast<size_t>(B), d_.mask_id);
-    tokens[0] = anchor;
-    if (!s_.embed(tokens.data(), B, emb_h_, err) ||
-        !good(cudaMemcpyAsync(x_, emb_h_, static_cast<size_t>(B) * E * 4, cudaMemcpyHostToDevice, stream_), "a block", err))
-        return false;
+    const int rows = d_.causal ? n + 1 : B;   // a causal block's rows do not go by those after them
+    if (!s_.embed(&anchor, 1, emb_h_, err) || !from_host(x_, emb_h_, rows, err)) return false;
     for (const Layer& l : layers_)
-        if (!layer(l, pos, err)) return false;
+        if (!layer(l, pos, rows, err)) return false;
     // row t scores the token after row t - 1's
     add_norm(x_ + E, nullptr, norm_, n, width_, d_.eps, xn_, stream_);
     int64_t V = vocab_;

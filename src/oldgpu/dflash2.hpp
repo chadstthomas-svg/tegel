@@ -84,11 +84,12 @@ private:
     bool load(std::string& err);
     bool buffers(std::string& err);
     bool project(int j, const float* x, int row0, int rows, bool cores, std::string& err);
+    bool from_host(float* to, const float* host, int rows, std::string& err);
     /// Whether a block's product with m takes the prompt arithmetic: the drafts change no output, and a block's rows cost a
     /// third of what they do in FP32. Not without tensor cores, and not for BF16, whose rows are faster in FP32.
     bool cores(const Matrix& m) const;
-    /// The block's rows, at positions pos on, through one layer.
-    bool layer(const Layer& l, int64_t pos, std::string& err);
+    /// The block's first `rows` rows, at positions pos on, through one layer.
+    bool layer(const Layer& l, int64_t pos, int rows, std::string& err);
 
     Setup s_;
     Dflash2Shape d_;

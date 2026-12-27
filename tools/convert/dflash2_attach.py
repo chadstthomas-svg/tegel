@@ -244,9 +244,10 @@ def add_dflash2(a, source_record=None) -> None:
     print(f"done: {pack} is {pack.stat().st_size} bytes, {len(m.names())} sections")
 
 
-def write_pack(a, source_record) -> None:
+def write_pack(a, source_record, draft_vocab) -> None:
     """--drafter with --out alone: the drafter as a pack of its own, the `dflash2` section and meta.dflash2 as a model's pack
-    would hold them, for a model whose pack has no drafter.  The engine checks it against the model at the start."""
+    would hold them, for a model whose pack has no drafter.  The engine checks it against the model at the start.
+    `draft_vocab`: gives the vocabulary's size the token ids (bytes of int32) whose head rows a draft scores, or None."""
     import model_sections as S
     out = Path(a.out)
     if out.exists() and not a.force:
@@ -266,6 +267,8 @@ def write_pack(a, source_record) -> None:
             rec["bytes"] = tmp.tell()
             tmp.close()
             w.add_file(SECTION, tmp.name)
+        if (ids := draft_vocab(int(cfg["vocab_size"]))) is not None:
+            w.add_bytes("mtp/draft_vocab", ids)
         w.add_bytes("meta", json.dumps({
             "format": "basalt", "version": 2, "name": a.name or d.name, "converter": {"tool": "tools/convert/convert.py"},
             "sources": [source_record(src)], "gguf_kv": {"general.architecture": "qwen4exp"}, "dflash2": rec,

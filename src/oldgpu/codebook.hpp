@@ -3,7 +3,10 @@
 #pragma once
 
 #include "backend/common/cpu_expert_quant.hpp"
+#include "basalt/platform/memory.hpp"
 #include "oldgpu/memory.hpp"
+
+#include <cstring>
 
 namespace basalt::oldgpu {
 
@@ -19,10 +22,20 @@ public:
             return err = name + " (type " + std::to_string(t.type) + ", " + std::to_string(t.bytes) + " bytes) is no codebook of " + std::to_string(tokens) +
                          " rows of " + std::to_string(rank) + " values", false;
         w_ = t.at;
+        platform::advise_willneed(w_, t.bytes);   // a draft reads rows all over it: none should wait for the drive
         return true;
     }
     void row(int32_t token, float* out) const {
         const uint8_t* at = w_ + static_cast<size_t>(token) * row_bytes();
+        if (type_ == backend::QuantFormat::BF16) {   // the same values, a row at a time
+            for (int i = 0; i < rank_; ++i) {
+                uint16_t half;
+                std::memcpy(&half, at + 2 * i, 2);
+                const uint32_t bits = static_cast<uint32_t>(half) << 16;
+                std::memcpy(out + i, &bits, 4);
+            }
+            return;
+        }
         for (int i = 0; i < rank_; ++i) out[i] = backend::common::cpu_detail::decode_elem(type_, at + i / elems_ * bytes_, i % elems_);
     }
 
