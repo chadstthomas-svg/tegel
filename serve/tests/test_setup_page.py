@@ -64,13 +64,13 @@ BAD = {"another site": {"Origin": "https://evil.example"}, "another program on t
 
 @pytest.mark.parametrize("why", BAD)
 def test_a_post_that_is_not_from_the_page_does_nothing(page, why, tmp_path):
-    for action, given in (("begin", {"model": "qwen4-iq4"}), ("start", {}), ("delete", {})):
+    for action, given in (("begin", {"model": "qwen4/UD-IQ4_XS"}), ("start", {}), ("delete", {})):
         assert ask(page, "POST", f"/api/setup/{action}", given, **{**good(page), **BAD[why]})[0] == 403
     assert page.setup.view()["state"] == "choose" and not (tmp_path / "models").exists()
 
 
 def test_a_form_another_method_and_other_values_are_refused(page, tmp_path):
-    begin, given = "/api/setup/begin", {"model": "qwen4-iq4"}
+    begin, given = "/api/setup/begin", {"model": "qwen4/UD-IQ4_XS"}
     for kind in ("text/plain", "application/x-www-form-urlencoded", None):
         assert ask(page, "POST", begin, given, **{**good(page), "Content_Type": kind})[0] == 415
     assert ask(page, "GET", begin, **good(page))[0] == 404 and ask(page, "PUT", begin, given, **good(page))[0] == 501
@@ -91,7 +91,7 @@ def test_the_whole_way_and_only_checked_values(page, tmp_path):
     def post(action, given):
         status, body, _ = ask(page, "POST", "/api/setup/" + action, given, **good(page))
         return status, json.loads(body)
-    assert post("begin", {"model": "qwen4-iq4"})[0] == 200
+    assert post("begin", {"model": "qwen4/UD-IQ4_XS"})[0] == 200
     arrive(page.setup, "settings")
     (tmp_path / "basalt_config.json").write_text("mine")
     save = {"preset": "recommended", "changes": {"port": free()}, "existing": None}
@@ -109,12 +109,12 @@ def test_the_whole_way_and_only_checked_values(page, tmp_path):
 
 def test_a_closed_page_stops_nothing_and_a_second_tab_starts_nothing(page, tmp_path):
     (tmp_path / "wait").touch()                                                 # the conversion hangs until it is stopped
-    assert ask(page, "POST", "/api/setup/begin", {"model": "qwen4-iq4"}, **good(page))[0] == 200
+    assert ask(page, "POST", "/api/setup/begin", {"model": "qwen4/UD-IQ4_XS"}, **good(page))[0] == 200
     c = http.client.HTTPConnection("127.0.0.1", page.port, timeout=10)          # a page that goes away before its answer
     c.request("GET", "/api/setup")
     c.close()
     assert ask(page, "GET", "/")[0] == 200 and page.setup.busy()                # and one that is loaded again
-    for action, given in (("begin", {"model": "qwen4-iq4"}), ("check", {}), ("back", {}), ("start", {})):
+    for action, given in (("begin", {"model": "qwen4/UD-IQ4_XS"}), ("check", {}), ("back", {}), ("start", {})):
         assert ask(page, "POST", "/api/setup/" + action, given, **good(page))[0] == 409
     page.seen = time.monotonic() - setup_page.IDLE_S - 1
     assert page.setup.busy() and not page.idle()                                # no page open: the work still goes on

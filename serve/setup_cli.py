@@ -40,9 +40,9 @@ def yes(question: str, default: bool) -> bool:
             return default if not answer else answer[0] == "y"
 
 
-def number(question: str, count: int) -> int:
+def number(question: str, count: int, default: int = 0) -> int:
     while True:
-        answer = ask(f"{question} [1]") or "1"
+        answer = ask(f"{question} [{default + 1}]") or str(default + 1)
         if answer.isdecimal() and 1 <= int(answer) <= count:
             return int(answer) - 1
         say(f"A number from 1 to {count}, please.")
@@ -78,25 +78,40 @@ def show_pc(view: dict) -> None:
         say(line, 2)
 
 
-def choose_model(view: dict) -> dict:
-    can = [m for m in view["models"] if m["fit"] != "no"]
-    if can:
-        say(f"\n{view['heading']}\n")
-        for i, m in enumerate(can, 1):
-            say(f"{i}. {m['name']} {m['quant']}  ({m['size']})", 2)
-            for line in m["lines"]:
-                say(line, 5)
-    if cannot := [m for m in view["models"] if m["fit"] == "no"]:
+def choose_model(view: dict) -> dict | None:
+    """The chosen size of a model; None: it comes from a link."""
+    can = [m for m in view["models"] if m["size"]]
+    say(f"\n{view['heading']}\n")
+    for i, m in enumerate(can, 1):
+        say(f"{i}. {m['name']}", 2)
+        for line in m["lines"]:
+            say(line, 5)
+    say(f"{len(can) + 1}. {view['link']['title']}", 2)
+    if cannot := [m for m in view["models"] if not m["size"]]:
         say("\nNot on this PC:")
         for m in cannot:
-            say(f"{m['name']} {m['quant']}: {'; '.join(m['why'])}", 2)
+            say(f"{m['name']}: {'; '.join(m['why'])}", 2)
         say("For another disk: tegel setup --models-dir DIR", 2)
     for left in view["leftovers"]:
         say(f"\nNote: {left}")
     print()
-    if not can:
-        raise SystemExit("No model can be set up on this PC as it is.")
-    return can[number("Number", len(can))]
+    found = next((i for i, m in enumerate(can) if m["id"] == view["found"]), 0)
+    chosen = number("Number", len(can) + 1, found)
+    return choose_size(can[chosen]) if chosen < len(can) else None
+
+
+def choose_size(m: dict) -> dict:
+    sizes = [s for s in m["sizes"] if s["fit"] != "no"]
+    say(f"\n{m['name']}, {m['page']}\n{m['licence_text']}\n")
+    for i, s in enumerate(sizes, 1):
+        say(f"{i}. {s['quant']}  ({s['size']})", 2)
+        for line in s["lines"]:
+            say(line, 5)
+    for s in m["sizes"]:
+        if s["fit"] == "no":
+            say(f"Not on this PC: {s['quant']}, {'; '.join(s['why'])}", 2)
+    print()
+    return sizes[number("Size", len(sizes), next(i for i, s in enumerate(sizes) if s["id"] == m["size"]))]
 
 
 def get_model(setup, view: dict) -> dict:
@@ -104,12 +119,18 @@ def get_model(setup, view: dict) -> dict:
     from serve.setup import SetupError
     while view["state"] == "choose":
         m = choose_model(view)
-        if not m["installed"]:
-            say(f"\n{m['download_text']}\n{m['page']}\n{m['licence_text']}")
-            if not yes("Start?", True):
-                continue
         try:
-            setup.begin(m["id"])
+            if m is None:
+                say(f"\n{view['link']['text']}.")
+                if not (link := ask("Link:")):
+                    continue
+                setup.look(link)
+            else:
+                if not m["installed"]:
+                    say(f"\n{m['download_text']}")
+                    if not yes("Start?", True):
+                        continue
+                setup.begin(m["id"])
         except SetupError as e:
             say(str(e))
             view = setup.view()
@@ -117,7 +138,7 @@ def get_model(setup, view: dict) -> dict:
         view = follow(setup)
         while view["state"] == "failed":
             say(f"\n{view['heading']}: {view['error']}")
-            if yes("Try again?", True):
+            if yes("Try again?", view["step"] != "inspect"):
                 try:
                     setup.retry()
                     view = follow(setup)

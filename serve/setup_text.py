@@ -6,10 +6,14 @@ from pathlib import PurePath
 
 GB = 1e9
 HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "download": "Getting the model", "convert": "Getting the model",
-            "verify": "Getting the model", "settings": "How should it run?", "ready": "Tegel is set up", "start": "Starting Tegel",
+            "verify": "Getting the model", "look": "Looking at Hugging Face", "inspect": "Getting the model", "settings": "How should it run?", "ready": "Tegel is set up", "start": "Starting Tegel",
             "running": "Tegel is running", "failed": "That did not work"}
-STAGES = {"This PC": ("check",), "Model": ("choose", "download", "convert", "verify"), "Settings": ("settings",), "Start": ("ready", "start", "running")}
+STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "download", "convert", "verify"), "Settings": ("settings",), "Start": ("ready", "start", "running")}
 OWN = "Set the values yourself"
+UNTESTED = "This model has not been tested with Tegel"
+UNTESTED_SIZE = "Not tested with Tegel"
+LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
+        "button": "Look at it"}
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
 
 
@@ -54,26 +58,46 @@ def pc(pc: dict, models_dir: str) -> list[str]:
 
 
 def model(m: dict) -> list[str]:
-    """What stands under a model's name."""
-    out = [m["about"]]
+    """What stands under a model's name; `m` has its sizes."""
+    pick = next((s for s in m["sizes"] if s["id"] == m["size"]), None)
+    if pick is None:
+        return [m["about"]]
+    return [m["about"], f"{'Recommended' if m['fit'] == 'good' and not pick['estimate'] else 'Suggested size'} for this PC: {pick['quant']}, {size(pick)}", *but(m)]
+
+
+def but(m: dict) -> list[str]:
+    return [f"But {reason}" for reason in m["why"]]
+
+
+def link_about(tested: list[str]) -> str:
+    return f"Tested with Tegel: {', '.join(tested)}. Its other sizes have not been tested" if tested else UNTESTED
+
+
+def one_size(m: dict) -> list[str]:
+    """What stands under a size."""
+    out = [m["about"]] if m["about"] else []
+    if m["estimate"]:
+        out.append(f"Estimated: {gb(m['download_bytes'])} of RAM and card memory together hold all of it")
     if s := m["speed"]:
         out.append(f"Measured with {' and '.join(m['cards'])}: writes {s['write']:.0f} tokens a second, reads {s['read']:,} "
                    f"(prompt of {s['prompt']:,} tokens)")
-    return out + [f"But {reason}" for reason in m["why"]]
+    return out + but(m)
 
 
 def size(m: dict) -> str:
-    return "installed" if m["installed"] else f"{gb(m['download_bytes'])} to download"
+    if m["installed"]:
+        return "installed"
+    return f"{gb(m['download_bytes'])} to download, {'about ' if m['estimate'] else ''}{gb(m['disk_bytes'])} of free disk needed"
 
 
-def licence(m: dict) -> str:
-    return f"Licence: {m['licence']}" if m["licence"] else "Its page names no licence"
+def licence(name: str | None) -> str:
+    return f"Licence: {name}" if name else "Its page names no licence"
 
 
 def download(m: dict, models_dir: str) -> str:
     if m["installed"]:
         return f"{m['name']} {m['quant']} is in {models_dir} already."
-    return f"Tegel downloads {gb(m['download_bytes'])} to {models_dir} and makes its own file of {gb(m['pack_bytes'])} from it."
+    return f"Tegel downloads {gb(m['download_bytes'])} to {models_dir} and makes its own file of {'about ' if m['estimate'] else ''}{gb(m['pack_bytes'])} from it."
 
 
 def leftover(path: str, size: int) -> str:

@@ -1,5 +1,7 @@
-"""The model table of the guided setup (data/setup-models.toml): which models run on this PC, why the others do not, and the
-settings each choice stands for. Pure functions over the table and the report of `tegel doctor --json`."""
+"""The model table of the guided setup (data/setup-models.toml): which models and sizes run on this PC, why the others do not, and
+the settings each choice stands for. Pure functions over the table and the report of `tegel doctor --json`.
+
+An entry is one size of a model with everything it shares with the others; `model` in it is the id of the model."""
 from __future__ import annotations
 
 import functools
@@ -20,7 +22,26 @@ CONTEXT_MIN, CONTEXT_MAX = 2048, 1 << 20
 @functools.cache
 def load(path: Path = PATH) -> list[dict]:
     with open(path, "rb") as f:
-        return tomllib.load(f)["models"]
+        return [_entry(model, size) for model in tomllib.load(f)["models"] for size in model["sizes"]]
+
+
+def _entry(model: dict, size: dict) -> dict:
+    out = {k: v for k, v in (model | size).items() if k not in ("sizes", "files", "repo", "revision", "licence")}
+    source = {k: v for k, v in (model | size).items() if k in ("repo", "revision", "licence", "files")}
+    return {"pack": pack_name(source["files"][0]["path"]), "speeds": [], **out, "id": f"{model['id']}/{size['quant']}", "model": model["id"],
+            "about": model["about"], "size-about": size.get("about"), "source": source}
+
+
+def pack_name(path: str) -> str:
+    """The pack's name after the first GGUF file it is made from."""
+    return re.sub(r"(-\d{5}-of-\d{5})?\.gguf$", "", path.rsplit("/", 1)[-1]) + ".basalt"
+
+
+def recommended(sizes: list[tuple[dict, str]]) -> dict | None:
+    """The size to preselect, of (entry, fit) from the smallest to the largest: the one to start with, else the next smaller, else the
+    next larger that fits well; where none does, the smallest that runs."""
+    at = next((i for i, (m, _) in enumerate(sizes) if m["quant"] == m.get("start")), 0)
+    return next((m for m, how in [*sizes[at::-1], *sizes[at + 1:]] if how == GOOD), None) or next((m for m, how in sizes if how == SLOW), None)
 
 
 def family(card: dict) -> str | None:
@@ -68,8 +89,13 @@ def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> t
     no, slow = [], []
     if not cards:
         no.append(_card_reason(model, report))
-    if total and total < model["ram-gib"]:
+    elif len(cards) < model.get("tested-cards", 1):
+        slow.append("it has not been tested on one card, only on two")
+    if total and total < model.get("ram-gib", 0):
         slow.append(f"it has not been tested with less than {_marketed(model['ram-gib'])} GB of RAM, and this PC has {total:.0f} GB")
+    memory = total + sum(c["vram_mib"] or 0 for c in cards) / 1024
+    if model.get("estimate") and total and download_bytes(model) / GIB > memory:
+        slow.append(f"it is larger than the RAM and the cards of this PC together ({memory:.0f} GB): what does not fit is read from the SSD")
     whole = model.get("ram-free-gib", 0)
     if free and free < whole - RAM_SLACK_GIB:
         slow.append(f"it is fastest with {whole} GB of free RAM, and " +

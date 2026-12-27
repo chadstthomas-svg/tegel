@@ -1,0 +1,283 @@
+"""A model from a Hugging Face link: hostile links, answers, headers and redirects, on a small stand-in for the site. The converter is the
+real one; the GGUF is its tiny test model. No network."""
+import hashlib
+import json
+import struct
+import sys
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+import pytest
+
+from serve import setup as guided, setup_fetch as fetching, setup_link as linked, setup_models as table
+from serve.tests.test_setup import ENGINE, R3070, arrive, posix, report
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMIT = "c" * 40
+GROUPS = [["Q8_0", "IQ2_S", "IQ2_XXS", "Q4_K"], ["NVFP4"]]
+
+
+# ---- the text
+
+@pytest.mark.parametrize("text, revision, path", [
+    ("unsloth/Some-Model-GGUF", "main", None), ("  https://huggingface.co/unsloth/Some-Model-GGUF/ ", "main", None),
+    ("https://huggingface.co/unsloth/Some-Model-GGUF/tree/v1.0", "v1.0", None),
+    ("https://huggingface.co/unsloth/Some-Model-GGUF/tree/main/UD-Q4_K", "main", "UD-Q4_K"),
+    ("https://huggingface.co/unsloth/Some-Model-GGUF/blob/main/x/m-Q4_K.gguf?download=true#top", "main", "x/m-Q4_K.gguf")])
+def test_what_a_link_names(text, revision, path):
+    assert linked.parse(text) == {"repo": "unsloth/Some-Model-GGUF", "revision": revision, "path": path}
+
+
+@pytest.mark.parametrize("text", [
+    "", "model", "http://huggingface.co/a/b", "https://evil.example/a/b", "https://huggingface.co.evil.example/a/b", "https://huggingface.co@evil.example/a/b",
+    "https://user:pw@huggingface.co/a/b", "https://huggingface.co:8080/a/b", "HTTPS://HUGGINGFACE.CO/a/b", "//evil.example/a/b", "file:///etc/passwd",
+    "a/..", "../b", "https://huggingface.co/a/b/tree/main/../../c", "https://huggingface.co/a/b/resolve/main/%2e%2e/x.gguf", "https://huggingface.co/a%2Fb/c",
+    "https://huggingface.co/a/b/blob/main/x\\y.gguf", "a/b\nHost: evil", "a/b/c", "https://huggingface.co/a/b/settings", "https://huggingface.co/datasets/a",
+    "a/b/tree/main/" + "x/" * 20 + "y", "a/" + "b" * 2000, "a /b", "-a/b", "\u0430/b"])
+def test_other_text_is_refused(text):
+    with pytest.raises(ValueError, match="no link to a model"):
+        linked.parse(text)
+
+
+@pytest.mark.parametrize("url, good", [
+    ("https://cas-bridge.xethub.hf.co/x?sig=1", True), ("https://cdn-lfs-us-1.hf.co/x", True), ("https://huggingface.co/x", True),
+    ("http://cdn-lfs.hf.co/x", False), ("https://hf.co.evil.example/x", False), ("https://evilhf.co/x", False), ("https://a@cdn.hf.co/x", False),
+    ("https://cdn.hf.co:8443/x", False), ("https://cdn.hf.co:x/x", False), ("http://127.0.0.1:8080/x", False), ("file:///etc/passwd", False)])
+def test_where_a_download_may_be_sent_on_to(url, good):
+    assert fetching.allowed(url) is good
+
+
+# ---- the site
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        s = self.server
+        s.asked.append(self.path)
+        path = urllib.parse.unquote(self.path.split("?")[0])
+        if s.code:
+            return self.send_error(s.code)
+        if path.startswith("/api/"):
+            body, status = json.dumps(s.api).encode(), 200
+        elif s.redirect:
+            self.send_response(302)
+            self.send_header("Location", s.redirect)
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        else:
+            data = s.files.get(path.split(f"/resolve/{COMMIT}/")[-1])
+            if data is None:
+                return self.send_error(404)
+            first, last = ((self.headers.get("Range") or "bytes=0-")[6:]).split("-")
+            body, status = data[int(first):int(last) + 1 if last else None], 206 if self.headers.get("Range") else 200
+            s.sent += len(body)
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def sibling(path, data, sha=None):
+    return {"rfilename": path, "size": len(data), "lfs": {"sha256": sha or hashlib.sha256(data).hexdigest(), "size": len(data)}}
+
+
+@pytest.fixture
+def site(monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    server.asked, server.files, server.code, server.redirect, server.sent = [], {}, 0, None, 0
+
+    def hold(files, **more):
+        server.files = files
+        server.api = {"sha": COMMIT, "gated": False, "private": False, "cardData": {"license": "apache-2.0"},
+                      "siblings": [sibling(k, v) for k, v in files.items()], **more}
+    server.hold = hold
+    hold({})
+    Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(fetching, "HUB", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(fetching, "PAUSES_S", (0,))
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def look(text="a/M-GGUF"):
+    return linked.look(linked.parse(text), table.load())
+
+
+def test_what_a_repository_offers(site):
+    parts = {f"Q8_0/M-Q8_0-0000{i}-of-00003.gguf": b"8" * (30 + i) for i in (3, 1, 2)}
+    site.hold({"README.md": b"x", "M-UD-IQ2_S.gguf": b"2" * 40, "M-BF16.gguf": b"f" * 200, "mmproj-F16.gguf": b"m", "MTP/M-Q8_0.gguf": b"d", "dflash-M-Q4_K.gguf": b"d",
+               "M-Q6_K-00001-of-00002.gguf": b"a part is missing", **parts})
+    found = {m["quant"]: m for m in look()}
+    assert set(found) == {"UD-IQ2_S", "BF16", "Q8_0"} and {m["start"] for m in found.values()} == {"Q8_0"}
+    big = found["Q8_0"]["source"]
+    assert [f["path"][-19:] for f in big["files"]] == [f"-0000{i}-of-00003.gguf"[-19:] for i in (1, 2, 3)]
+    assert big["revision"] == COMMIT and big["licence"] == "apache-2.0" and big["files"][0]["to"].startswith("a--M-GGUF/Q8_0/")
+    assert fetching.address(big, big["files"][0]) == f"{fetching.HUB}/a/M-GGUF/resolve/{COMMIT}/Q8_0/M-Q8_0-00001-of-00003.gguf"
+    assert [m["quant"] for m in look("https://huggingface.co/a/M-GGUF/blob/main/M-UD-IQ2_S.gguf")] == ["UD-IQ2_S"]
+    assert [m["quant"] for m in look("https://huggingface.co/a/M-GGUF/tree/main/Q8_0")] == ["Q8_0"]
+    with pytest.raises(fetching.FetchError, match="no GGUF file"):
+        look("https://huggingface.co/a/M-GGUF/blob/main/other.gguf")
+
+
+def test_a_file_of_the_table_is_offered_as_the_tables(site):
+    entry = next(m for m in table.load() if m["id"] == "qwen4/UD-IQ4_XS")
+    site.hold({}, siblings=[{"rfilename": f["path"], "size": f["bytes"], "lfs": {"sha256": f["sha256"]}} for f in entry["source"]["files"]])
+    assert [m["id"] for m in look()] == ["qwen4/UD-IQ4_XS"] and "estimate" not in look()[0]
+
+
+@pytest.mark.parametrize("code, more, text", [
+    (401, {}, "private"), (403, {}, "By hand"), (404, {}, "404"), (0, {"gated": "manual"}, "asks for a login"), (0, {"sha": "../x"}, "names no commit"),
+    (0, {"siblings": None}, "cannot be read"), (0, {"siblings": [{"rfilename": "model.safetensors"}]}, "no GGUF files"),
+    (0, {"siblings": [sibling(p, b"x") for p in ("../m.gguf", "/etc/m.gguf", "a/../../m.gguf", "C:\\m.gguf", "a\\m.gguf", ".hidden/m.gguf", "a//m.gguf", "m\n.gguf")]}, "whole model"),
+    (0, {"siblings": [sibling("m.gguf", b"x", "0" * 63), {**sibling("n.gguf", b"x"), "size": -1}, {"rfilename": "o.gguf", "size": 5}]}, "whole model")])
+def test_answers_that_offer_nothing(site, code, more, text):
+    site.hold({}, **more)
+    site.code = code
+    with pytest.raises(fetching.FetchError, match=text):
+        look()
+
+
+def test_a_licence_is_only_a_name(site):
+    site.hold({"m-Q8_0.gguf": b"x"}, cardData={"license": "other", "license_name": "\x1b[31mmy<b>licence\n" + "x" * 500})
+    assert look()[0]["source"]["licence"] == ("31mmyblicence" + "x" * 60)[:60]
+
+
+# ---- the header
+
+def head(kv=b"", tensors=0, pairs=0, magic=b"GGUF", version=3):
+    return magic + struct.pack("<IQQ", version, tensors, pairs) + kv
+
+
+def text(s):
+    return struct.pack("<Q", len(s)) + s
+
+
+BROKEN = {"no GGUF": b"<html>" * 100, "an old version": head(version=1), "too short": head()[:10], "a key of 2^60 bytes": head(struct.pack("<Q", 1 << 60), pairs=1),
+          "2^62 pairs": head(pairs=1 << 62), "an unknown type": head(text(b"k") + struct.pack("<I", 99), pairs=1),
+          "an array of 2^50": head(text(b"k") + struct.pack("<IIQ", 9, 4, 1 << 50), pairs=1),
+          "a tensor of 2^31 dimensions": head(text(b"t") + struct.pack("<I", 1 << 31), tensors=1),
+          "data behind the file's end": head(text(b"general.alignment") + struct.pack("<II", 4, 1 << 31)
+                                             + text(b"t") + struct.pack("<IQIQ", 1, 4, 0, 0), pairs=1, tensors=1)}
+
+
+@pytest.mark.parametrize("why", BROKEN)
+def test_a_broken_header_is_refused(site, tmp_path, why):
+    data = BROKEN[why]
+    site.files = {"m.gguf": data}
+    with pytest.raises(fetching.FetchError, match="no GGUF file that Tegel can read"):
+        linked.header(f"{fetching.HUB}/a/b/resolve/{COMMIT}/m.gguf", len(data), tmp_path / "m.gguf", lambda: False)
+    assert not (tmp_path / "m.gguf").exists()
+
+
+def test_a_header_that_does_not_end_is_not_read_for_ever(site, tmp_path, monkeypatch):
+    monkeypatch.setattr(fetching, "HEAD_MAX", 1 << 20)
+    monkeypatch.setattr(fetching, "HEAD_STEP", 1 << 18)
+    site.files = {"m.gguf": head(text(b"k") + struct.pack("<IIQ", 9, 8, 1 << 40), pairs=1) + bytes(3 << 20)}
+    with pytest.raises(fetching.FetchError, match="too long"):
+        linked.header(f"{fetching.HUB}/a/b/resolve/{COMMIT}/m.gguf", 3 << 20, tmp_path / "m.gguf", lambda: False)
+    assert site.sent <= 1 << 20
+
+
+@pytest.mark.parametrize("to", ["http://127.0.0.1:9/x", "https://evil.example/x", "file:///etc/passwd"])
+def test_a_redirect_elsewhere_is_not_followed(site, tmp_path, to):
+    site.redirect = to
+    with pytest.raises(fetching.FetchError, match="not its own|not allowed"):
+        fetching.fetch(f"{fetching.HUB}/a/b/resolve/{COMMIT}/m.gguf", tmp_path / "m", 5, "0", lambda on: None, lambda n: None, lambda: False)
+    with pytest.raises(fetching.FetchError, match="not its own|not allowed"):
+        linked.header(f"{fetching.HUB}/a/b/resolve/{COMMIT}/m.gguf", 5, tmp_path / "m", lambda: False)
+
+
+def test_the_experts_the_program_does_not_read():
+    def why(*types):
+        return linked.experts_refused({"experts": [["Q8_0"] * 3, list(types)]}, GROUPS)
+    assert why("Q4_K", "Q4_K", "IQ2_S") == "" and "Q2_0" in why("Q2_0", "Q2_0", "Q8_0")
+    assert "gate rows in IQ2_S" in why("IQ2_S", "IQ2_XXS", "Q4_K") and "NVFP4 with Q8_0" in why("NVFP4", "NVFP4", "Q8_0")
+
+
+def test_the_arguments_come_from_the_family():
+    def of(arch, width):
+        return linked.with_family({"name": "M"}, linked.family({"general.architecture": arch, f"{arch}.embedding_length": width}, table.load()))
+    qwen4 = of("qwen4exp", 2048)
+    assert qwen4["convert"] == ["--compat-bf16", "--no-vision", "--name", "M"] and qwen4["context"]["one"] == {"recommended": 8192} and "gtx10" in qwen4["cards"]
+    assert "gtx10" not in of("qwen4exp", 2560)["cards"] and of("qwen35", 2560)["context"]["two"] == {"recommended": 8192}
+    assert of("new", 5)["context"]["one"] == {"recommended": 8192} and "settings" not in of("muse-glimmer", 6656)
+
+
+# ---- the whole way
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory):
+    sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "convert")]
+    import make_tiny_qwen35_pack as M
+    return M.build_gguf(tmp_path_factory.mktemp("tiny") / "t.gguf").read_bytes()
+
+
+@pytest.fixture
+def link_pc(site, tmp_path, monkeypatch):
+    from serve.config import ENGINE_FLAGS
+    (tmp_path / "report").write_text(json.dumps({**report(R3070), "models": ["qwen35", "qwen4exp"], "expert_types": GROUPS}))
+    engine = tmp_path / "tegel"
+    engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))
+    engine.chmod(0o755)
+    monkeypatch.setattr(guided, "SPARE", 0)
+    s = guided.Setup(str(engine), tmp_path / "models", tmp_path / "basalt_config.json")
+    s.check()
+    arrive(s, "choose")
+    yield s
+    s.cancel()
+
+
+@posix
+def test_from_a_link_to_the_settings(link_pc, site, tiny, tmp_path):
+    site.hold({"Tiny-Q8_0.gguf": tiny})
+    link_pc.look("a/Tiny-GGUF")
+    view = arrive(link_pc, "choose")
+    model = view["models"][-1]
+    assert view["found"] == model["id"] == "a/Tiny-GGUF" and model["about"] == "This model has not been tested with Tegel"
+    size = model["sizes"][0]
+    assert size["estimate"] and size["speed"] is None and "about" in size["size"] and any("Estimated" in x for x in size["lines"])
+    link_pc.begin(size["id"])
+    view = arrive(link_pc, "settings")
+    assert (tmp_path / "models/a--Tiny-Q8_0.basalt").is_file() and "a--Tiny-GGUF/Tiny-Q8_0.gguf" in view["can_delete"][0]
+    link_pc.save("recommended")
+    assert json.loads(link_pc.config.read_text())["models"][0] == {"model": "models/a--Tiny-Q8_0.basalt", "alias": "tiny", "gpu": "0", "max-context": 8192}
+    link_pc.state = guided.SETTINGS
+    link_pc.delete_sources()
+    assert sorted(p.name for p in (tmp_path / "models").iterdir()) == [".setup.lock", "a--Tiny-Q8_0.basalt"]
+
+
+@posix
+@pytest.mark.parametrize("change, why", [
+    (lambda d: d.replace(b"qwen35", b"qwen99"), "architecture qwen99 do not run"),
+    (lambda d: d.replace(struct.pack("<I", 2) + struct.pack("<QQ", 256, 256) + struct.pack("<I", 8), struct.pack("<I", 2) + struct.pack("<QQ", 256, 256) + struct.pack("<I", 34), 1),
+     "cannot use Tiny")])
+def test_a_file_that_cannot_be_used_is_not_downloaded(link_pc, site, tiny, tmp_path, change, why):
+    data = change(tiny)
+    assert data != tiny
+    site.hold({"Tiny-Q8_0.gguf": data + bytes(8 << 20)})
+    link_pc.look("a/Tiny-GGUF")
+    link_pc.begin(arrive(link_pc, "choose")["models"][-1]["sizes"][0]["id"])
+    error = arrive(link_pc, "failed")["error"]
+    assert why in error and "Nothing was downloaded" in error
+    assert site.sent <= fetching.HEAD_STEP and sorted(p.name for p in (tmp_path / "models").iterdir()) == [".setup.lock"]
+    link_pc.back()
+    assert link_pc.view()["found"] == "a/Tiny-GGUF"
+
+
+@posix
+def test_a_look_that_fails_can_be_repeated(link_pc, site, tiny):
+    with pytest.raises(guided.SetupError, match="This is no link"):
+        link_pc.look("https://evil.example/a/b")
+    assert site.asked == [] and link_pc.view()["state"] == "choose"
+    site.code = 401
+    link_pc.look("a/Tiny-GGUF")
+    assert "private" in arrive(link_pc, "failed")["error"]
+    site.code = 0
+    site.hold({"Tiny-Q8_0.gguf": tiny})
+    link_pc.retry()
+    assert arrive(link_pc, "choose")["found"] == "a/Tiny-GGUF"

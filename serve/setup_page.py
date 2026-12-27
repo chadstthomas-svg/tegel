@@ -2,7 +2,8 @@
 
 It downloads files and starts programs, so another website must not reach it. It listens on 127.0.0.1, answers only to a loopback name in
 Host (a site whose name points here is refused), and acts only on a POST that comes from its own origin with the token that stands in
-the page. A request names a model or a preset of the table and a few checked values: never a path, an address or a command."""
+the page. A request names a model or a preset of the table and a few checked values: never a path, an address or a command. The one exception is
+`look`: of its text only the names in a huggingface.co link are used (serve/setup_link.py)."""
 from __future__ import annotations
 
 import hmac
@@ -19,7 +20,7 @@ WEB = ROOT / "serve" / "web"
 FILES = {"/web/app.css": "text/css; charset=utf-8", "/web/setup.css": "text/css; charset=utf-8", "/web/setup.js": "text/javascript; charset=utf-8",
          "/web/favicon.svg": "image/svg+xml", "/web/mark.svg": "image/svg+xml", "/fonts/geist-latin-wght.woff2": "font/woff2",
          "/fonts/geist-mono-latin-wght.woff2": "font/woff2"}
-ACTIONS = {"check": {}, "begin": {"model": str}, "retry": {}, "cancel": {}, "back": {}, "delete": {},
+ACTIONS = {"check": {}, "begin": {"model": str}, "retry": {}, "cancel": {}, "back": {}, "look": {"link": str}, "delete": {},
            "save": {"preset": str, "changes": dict, "existing": (str, type(None))}, "start": {}}
 POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; " \
          "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"

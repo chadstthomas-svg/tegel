@@ -1,6 +1,6 @@
 """The guided setup: check the PC, choose a model, download it, convert it, verify it, choose the settings, start.
 
-`Setup` holds the steps and does all that is done; a face (the terminal in serve/setup_cli.py, the page in serve/setup_page.py) calls its
+A model comes from the table (serve/setup_models.py) or from a Hugging Face link (serve/setup_link.py). `Setup` holds the steps and does all that is done; a face (the terminal in serve/setup_cli.py, the page in serve/setup_page.py) calls its
 methods and shows what `view()` says. Long steps run in one thread and can be stopped. There is no state file: an unfinished download is NAME.part, a file
 with its final name had the right checksum, and a pack is there only when it is whole."""
 from __future__ import annotations
@@ -11,19 +11,20 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
 from collections import deque
 from pathlib import Path
 
-from serve import ROOT, setup_fetch as fetching, setup_models as table, setup_text as words
+from serve import ROOT, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_text as words
 from serve.engine import lifeline
 
 CONVERTER = ROOT / "tools" / "convert" / "convert.py"
-CHECK, CHOOSE, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, START, RUNNING, FAILED = (
-    "check", "choose", "download", "convert", "verify", "settings", "ready", "start", "running", "failed")
-WORKING = (CHECK, DOWNLOAD, CONVERT, VERIFY, START)
+CHECK, CHOOSE, LOOK, INSPECT, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, START, RUNNING, FAILED = (
+    "check", "choose", "look", "inspect", "download", "convert", "verify", "settings", "ready", "start", "running", "failed")
+WORKING = (CHECK, LOOK, INSPECT, DOWNLOAD, CONVERT, VERIFY, START)
 NEEDED = ("driver", "gpu", "python")        # doctor's checks that end the setup when they fail
 DOCTOR_S = 120                              # seconds doctor gets
 RATE_S = 5                                  # the download's speed is the mean of so many seconds
@@ -86,6 +87,8 @@ class Setup:
         self.state, self.step, self.error = CHECK, CHECK, None
         self.report: dict = {}
         self.model: dict | None = None
+        self.link = ""
+        self.found: list[dict] = []             # the sizes behind the link
         self.verified = False                   # this run compared the pack with its source files
         self.progress: Progress | None = None
         self.port = PORT
@@ -103,14 +106,25 @@ class Setup:
         """Gets the chosen model ready: ends in `settings`, in `failed`, or in `choose` after cancel()."""
         if self.busy() or not self.report:
             raise SetupError("the setup is not at this step")
-        model = next((m for m in table.load() if m["id"] == model_id), None)
+        model = next((m for m in self._models() if m["id"] == model_id), None)
         if model is None:
             raise SetupError("there is no such model")
         how, why = self._fit(model)
         if how == table.NO:
             raise SetupError(f"{model['name']} {model['quant']} cannot be set up here: {'; '.join(why)}")
         self.model, self.verified = model, False
-        self._run(DOWNLOAD, self._prepare)
+        self._run(INSPECT if model.get("estimate") else DOWNLOAD, self._prepare)
+
+    def look(self, link: str) -> None:
+        """Asks Hugging Face what is behind a link; ends in `choose` with one more model, or in `failed`."""
+        if self.busy() or not self.report or self.state not in (CHOOSE, FAILED):
+            raise SetupError("the setup is not at this step")
+        try:
+            where = linked.parse(link)
+        except ValueError as e:
+            raise SetupError(str(e)) from None
+        self.link, self.model = link, None
+        self._run(LOOK, lambda: self._look(where))
 
     def retry(self) -> None:
         """The step that failed, once more."""
@@ -118,6 +132,8 @@ class Setup:
             raise SetupError("no step has failed")
         if self.step == START:
             self._run(START, self._start)
+        elif self.step == LOOK:
+            self.look(self.link)
         else:
             self.check() if self.step == CHECK else self.begin(self.model["id"])
 
@@ -144,9 +160,11 @@ class Setup:
         for path in files:
             path.unlink()
             fetching.part_of(path).unlink(missing_ok=True)
-            with contextlib.suppress(OSError):  # its folder goes when it is empty
-                if path.parent != self.models_dir:
-                    path.parent.rmdir()
+            with contextlib.suppress(OSError):  # its folders go when they are empty
+                for folder in path.parents:
+                    if folder == self.models_dir:
+                        break
+                    folder.rmdir()
         return sum(f["bytes"] for f in self.model["source"]["files"])
 
     def changed(self, preset: str, changes: dict) -> dict:
@@ -217,7 +235,9 @@ class Setup:
                          "ram_mib": ram.get("total_mib"), "ram_free_mib": ram.get("available_mib"), "disk_free_bytes": free}
             out["pc"]["lines"] = words.pc(out["pc"], str(self.models_dir))
         if state in (CHOOSE, FAILED) and self.report.get("usable_gpus"):
-            out["models"] = sorted((self._row(m) for m in table.load()), key=lambda m: (table.GOOD, table.SLOW, table.NO).index(m["fit"]))
+            out["models"] = self._rows()
+            out["link"] = words.LINK
+            out["found"] = self.found[0]["model"] if self.found else None
             out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in self._partials()]
         if self.model:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
@@ -278,10 +298,37 @@ class Setup:
         self.report = report
         self.state = CHOOSE
 
+    def _look(self, where: dict) -> None:
+        self.progress = Progress(f"Asking for the files of {where['repo']}")
+        self.found = linked.look(where, table.load())
+        self.state = CHOOSE
+
+    def _inspect(self) -> None:
+        """Lets the converter judge the files of a link by their headers, before anything large is downloaded."""
+        self._enter(INSPECT, "Reading what the files hold")
+        model, files = self.model, self.model["source"]["files"]
+        with tempfile.TemporaryDirectory(dir=self.models_dir, prefix=".headers-") as tmp:
+            heads = [Path(tmp) / f["path"].rsplit("/", 1)[-1] for f in files]
+            facts = [linked.header(fetching.address(model["source"], f), f["bytes"], path, self._stop.is_set) for f, path in zip(files, heads)]
+            family = linked.family(facts[0], table.load())
+            model = linked.with_family(model, family)
+            code, lines = self._tool(["--out", str(Path(tmp) / "none.basalt"), "--gguf", str(heads[0]), "--headers-only",
+                                      ",".join(self.report.get("models") or []), *model["convert"]], lambda: None)
+        plan = linked.plan(lines) if code == 0 else None
+        why = linked.experts_refused(plan, self.report.get("expert_types") or []) if plan else lines[-1].removeprefix("convert: ")
+        if why:
+            raise SetupError(f"Tegel cannot use {model['name']} {model['quant']}: {why}. Nothing was downloaded")
+        self.model = {**model, "pack-bytes": plan["bytes"]}
+        how, why = self._fit(self.model)
+        if how == table.NO:
+            raise SetupError(f"{model['name']} {model['quant']} cannot be set up here: {'; '.join(why)}")
+
     def _prepare(self) -> None:
-        model, source = self.model, self.model["source"]
         self.models_dir.mkdir(parents=True, exist_ok=True)
         with only_one(self.models_dir):
+            if self.model.get("estimate"):
+                self._inspect()
+            model, source = self.model, self.model["source"]
             pack = self._pack()
             made = not pack.exists()
             if made:
@@ -327,26 +374,26 @@ class Setup:
             size = max((p.stat().st_size for p in new), default=0)
             self.progress.step(min(size, self.progress.total) - self.progress.done)
         try:
-            code, last = self._tool([*self._words(pack, "--out"), *self.model["convert"]], look)
+            code, lines = self._tool([*self._words(pack, "--out"), *self.model["convert"]], look)
         finally:                                        # a stopped converter leaves its unfinished file
             for p in self._partials():
                 if p not in before:
                     p.unlink(missing_ok=True)
         if code != 0 or not pack.is_file():
-            raise SetupError(f"the conversion did not work: {last}")
+            raise SetupError(f"the conversion did not work: {lines[-1]}")
 
     def _verify(self, pack: Path, made: bool) -> None:
         self._enter(VERIFY, f"Comparing {pack.name} with the downloaded files")
-        code, last = self._tool(self._words(pack, "--verify"), lambda: None)
+        code, lines = self._tool(self._words(pack, "--verify"), lambda: None)
         if code != 0:
             if made:
                 pack.unlink()
-            raise SetupError(f"{pack.name} is not what the downloaded files say ({last}): "
+            raise SetupError(f"{pack.name} is not what the downloaded files say ({lines[-1]}): "
                              + ("it was deleted, try again" if made else f"delete {pack}, then try again"))
         self.verified = True
 
-    def _tool(self, words: list[str], look) -> tuple[int, str]:
-        """Runs convert.py to its end and calls `look` meanwhile: its exit code and the last line it wrote."""
+    def _tool(self, words: list[str], look) -> tuple[int, list[str]]:
+        """Runs convert.py to its end and calls `look` meanwhile: its exit code and the last lines it wrote, one at least."""
         child = lifeline.popen([sys.executable, "-u", "-X", "utf8", str(CONVERTER), *words], cwd=str(ROOT), stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         lines: deque = deque(maxlen=20)
@@ -359,7 +406,7 @@ class Setup:
             with contextlib.suppress(FileNotFoundError):        # renamed between the list and the look at its size
                 look()
         reader.join(5)
-        return child.returncode, lines[-1] if lines else f"exit code {child.returncode}"
+        return child.returncode, list(lines) or [f"exit code {child.returncode}"]
 
     def _start(self) -> None:
         self.progress = Progress("Loading the model")
@@ -421,14 +468,14 @@ class Setup:
         return pack.relative_to(folder).as_posix() if pack.is_relative_to(folder) else str(pack)
 
     def _sources(self, model: dict | None = None) -> list[Path]:
-        return [self.models_dir / f["path"] for f in (model or self.model)["source"]["files"]]
+        return [self.models_dir / f.get("to", f["path"]) for f in (model or self.model)["source"]["files"]]
 
     def _deletable(self) -> list[Path]:
         return [p for p in self._sources() if p.is_file()] if self.verified else []
 
     def _partials(self) -> list[Path]:
-        """Unfinished files of the converter, for the chosen model or for every one of the table."""
-        packs = [self.model["pack"]] if self.model else [m["pack"] for m in table.load()]
+        """Unfinished files of the converter, for the chosen model or for every one there is to choose."""
+        packs = [self.model["pack"]] if self.model else dict.fromkeys(m["pack"] for m in self._models())
         return [p for name in packs for p in self.models_dir.glob(f".{name}.*.partial")]
 
     def _still_needed(self, model: dict) -> int:
@@ -444,15 +491,34 @@ class Setup:
     def _fit(self, model: dict) -> tuple[str, list[str]]:
         return table.fit(model, self.report, self._still_needed(model), self._disk_free())
 
-    def _row(self, model: dict) -> dict:
+    def _models(self) -> list[dict]:
+        return [*table.load(), *self.found]
+
+    def _rows(self) -> list[dict]:
+        """The models to choose from, each with its sizes; the ones that fit best first, the one behind the link last."""
+        out = []
+        for name in dict.fromkeys(m["model"] for m in self._models()):
+            entries = sorted((m for m in self._models() if m["model"] == name), key=table.download_bytes)
+            sizes = [self._size(m) for m in entries]
+            pick = table.recommended([(m, s["fit"]) for m, s in zip(entries, sizes)])
+            first = pick or entries[0]
+            row = {"id": name, "name": first["name"], "about": first["about"], "size": pick and pick["id"], "sizes": sizes,
+                   "page": f"{fetching.HUB}/{first['source']['repo']}", "licence_text": words.licence(first["source"].get("licence")),
+                   **{k: next(s[k] for s in sizes if s["id"] == first["id"]) for k in ("fit", "why")}}
+            if pick is None and len(sizes) > 1:
+                row["why"] = [f"its smallest size, {first['quant']}: {'; '.join(row['why'])}"]
+            out.append({**row, "lines": words.model(row)})
+        rank = (table.GOOD, table.SLOW, table.NO)
+        return sorted(out, key=lambda m: len(rank) if self.found and m["id"] == self.found[0]["model"] else rank.index(m["fit"]))
+
+    def _size(self, model: dict) -> dict:
         how, why = self._fit(model)
         cards = table.cards_for(model, self.report)
-        row = {**{k: model[k] for k in ("id", "name", "quant", "about")}, "fit": how, "why": why, "installed": self._pack(model).exists(),
-               "download_bytes": table.download_bytes(model), "pack_bytes": model["pack-bytes"],
-               "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards),
-               "page": f"{fetching.HUB}/{model['source']['repo']}", "licence": model["source"].get("licence")}
-        return {**row, "size": words.size(row), "lines": words.model(row), "licence_text": words.licence(row),
-                "download_text": words.download(row, str(self.models_dir))}
+        row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "about": model["size-about"], "fit": how, "why": why,
+               "installed": self._pack(model).exists(), "estimate": bool(model.get("estimate")), "download_bytes": table.download_bytes(model),
+               "pack_bytes": model["pack-bytes"], "disk_bytes": self._still_needed(model),
+               "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards)}
+        return {**row, "size": words.size(row), "lines": words.one_size(row), "download_text": words.download(row, str(self.models_dir))}
 
 
 def end(child: subprocess.Popen) -> None:

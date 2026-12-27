@@ -42,9 +42,9 @@ def by_id(name):
 @pytest.mark.parametrize("model", table.load(), ids=lambda m: m["id"])
 def test_a_model_of_the_table_is_what_its_page_says(model, tmp_path):
     page = (ROOT / model["doc"]).read_text(encoding="utf-8")
-    if model["id"].startswith("qwen4-"):                    # its commands are in the README, for both files
-        page = (ROOT / "README.md").read_text(encoding="utf-8")
-    if model["id"] == "nemochonk":
+    if model["model"] == "qwen4":                           # its commands are in the README
+        page += (ROOT / "README.md").read_text(encoding="utf-8")
+    if model["model"] == "nemochonk":
         page = (ROOT / "docs/model-file/mistral5.md").read_text(encoding="utf-8")
     source = model["source"]
     assert source["repo"] in page and model["quant"].split(",")[0].split("-")[-1] in page
@@ -75,38 +75,51 @@ def test_every_speed_stands_in_the_docs():
 def test_what_fits_and_why_not():
     def fit(name, rep, needed=0, free=10**12):
         return table.fit(by_id(name), rep, needed, free)
-    assert fit("qwen4-iq4", report(R3070)) == (table.GOOD, [])
-    how, why = fit("nemochonk", report(G1080))
+    assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, [])
+    how, why = fit("nemochonk/UD-Q4_K_XL", report(G1080))
     assert how == table.NO and "GTX 10" in why[0]
-    assert fit("muse", report(G1660))[0] == table.NO                        # 7.5 without tensor cores is a GTX 16
-    how, why = fit("qwen4-iq4", report(R3070, ram=15.5, free=13))
+    assert fit("muse/GSQ-RCO-IQ3_S", report(G1660))[0] == table.NO                        # 7.5 without tensor cores is a GTX 16
+    how, why = fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13))
     assert how == table.SLOW and "read from the SSD" in why[0]                # docs/oldgpu/MEMORY.md: it runs, the drive decides
-    assert fit("qwen4-iq1", report(R3070, ram=15.5, free=13))[0] == table.GOOD
-    how, why = fit("flash-next", report(R3070, ram=31, free=28))
+    assert fit("qwen4/UD-IQ1_S", report(R3070, ram=15.5, free=13))[0] == table.GOOD
+    how, why = fit("flash-next/GSQ-RCO-IQ3_XXS", report(R3070, ram=31, free=28))
     assert how == table.SLOW and "SSD" in why[0] and "this PC has less" in why[0]
-    how, why = fit("nemotron", report(R3070, ram=23, free=20))
+    how, why = fit("nemotron/Q4_0, experts Q8_0", report(R3070, ram=23, free=20))
     assert how == table.SLOW and why == ["it has not been tested with less than 32 GB of RAM, and this PC has 23 GB"]
-    how, why = fit("qwen4-iq4", report(R3070), 70 * 10**9, 40 * 10**9)
+    how, why = fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9)
     assert how == table.NO and "70 GB" in why[0] and "40 GB" in why[0]
 
 
 def test_only_cards_this_program_runs_on_are_used():
     ada = card(2, "RTX 4090", "8.9", 24)
     assert table.usable_cards(report(G1080, card(1, "RTX 3060", "8.6", 12), ada, usable=[0])) == [G1080]
-    assert table.cards_for(by_id("qwen4-iq4"), report(R2070, R3070)) == [R3070, R2070]     # equal memory: the newest is the main card
-    assert [c["index"] for c in table.cards_for(by_id("qwen4-iq4"), report(R3070, card(3, "RTX 3060", "8.6", 12)))] == [3, 0]
+    assert table.cards_for(by_id("qwen4/UD-IQ4_XS"), report(R2070, R3070)) == [R3070, R2070]     # equal memory: the newest is the main card
+    assert [c["index"] for c in table.cards_for(by_id("qwen4/UD-IQ4_XS"), report(R3070, card(3, "RTX 3060", "8.6", 12)))] == [3, 0]
 
 
 def test_speeds_are_for_exactly_these_cards():
-    m = by_id("qwen4-iq4")
+    m = by_id("qwen4/UD-IQ4_XS")
     assert table.speed(m, [R3070])["write"] == 82.1 and table.speed(m, [R3070, R2070])["write"] == 95.7
     assert table.speed(m, [card(0, "RTX 3070 Ti", "8.6")]) is None and table.speed(m, [card(0, "RTX 3060", "8.6", 8)]) is None
 
 
+def test_the_size_to_preselect():
+    def pick(rep, name="qwen4", disk=10**12):
+        sizes = [(m, table.fit(m, rep, 2 * table.download_bytes(m), disk)[0]) for m in table.load() if m["model"] == name]
+        return (table.recommended(sizes) or {}).get("quant")
+    assert pick(report(R3070, R2070)) == pick(report(G1080)) == "UD-IQ4_XS"             # the one to begin with, not the largest that fits
+    assert pick(report(R3070, ram=15.5, free=13)) == pick(report(R3070), disk=50 * 10**9) == "UD-IQ1_S"
+    assert pick(report(R3070, ram=7, free=5)) == "UD-IQ1_S" and pick(report(R3070), disk=10**9) is None
+    how, why = table.fit(by_id("qwen4/Q8_0"), report(R3070), 0, 10**12)
+    assert how == table.SLOW and why == ["it has not been tested on one card, only on two"]
+    assert table.fit(by_id("qwen4/Q8_0"), report(R3070, R2070), 0, 10**12)[0] == table.GOOD
+    assert table.presets(by_id("qwen4/Q8_0"), [R3070])[0]["settings"]["max-context"] == 8192
+
+
 def test_changes_are_checked():
     cards = [R3070, R2070]
-    settings = {**table.presets(by_id("qwen4-iq4"), cards)[0]["settings"], "port": 8080}
-    fields = table.details(by_id("qwen4-iq4"), cards, settings)
+    settings = {**table.presets(by_id("qwen4/UD-IQ4_XS"), cards)[0]["settings"], "port": 8080}
+    fields = table.details(by_id("qwen4/UD-IQ4_XS"), cards, settings)
     assert table.changed(settings, fields, {"gpu": "1", "vram-reserve-mib": 0}) == {"gpu": "1", "max-context": 32768, "port": 8080}
     for bad in ({"gpu": "7"}, {"max-context": "8k"}, {"max-context": 1}, {"port": 80}, {"model": "/etc/passwd"}, {"idle-unload": True}):
         with pytest.raises(ValueError):
@@ -244,7 +257,7 @@ def pc(hub, tmp_path, monkeypatch):
     engine.chmod(0o755)
     (tmp_path / "convert.py").write_text(CONVERTER.format(bad=str(tmp_path / "bad"), wait=str(tmp_path / "wait")))
     monkeypatch.setattr(guided, "CONVERTER", tmp_path / "convert.py")
-    model = {**by_id("qwen4-iq4"), "pack": "p.basalt", "pack-bytes": 1000, "convert": [],
+    model = {**by_id("qwen4/UD-IQ4_XS"), "pack": "p.basalt", "pack-bytes": 1000, "convert": [],
              "source": {"repo": "a/b", "revision": "r", "files": [file_of(0), {**file_of(1), "role": "drafter"}]}}
     monkeypatch.setattr(table, "load", lambda: [model])
     monkeypatch.setattr(guided, "SPARE", 0)
@@ -270,8 +283,8 @@ def arrive(s, state):
 def test_from_the_check_to_the_settings(pc, tmp_path):
     pc.check()
     view = arrive(pc, "choose")
-    assert view["pc"]["cards"] == [{"name": "RTX 3070", "vram_mib": 8192, "usable": True}] and view["models"][0]["fit"] == "good"
-    pc.begin("qwen4-iq4")
+    assert view["pc"]["cards"] == [{"name": "RTX 3070", "vram_mib": 8192, "usable": True}] and view["models"][0]["size"] == "qwen4/UD-IQ4_XS"
+    pc.begin("qwen4/UD-IQ4_XS")
     view = arrive(pc, "settings")
     json.dumps(view)
     assert (tmp_path / "models/p.basalt").read_bytes() == DATA[0] + DATA[1]
@@ -292,7 +305,7 @@ def test_a_settings_file_is_not_replaced_without_a_yes(pc, tmp_path):
     (tmp_path / "basalt_config.json").write_text("mine")
     pc.check()
     arrive(pc, "choose")
-    pc.begin("qwen4-iq4")
+    pc.begin("qwen4/UD-IQ4_XS")
     assert arrive(pc, "settings")["can_delete"] == []                       # nothing was compared in this run
     with pytest.raises(guided.SetupError):
         pc.delete_sources()
@@ -311,7 +324,7 @@ def test_settings_the_program_refuses_are_not_written(pc, tmp_path, monkeypatch)
     (tmp_path / "models/p.basalt").write_bytes(b"ready")
     pc.check()
     arrive(pc, "choose")
-    pc.begin("qwen4-iq4")
+    pc.begin("qwen4/UD-IQ4_XS")
     arrive(pc, "settings")
     with pytest.raises(guided.SetupError, match="no-such-flag"):
         pc.save("recommended")
@@ -323,14 +336,14 @@ def test_a_stopped_conversion_leaves_nothing_unfinished(pc, tmp_path):
     (tmp_path / "wait").touch()
     pc.check()
     arrive(pc, "choose")
-    pc.begin("qwen4-iq4")
+    pc.begin("qwen4/UD-IQ4_XS")
     end = time.monotonic() + 20
     while not list((tmp_path / "models").glob(".p.basalt.*")) and time.monotonic() < end:
         time.sleep(0.05)
     other = guided.Setup(pc.engine_bin, pc.models_dir, pc.config)            # a second setup on the same folder
     other.check()
     arrive(other, "choose")
-    other.begin("qwen4-iq4")
+    other.begin("qwen4/UD-IQ4_XS")
     assert "another setup" in arrive(other, "failed")["error"]
     pc.cancel()
     assert pc.view()["state"] == "choose" and pc.view()["leftovers"] == []
@@ -342,7 +355,7 @@ def test_a_pack_that_differs_is_deleted_and_its_sources_stay(pc, tmp_path):
     (tmp_path / "bad").touch()
     pc.check()
     arrive(pc, "choose")
-    pc.begin("qwen4-iq4")
+    pc.begin("qwen4/UD-IQ4_XS")
     assert "try again" in arrive(pc, "failed")["error"]
     assert not (tmp_path / "models/p.basalt").exists() and (tmp_path / "models/sub/0").exists()
     with pytest.raises(guided.SetupError):
@@ -358,7 +371,7 @@ def test_a_pc_without_a_card_is_told_so(pc, tmp_path):
     pc.check()
     assert arrive(pc, "failed")["error"] == "no card" and "models" not in pc.view()
     with pytest.raises(guided.SetupError):
-        pc.begin("qwen4-iq4")
+        pc.begin("qwen4/UD-IQ4_XS")
 
 
 @posix
@@ -367,7 +380,7 @@ def test_the_server_starts_below_the_setup_and_ends_with_it(pc, tmp_path, monkey
     (tmp_path / "models/p.basalt").write_bytes(b"ready")
     pc.check()
     arrive(pc, "choose")
-    pc.begin("qwen4-iq4")
+    pc.begin("qwen4/UD-IQ4_XS")
     arrive(pc, "settings")
     with pytest.raises(guided.SetupError):
         pc.start()                                                          # nothing is saved yet
@@ -384,7 +397,7 @@ def test_a_server_that_ends_says_why_and_the_settings_come_back(pc, tmp_path, mo
     (tmp_path / "models/p.basalt").write_bytes(b"ready")
     pc.check()
     arrive(pc, "choose")
-    pc.begin("qwen4-iq4")
+    pc.begin("qwen4/UD-IQ4_XS")
     arrive(pc, "settings")
     pc.save("recommended", {"port": free()})
     doc = json.loads(pc.config.read_text())

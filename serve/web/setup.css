@@ -11,13 +11,18 @@
 .pc { margin-bottom: 28px; padding-left: 14px; border-left: 1px solid var(--line); }
 .choice { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .choice label { display: grid; grid-template-columns: 18px 1fr; gap: 4px 12px; padding: 14px 16px; cursor: pointer; }
-.choice label + label { border-top: 1px solid var(--line-soft); }
-.choice label:hover, .choice label:has(:checked) { background: var(--surface); }
+.choice .row + .row { border-top: 1px solid var(--line-soft); }
+.choice .row:has(> label:hover), .choice .row:has(> label > :checked) { background: var(--surface); }
+.choice .off label { cursor: default; }
+.choice .off .t { opacity: .5; }
+.choice .more { padding: 0 16px 16px 46px; font-size: var(--fs-body); }
+.choice .more .choice { margin-top: 12px; background: var(--bg); }
+.choice .more .more { padding-bottom: 12px; }
+.link { width: 100%; height: 36px; margin-top: 10px; padding: 0 12px; background: #06080A; border: 1px solid var(--line); border-radius: 4px; color: var(--fg); font: 400 13px/1 var(--font-mono); }
 .choice input { margin: 3px 0 0; accent-color: var(--accent); }
 .choice .t { display: flex; justify-content: space-between; gap: 16px; }
 .choice .t .num { color: var(--fg-3); font-size: var(--fs-meta); }
 .choice .s { grid-column: 2; font-size: var(--fs-body); }
-.choice label:not(:has(:checked)) .dl { display: none; }
 .choice .s:empty { display: none; }
 .wiz .but { color: var(--warn); }
 .wiz .note { margin-top: 12px; font-size: var(--fs-body); color: var(--fg-3); }

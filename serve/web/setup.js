@@ -4,7 +4,7 @@
 (function () {
   const TOKEN = document.querySelector('meta[name="setup-token"]').content;
   const $ = id => document.getElementById(id);
-  let shown = "", timer = 0, ticked = {};
+  let shown = "", timer = 0, ticked = {}, typed = "", found = null;
 
   function el(tag, props, ...inside) {
     const e = Object.assign(document.createElement(tag), props);
@@ -31,24 +31,40 @@
   function refuse(text) { $("refused").hidden = !text; $("refused").textContent = text; }
   function gone(is) { $("gone").hidden = !is; }
 
-  // a list to choose one from: the row's radio button, its title, what stands at the right, and what stands below
-  function choice(name, rows) {
-    if (!rows.some(r => r.id === ticked[name])) ticked[name] = rows[0].id;
-    return el("div", { className: "choice", role: "radiogroup" }, ...rows.map(r => {
-      const input = el("input", { type: "radio", name, value: r.id, checked: r.id === ticked[name], onchange: () => { ticked[name] = r.id; } });
-      return el("label", {}, input, el("span", { className: "t" }, el("b", { textContent: r.title }), r.side), el("span", { className: "s" }, ...r.below));
-    }));
+  // a list to choose one from: the row's radio button, its title, what stands at the right, what stands below, and `more`,
+  // shown while the row is chosen. A row with `off` cannot be chosen.
+  function choice(name, rows, first) {
+    if (!rows.some(r => r.id === ticked[name] && !r.off)) ticked[name] = first || rows.find(r => !r.off).id;
+    const all = rows.map(r => {
+      const input = el("input", { type: "radio", name, value: r.id, checked: r.id === ticked[name], disabled: !!r.off, onchange: () => { ticked[name] = r.id; mark(); } });
+      const more = r.more ? el("div", { className: "more" }, ...r.more) : null;
+      return { r, more, row: el("div", { className: r.off ? "row off" : "row" }, el("label", {}, input, el("span", { className: "t" }, el("b", { textContent: r.title }), r.side), el("span", { className: "s" }, ...r.below)), more) };
+    });
+    const mark = () => all.forEach(({ r, more }) => { if (more) more.hidden = r.id !== ticked[name]; });
+    mark();
+    return el("div", { className: "choice", role: "radiogroup" }, ...all.map(x => x.row));
+  }
+  const LINK = "link";
+  const said = x => x.lines.map((text, i) => el("p", { className: i < x.lines.length - x.why.length ? "" : "but", textContent: text }));   // the reasons against it come last
+  const num = text => el("span", { className: "num", textContent: text });
+  function sizes(m) {
+    return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.quant, off: s.fit === "no", side: num(s.size),
+      below: said(s),
+      more: lines([s.download_text], "dl") })), m.size);
   }
 
   const steps = {
     choose(v) {
-      const can = v.models.filter(m => m.fit !== "no"), cannot = v.models.filter(m => m.fit === "no");
-      const rows = can.map(m => ({ id: m.id, title: m.name + " " + m.quant, side: el("span", { className: "num", textContent: m.size }),
-        below: [...lines(m.lines.slice(0, m.lines.length - m.why.length)), ...lines(m.lines.slice(m.lines.length - m.why.length), "but"),
-          el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " · " + m.licence_text), ...lines([m.download_text], "dl")] }));
-      return [pc(v), rows.length ? choice("model", rows) : null,
-        rows.length ? bar(button("Set this model up", () => post("begin", { model: ticked.model }))) : null,
-        cannot.length ? el("details", { open: !rows.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name + " " + m.quant }), ": " + m.why.join("; ")))) : null,
+      const can = v.models.filter(m => m.size), cannot = v.models.filter(m => !m.size);
+      const link = el("input", { type: "text", className: "link", value: typed, spellcheck: false, ariaLabel: v.link.text, oninput: () => { typed = link.value; } });
+      const look = () => post("look", { link: link.value });
+      link.onkeydown = e => { if (e.key === "Enter") look(); };
+      const rows = can.map(m => ({ id: m.id, title: m.name, below: said(m),
+        more: [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
+          sizes(m), bar(button("Set this model up", () => post("begin", { model: ticked["size " + m.id] })))] }));
+      rows.push({ id: LINK, title: v.link.title, below: [], more: [...lines([v.link.text]), link, bar(button(v.link.button, look))] });
+      return [pc(v), choice("model", rows),
+        cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), ": " + m.why.join("; ")))) : null,
         ...lines(v.leftovers, "note")];
     },
     settings(v) {
@@ -96,7 +112,9 @@
 
   function show(v) {
     gone(false);
-    const now = [v.state, v.step, v.error, v.config, (v.can_delete || []).length].join("\n");
+    if (v.found && v.found !== found) ticked.model = v.found;      // what a link has brought is chosen at once
+    found = v.found || found;
+    const now = [v.found, v.state, v.step, v.error, v.config, (v.can_delete || []).length].join("\n");
     if (now !== shown || !steps[v.state]) {          // a step with choices is drawn once, so that nothing ticked or typed is lost
       if (now !== shown) refuse("");
       $("heading").textContent = v.heading;
