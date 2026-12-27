@@ -79,7 +79,7 @@ def test_what_fits_and_why_not():
     assert how == table.NO and "GTX 10" in why[0]
     assert fit("muse", report(G1660))[0] == table.NO                        # 7.5 without tensor cores is a GTX 16
     how, why = fit("qwen4-iq4", report(R3070, ram=15.5, free=13))
-    assert how == table.NO and "24 GB of RAM" in why[0]
+    assert how == table.SLOW and "read from the SSD" in why[0]                # docs/oldgpu/MEMORY.md: it runs, the drive decides
     assert fit("qwen4-iq1", report(R3070, ram=15.5, free=13))[0] == table.GOOD
     how, why = fit("flash-next", report(R3070, ram=31, free=28))
     assert how == table.SLOW and "SSD" in why[0] and "more than this PC can give" in why[0]
