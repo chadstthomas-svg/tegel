@@ -52,6 +52,8 @@ def pc(pc: dict, models_dir: str) -> list[str]:
         out.append(f"{c['name']}{size}{'' if c['usable'] else ' (this Tegel cannot use it)'}")
     if pc["ram_mib"]:
         out.append(f"{pc['ram_mib'] / 1024:.0f} GB of RAM, {(pc['ram_free_mib'] or 0) / 1024:.0f} GB free")
+        if (used := pc["ram_mib"] - (pc["ram_free_mib"] or 0)) > pc["ram_mib"] / 2:
+            out.append(f"Other programs use {used / 1024:.0f} GB of RAM. What fits is judged by the rest: close what you can and start again")
     if pc["disk_free_bytes"] is not None:
         out.append(f"{gb(pc['disk_free_bytes'])} of disk free in {models_dir}")
     return out

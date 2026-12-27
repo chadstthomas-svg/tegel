@@ -98,6 +98,11 @@ def test_what_fits_and_what_does_not():
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
 
 
+def test_ram_in_use_is_named():
+    pc = {"cards": [], "ram_mib": 64 * 1024, "ram_free_mib": 8 * 1024, "disk_free_bytes": None}
+    assert "Other programs use 56 GB of RAM" in words.pc(pc, "")[1] and len(words.pc({**pc, "ram_free_mib": 50 * 1024}, "")) == 1
+
+
 def test_more_card_memory_takes_less_ram():
     def ram(*cards):
         return table.fit(by_id("flash-next/GSQ-RCO-IQ3_XXS"), report(*cards), 0, None)["ram"] / table.GIB
