@@ -5,7 +5,7 @@ what goes where. A context that does not fit on one card is refused with the lon
 
 | Model and pack | Disk | Free VRAM, context 8,192 / 32,768 | Longest context on 6 / 8 GB | Free RAM for every expert |
 |---|---|---|---|---|
-| Qwen4-35B-A3B, IQ4_XS | 40.8 GiB | 2.7 / 3.2 GiB | 142,336 / 233,472 | 21 GiB |
+| Qwen4-35B-A3B, IQ4_XS | 30.4 GiB | 2.7 / 3.2 GiB | 142,336 / 233,472 | 21 GiB |
 | Qwen3.8-Flash-Next, IQ3_XXS | 72.7 GiB | 4.5 / 5.1 GiB | 48,128 / 124,928 | 45 GiB |
 | Mistral 5 Nano (NemoChonk Nano 95B), UD-Q4_K_XL, dense layers in Q8_0 | 49.7 GiB | 5.6 / 5.8 GiB | does not fit / 165,888 | 50 GiB |
 
