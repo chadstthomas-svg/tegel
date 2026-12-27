@@ -1,4 +1,5 @@
 #include "gpu.hpp"
+#include "help.hpp"
 
 #include "basalt/core/card_link.hpp"
 #include "basalt/kernels/wait_abort.hpp"
@@ -52,6 +53,12 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
         int seen = 0;
         if (cudaGetDeviceCount(&seen) != cudaSuccess || seen < (int) choice.cards.size()) {
             (void) cudaGetLastError();
+            // TEGEL-BEGIN: a PC without a card gets told what it needs
+            if (seen == 0 && visible.empty()) {
+                choice.error = "no NVIDIA card found. " BASALT_PROGRAM " needs " BASALT_NEEDS;
+                return false;
+            }
+            // TEGEL-END
             choice.error = "gpu " + (o.gpu.empty() ? std::string("0") : o.gpu) + ": CUDA sees " + std::to_string(seen) + " of the " +
                            std::to_string(choice.cards.size()) + " GPUs chosen";
             return false;

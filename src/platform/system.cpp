@@ -180,6 +180,15 @@ bool keep_full_speed() {
     return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof s) != 0;
 }
 
+// TEGEL-BEGIN
+void hold_own_console() {
+    DWORD ids[2];
+    if (GetConsoleProcessList(ids, 2) != 1) return;
+    std::fputs("Press Enter to close this window.\n", stderr);
+    (void) std::getchar();
+}
+// TEGEL-END
+
 bool leave_background_priority() {
     HANDLE self = GetCurrentProcess();
     bool raised = false;
@@ -295,6 +304,7 @@ void prefer_oom_victim() {
 }
 
 bool keep_full_speed() { return true; }   // the scheduler does not slow a process for its window's state
+void hold_own_console() {}   // TEGEL
 bool leave_background_priority() { return false; }   // a nice value is the user's to choose here
 
 // WSL2 reaches the GPU through the Windows driver, which pages

@@ -33,6 +33,12 @@ void prefer_oom_victim();
 /// such knob.
 bool keep_full_speed();
 
+// TEGEL-BEGIN
+/// Waits for Enter when this process is alone in its console, as after a double click on Windows, where the window would close
+/// with the text in it. Returns at once in a terminal and on every other OS.
+void hold_own_console();
+// TEGEL-END
+
 /// Lifts this process out of the priorities Windows' Task Scheduler gives a task's program by default: a below-normal
 /// CPU priority class goes to normal, and a memory priority below normal goes to normal. Under memory pressure the low
 /// memory priority makes the engine's pages the first ones moved to the page file, and decode then waits on the disk.

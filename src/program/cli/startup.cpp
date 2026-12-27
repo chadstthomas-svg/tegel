@@ -110,6 +110,14 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     // pipe or a file is block-buffered, so a program that dies loses every line it had already printed - which
     // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    // TEGEL-BEGIN: started without a word, by a double click too: say what to type
+    if (argc == 1) {
+        usage();
+        basalt::log::raw_text("\n" BASALT_PROGRAM " runs in a terminal. Start with: " BASALT_PROGRAM " doctor\n");
+        basalt::platform::hold_own_console();
+        return 2;
+    }
+    // TEGEL-END
     if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
         // the release and the commit it was built from (none outside a git checkout); the server reads both from here
         if (std::strcmp(BASALT_BENCH_GIT, "unknown") == 0) std::printf("v%s\n", BASALT_VERSION);

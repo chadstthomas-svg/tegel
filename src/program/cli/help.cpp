@@ -2,16 +2,6 @@
 
 #include "basalt/log.hpp"
 
-// TEGEL-BEGIN: what each profile's `basalt doctor` asks of the machine
-#if defined(BASALT_TEGEL_PROFILE_LEGACY)
-#define BASALT_NEEDS "the NVIDIA driver (535 or newer), a GTX 10 to RTX 30 card or Tesla P100"
-#elif defined(BASALT_TEGEL_PROFILE_MODERN)
-#define BASALT_NEEDS "the NVIDIA driver (580 or newer), a GTX 16, RTX 20 or RTX 30 card"
-#else
-#define BASALT_NEEDS "the NVIDIA driver (CUDA 13), a Blackwell GPU, cuBLAS"
-#endif
-// TEGEL-END
-
 namespace basalt::program::cli {
 
 void usage() {

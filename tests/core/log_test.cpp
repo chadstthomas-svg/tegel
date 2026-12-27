@@ -28,13 +28,13 @@ int main() {
        "warning marker after the tag");
     is(render(Level::error, "basalt generate", "cannot open %s", "x.basalt"),
        "basalt generate: error: cannot open x.basalt\n", "error marker after the tag");
-    is(render(Level::error, "basalt", "kernel: %s", "bad"), "basalt: error: kernel: bad\n", "a line of no area");
+    is(render(Level::error, "basalt", "kernel: %s", "bad"), "tegel: error: kernel: bad\n", "a line of no area");
     is(render(Level::warning, "basalt-bench", "NVML is unavailable"), "basalt-bench: warning: NVML is unavailable\n",
        "a tool's own tag");
     is(render(Level::info, "basalt load", "plan %s%s %llu", "copy ", "cuda1", 4096ull),
        "basalt load: plan copy cuda1 4096\n", "a parsed progress line is unchanged");
     is(render(Level::info, "basalt serve", "%.0f%% of %lld", 12.0, 7ll), "basalt serve: 12% of 7\n", "percent signs");
-    is(render(Level::info, "basalt", "%s", ""), "basalt: \n", "an empty message");
+    is(render(Level::info, "basalt", "%s", ""), "tegel: \n", "an empty message");
     const std::string longer(1500, 'x');
     is(render(Level::error, "basalt generate", "%s", longer.c_str()), "basalt generate: error: " + longer + "\n",
        "a message longer than the first buffer");
@@ -48,6 +48,7 @@ int main() {
         return std::string(p.level == Level::error ? "error" : p.level == Level::warning ? "warning" : "info") + "|" +
                p.tag + "|" + p.text;
     };
+    is(parsed("tegel: error: no card"), "error|basalt|no card", "log parse: a line of no area");
     is(parsed("basalt generate: error: no GPU"), "error|basalt generate|no GPU", "parse: error");
     is(parsed("basalt serve: warning: low RAM"), "warning|basalt serve|low RAM", "parse: warning");
     is(parsed("basalt load: cuda0 1 2"), "info|basalt load|cuda0 1 2", "parse: info");

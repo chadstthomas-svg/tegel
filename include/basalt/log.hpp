@@ -54,6 +54,9 @@ inline std::string format(const char* fmt, std::va_list ap) {
 /// The line `<tag>: [warning: |error: ]<text>` without its newline.
 inline std::string line(Level level, const char* tag, const std::string& text) {
     std::string out = tag;
+    // TEGEL-BEGIN: a line of no area is for the person at the terminal; the areas' tags are read by the server
+    if (out == "basalt") out = "tegel";
+    // TEGEL-END
     out += level == Level::warning ? ": warning: " : level == Level::error ? ": error: " : ": ";
     return out + text;
 }
@@ -118,6 +121,9 @@ struct Parsed {
 };
 
 inline bool parse(const std::string& line, Parsed& out) {
+    // TEGEL-BEGIN: the tag of a line of no area (line())
+    if (line.compare(0, 7, "tegel: ") == 0) return parse("basalt" + line.substr(5), out);
+    // TEGEL-END
     if (line.compare(0, 6, "basalt") != 0) return false;
     for (const char* legacy : {"basalt error: ", "basalt warning: "}) {
         const std::string head = legacy;
