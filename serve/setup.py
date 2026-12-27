@@ -110,9 +110,7 @@ class Setup:
         model = next((m for m in self._models() if m["id"] == model_id), None)
         if model is None:
             raise SetupError("there is no such model")
-        how, why = self._fit(model)
-        if how == table.NO:
-            raise SetupError(f"{model['name']} {model['quant']} cannot be set up here: {'; '.join(why)}")
+        self._refuse(model)
         self.model, self.verified = model, False
         self._run(INSPECT if model.get("estimate") else DOWNLOAD, self._prepare)
 
@@ -308,21 +306,25 @@ class Setup:
         """Lets the converter judge the files of a link by their headers, before anything large is downloaded."""
         self._enter(INSPECT, "Reading what the files hold")
         model, files = self.model, self.model["source"]["files"]
+        guessed = self._fit(model)["fit"]
         with tempfile.TemporaryDirectory(dir=self.models_dir, prefix=".headers-") as tmp:
             heads = [Path(tmp) / f["path"].rsplit("/", 1)[-1] for f in files]
             facts = [linked.header(fetching.address(model["source"], f), f["bytes"], path, self._stop.is_set) for f, path in zip(files, heads)]
             family = linked.family(facts[0], table.load())
-            model = linked.with_family(model, family)
+            if family is None:
+                raise SetupError(f"Tegel has no code for models of the architecture {facts[0].get('general.architecture')}. Nothing was downloaded")
+            model = linked.with_family(model, family, facts[0])
             code, lines = self._tool(["--out", str(Path(tmp) / "none.basalt"), "--gguf", str(heads[0]), "--headers-only",
                                       ",".join(self.report.get("models") or []), *model["convert"]], lambda: None)
         plan = linked.plan(lines) if code == 0 else None
-        why = linked.experts_refused(plan, self.report.get("expert_types") or []) if plan else lines[-1].removeprefix("convert: ")
+        why = table.experts_refused(plan["expert-types"], self.report["expert_types"]) if plan else lines[-1].removeprefix("convert: ")
         if why:
             raise SetupError(f"Tegel cannot use {model['name']} {model['quant']}: {why}. Nothing was downloaded")
-        self.model = {**model, "pack-bytes": plan["bytes"]}
-        how, why = self._fit(self.model)
-        if how == table.NO:
-            raise SetupError(f"{model['name']} {model['quant']} cannot be set up here: {'; '.join(why)}")
+        self.model = {**{k: v for k, v in model.items() if k != "estimate"}, "pack-bytes": plan["bytes"], "memory": plan["memory"]}
+        self.found = [self.model if m["id"] == self.model["id"] else m for m in self.found]
+        self._refuse(self.model)
+        if (now := self._fit(self.model))["fit"] != guessed == table.GOOD:
+            raise SetupError(words.header_says(words.need(now)))
 
     def _prepare(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -489,11 +491,16 @@ class Setup:
         from serve.doctor import disk_report
         return disk_report(self.models_dir)[0]["free_bytes"]
 
-    def _fit(self, model: dict) -> tuple[str, list[str]]:
+    def _fit(self, model: dict) -> dict:
         return table.fit(model, self.report, self._still_needed(model), self._disk_free())
 
+    def _refuse(self, model: dict) -> None:
+        if (fit := self._fit(model))["fit"] == table.NO:
+            raise SetupError(f"{model['name']} {model['quant']} cannot be set up here. {words.need(fit)}")
+
     def _models(self) -> list[dict]:
-        return [*table.load(), *self.found]
+        """What this program runs of the table, and what is behind the link."""
+        return [*(m for m in table.load() if table.runs(m, self.report)), *self.found]
 
     def _rows(self) -> list[dict]:
         """The models to choose from, each with its sizes; the ones that fit best first, the one behind the link last."""
@@ -502,24 +509,20 @@ class Setup:
             entries = sorted((m for m in self._models() if m["model"] == name), key=table.download_bytes)
             sizes = [self._size(m) for m in entries]
             pick = table.recommended([(m, s["fit"]) for m, s in zip(entries, sizes)])
-            first = pick or entries[0]
-            row = {"id": name, "name": first["name"], "about": first["about"], "size": pick and pick["id"], "sizes": sizes,
-                   "page": f"{fetching.HUB}/{first['source']['repo']}", "licence_text": words.licence(first["source"].get("licence")),
-                   **{k: next(s[k] for s in sizes if s["id"] == first["id"]) for k in ("fit", "why")}}
-            if pick is None and len(sizes) > 1:
-                row["why"] = [f"its smallest size, {first['quant']}: {'; '.join(row['why'])}"]
-            out.append({**row, "lines": words.model(row)})
+            first = next(s for s in sizes if s["id"] == (pick or entries[0])["id"])
+            source = entries[0]["source"]
+            out.append({"id": name, "name": entries[0]["name"], "size": pick and pick["id"], "sizes": sizes, "fit": first["fit"],
+                        "page": f"{fetching.HUB}/{source['repo']}", "licence_text": words.licence(source.get("licence")),
+                        "lines": words.model(entries[0]["about"], first)})
         rank = (table.GOOD, table.SLOW, table.NO)
         return sorted(out, key=lambda m: len(rank) if self.found and m["id"] == self.found[0]["model"] else rank.index(m["fit"]))
 
     def _size(self, model: dict) -> dict:
-        how, why = self._fit(model)
-        cards = table.cards_for(model, self.report)
-        row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model), "about": model["size-about"], "same_word": model.get("same-word"), "fit": how, "why": why,
-               "installed": self._pack(model).exists(), "estimate": bool(model.get("estimate")), "download_bytes": table.download_bytes(model),
-               "pack_bytes": model["pack-bytes"], "disk_bytes": self._still_needed(model),
-               "cards": [table.short_name(c) for c in cards], "speed": table.speed(model, cards)}
-        return {**row, "size": words.size(row), "lines": words.one_size(row), "download_text": words.download(row, str(self.models_dir))}
+        fit = self._fit(model)
+        row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "fit": fit["fit"],
+               "need": words.need(fit), "installed": self._pack(model).exists(), "estimate": bool(model.get("estimate")), "download_bytes": table.download_bytes(model),
+               "pack_bytes": model["pack-bytes"]}
+        return {**row, "title": words.size_title(model["quant"], model["source"]["repo"]), "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
 
 
 def end(child: subprocess.Popen) -> None:

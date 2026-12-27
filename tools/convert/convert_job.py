@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -64,7 +65,7 @@ class DryWriter:
     def __init__(self):
         self.pos = 64 << 10
         self.entries: list[tuple[str, int, int, bytes]] = []
-        self.experts = b""                      # experts.layout, for the plan of --headers-only
+        self.kept: dict[str, bytes] = {}        # the sections that tell the plan of --headers-only what lies where
 
     def _start(self, name):
         if any(e[0] == name for e in self.entries):
@@ -80,11 +81,15 @@ class DryWriter:
 
     def add_bytes(self, name, data):
         self.add_size(name, len(data))
-        if name == "experts.layout":
-            self.experts = data
+        if name in ("experts.layout", "dense.index", "meta"):
+            self.kept[name] = data
 
     def add_file(self, name, src, offset=0, size=None):
-        self.add_size(name, os.path.getsize(src) - offset if size is None else size)
+        size = self.add_size(name, os.path.getsize(src) - offset if size is None else size)
+        if name == "dense.index":
+            with open(src, "rb") as f:
+                f.seek(offset)
+                self.kept[name] = f.read(size)
 
     def add_chunks(self, name, chunks, size=None):
         return self.add_size(name, sum(len(b) for b in chunks))
@@ -107,18 +112,30 @@ class DryWriter:
         for name, off, size, _ in self.entries:
             print(f"         {name:<28} {off:>16} {size:>16}")
         print(f"dry run: {len(self.entries)} sections, {self.pos} bytes ({self.pos / (1 << 30):.3f} GiB) -> {out}")
-        print_plan(self.pos, self.experts)
+        tensors = {name: t["bytes"] for name, t in json.loads(self.kept["meta"])["tensors"].items()}
+        # of a tensor that is in `dense` too, that copy is loaded; of a hyper-connection's matrices the quantized one
+        for line in self.kept.get("dense.index", b"").decode().splitlines():
+            if not line.startswith("#") and len(f := line.split()) > 6 and int(f[6]):
+                tensors[f[0]] = min(int(f[6]), tensors.get(f[0], 1 << 62)) if "hc_" in f[0] else int(f[6])
+        print_plan(self.pos, self.kept.get("experts.layout", b""), sum(e[2] for e in self.entries if e[0] == "experts"), tensors)
 
 
-def print_plan(size: int, layout: bytes) -> None:
-    """The plan as one line of JSON, for `tegel setup`: the pack's bytes and the types of its experts, each [gate, up, down]
-    once. An expert without a gate has its up rows' type twice."""
+def print_plan(size: int, layout: bytes, experts: int, tensors: dict[str, int]) -> None:
+    """The plan as one line of JSON, for `tegel setup`: the pack's bytes, the types of its experts, each [gate, up, down] once (an
+    expert without a gate has its up rows' type twice), and the bytes of what it holds: `experts`; `card`, the tensors that lie on
+    the card; `mlp`, those of them that a dense model can run from RAM; `table`, the token table in RAM. The n-gram table stays in
+    the file and is not counted."""
     types = set()
     for line in layout.decode().splitlines():
         if not line.startswith("#"):
             _, gate, down, _, _, *up = (int(v) for v in line.split())
             types.add(tuple(GGML_TYPES.get(t, f"type{t}") for t in (gate, up[0] if up else gate, down)))
-    print("plan: " + json.dumps({"bytes": size, "experts": sorted(types)}))
+
+    def held(names):
+        return sum(n for name, n in tensors.items() if re.match(names, name))
+    memory = {"card": held(r"(?!token_embd(\.|$)|per_layer_token_embd)"), "table": held(r"token_embd(\.|$)"), "experts": experts,
+              "mlp": 0 if experts else held(r"blk\.\d+\.ffn_(up|down|gate)\.")}
+    print("plan: " + json.dumps({"bytes": size, "expert-types": sorted(types), "memory": memory}))
 
 
 class Job:

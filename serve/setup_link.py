@@ -62,11 +62,9 @@ def look(where: dict, known: list[dict]) -> list[dict]:
     tested = {tuple(f["sha256"] for f in m["source"]["files"] if "role" not in f): m for m in known}
     out = [_entry(source, files) for files in sizes.values()]
     out = [tested.get(tuple(f["sha256"] for f in m["source"]["files"]), m) for m in out]
-    ours = [m for m in out if not m.get("estimate")]
-    usual = ours or [m for m in out if "Q4" in m["quant"].upper()] or [m for m in out if not UNPACKED.search(m["quant"])] or out
-    start = next((m["start"] for m in ours if "start" in m), None) or max(usual, key=table.download_bytes)["quant"]
-    about = words.link_about([m["quant"] for m in ours])
-    return [{**m, "model": repo, "start": start, "about": about} for m in out]
+    if not path and any(not UNPACKED.search(m["quant"]) for m in out):      # a model as it was trained, in no quant: only by its own link
+        out = [m for m in out if not UNPACKED.search(m["quant"])]
+    return [{**m, "model": repo, "about": words.link_about(repo)} for m in out]
 
 
 def _groups(files: list[dict]) -> dict[str, list[dict]]:
@@ -91,8 +89,8 @@ def _entry(source: dict, files: list[dict]) -> dict:
     quant = QUANT.search(stem)
     folder = f"{owner}--{repo}"
     return {"id": f"{source['repo']}/{files[0]['path']}", "model": source["repo"], "name": re.sub(r"[-_.]GGUF$", "", repo, flags=re.I),
-            "quant": quant[0] if quant else stem, "size-about": words.UNTESTED_SIZE, "estimate": True, "cards": list(table.FAMILIES),
-            "vram-mib": 0, "pack": f"{owner}--{stem}.basalt", "pack-bytes": sum(f["bytes"] for f in files), "convert": [], "speeds": [],
+            "quant": quant[0] if quant else stem, "estimate": True, "two-cards": "split", "pack": f"{owner}--{stem}.basalt",
+            "pack-bytes": sum(f["bytes"] for f in files), "convert": [],
             "source": {**source, "files": [{**f, "to": f"{folder}/{f['path']}"} for f in files]}}
 
 
@@ -118,35 +116,28 @@ def family(facts: dict, known: list[dict]) -> dict | None:
     exact = [m for m in same if m["gguf"][1] == facts.get(f"{arch}.embedding_length")]
     if not same:
         return None
-    m = next((m for m in exact or same if m["quant"] == m.get("start")), (exact or same)[0])
+    m = (exact or same)[0]
     smallest = {n: min(x["context"][n]["recommended"] for x in exact or same) for n in m["context"]}
     return {**m, "context": {n: {"recommended": c if exact else min(MODEST, c)} for n, c in smallest.items()}}
 
 
-def with_family(model: dict, family: dict | None) -> dict:
-    """The entry with its family's cards and arguments. Not its settings: those are for a drafter that only the table's file has."""
-    if family is None:
-        return {**model, "context": {n: {"recommended": MODEST} for n in ("one", "two")}}
+def with_family(model: dict, family: dict, facts: dict) -> dict:
+    """The entry with its family's arguments. Not its settings: those are for a drafter that only the table's file has. The card memory
+    beside the tensors goes by the width, and for the context also by the layers."""
     convert = list(family["convert"])
     if "--name" in convert:
         at = convert.index("--name")
         del convert[at:at + 2]
-    return {**model, **{k: family[k] for k in ("cards", "vram-mib", "two-cards") if k in family}, "convert": [*convert, "--name", model["name"]],
-            "context": family["context"]}
+    arch, width, layers = family["gguf"]
+    wider = (facts.get(f"{arch}.embedding_length") or width) / width
+    takes = {k: n * wider for k, n in family["takes"].items()}
+    takes["context-kib"] *= (facts.get(f"{arch}.block_count") or layers) / layers
+    out = {k: v for k, v in model.items() if k != "two-cards"}
+    return {**out, **{k: family[k] for k in ("arch", "two-cards", "context") if k in family}, "takes": takes, "convert": [*convert, "--name", model["name"]]}
 
 
 def plan(lines: list[str]) -> dict | None:
-    """What convert.py --headers-only planned: {"bytes", "experts"}."""
+    """What convert.py --headers-only planned: {"bytes", "expert-types", "memory"}."""
     with contextlib.suppress(StopIteration, ValueError):
         return json.loads(next(s for s in lines if s.startswith("plan: "))[6:])
     return None
-
-
-def experts_refused(plan: dict, groups: list[list[str]]) -> str:
-    """What the program does not read of the planned experts, by doctor's `expert_types`; empty when it reads all."""
-    for gate, up, down in plan["experts"]:
-        if gate != up:
-            return f"one of its layers has the experts' gate rows in {gate} and their up rows in {up}, and Tegel reads only layers where both are the same"
-        if not any(up in g and down in g for g in groups):
-            return f"Tegel does not read experts in {up}" + (f" with {down}" if down != up else "")
-    return ""

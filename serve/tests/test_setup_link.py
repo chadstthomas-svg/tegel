@@ -113,7 +113,7 @@ def test_what_a_repository_offers(site):
     site.hold({"README.md": b"x", "M-UD-IQ2_S.gguf": b"2" * 40, "M-BF16.gguf": b"f" * 200, "mmproj-F16.gguf": b"m", "MTP/M-Q8_0.gguf": b"d", "dflash-M-Q4_K.gguf": b"d",
                "M-Q6_K-00001-of-00002.gguf": b"a part is missing", **parts})
     found = {m["quant"]: m for m in look()}
-    assert set(found) == {"UD-IQ2_S", "BF16", "Q8_0"} and {m["start"] for m in found.values()} == {"Q8_0"}
+    assert set(found) == {"UD-IQ2_S", "Q8_0"} and [m["quant"] for m in look("https://huggingface.co/a/M-GGUF/blob/main/M-BF16.gguf")] == ["BF16"]
     big = found["Q8_0"]["source"]
     assert [f["path"][-19:] for f in big["files"]] == [f"-0000{i}-of-00003.gguf"[-19:] for i in (1, 2, 3)]
     assert big["revision"] == COMMIT and big["licence"] == "apache-2.0" and big["files"][0]["to"].startswith("a--M-GGUF/Q8_0/")
@@ -194,18 +194,20 @@ def test_a_redirect_elsewhere_is_not_followed(site, tmp_path, to):
 
 def test_the_experts_the_program_does_not_read():
     def why(*types):
-        return linked.experts_refused({"experts": [["Q8_0"] * 3, list(types)]}, GROUPS)
+        return table.experts_refused([["Q8_0"] * 3, list(types)], GROUPS)
     assert why("Q4_K", "Q4_K", "IQ2_S") == "" and "Q2_0" in why("Q2_0", "Q2_0", "Q8_0")
     assert "gate rows in IQ2_S" in why("IQ2_S", "IQ2_XXS", "Q4_K") and "NVFP4 with Q8_0" in why("NVFP4", "NVFP4", "Q8_0")
 
 
 def test_the_arguments_come_from_the_family():
-    def of(arch, width):
-        return linked.with_family({"name": "M"}, linked.family({"general.architecture": arch, f"{arch}.embedding_length": width}, table.load()))
-    qwen4 = of("qwen4exp", 2048)
-    assert qwen4["convert"] == ["--compat-bf16", "--no-vision", "--name", "M"] and qwen4["context"]["one"] == {"recommended": 8192} and "gtx10" in qwen4["cards"]
-    assert "gtx10" not in of("qwen4exp", 2560)["cards"] and of("qwen35", 2560)["context"]["two"] == {"recommended": 8192}
-    assert of("new", 5)["context"]["one"] == {"recommended": 8192} and "settings" not in of("muse-glimmer", 6656)
+    def of(arch, width, layers):
+        facts = {"general.architecture": arch, f"{arch}.embedding_length": width, f"{arch}.block_count": layers}
+        return linked.with_family({"name": "M", "two-cards": "split"}, linked.family(facts, table.load()), facts)
+    qwen4, small = of("qwen4exp", 2048, 41), of("qwen35", 2560, 13)
+    assert qwen4["convert"] == ["--compat-bf16", "--no-vision", "--name", "M"] and qwen4["context"]["one"] == {"recommended": 8192}
+    assert qwen4["takes"] == table.load()[0]["takes"] and small["context"]["two"] == {"recommended": 8192}
+    assert small["takes"] == {"context-kib": pytest.approx(6.6), "card-mib": 435, "lent-mib": 0}        # half as wide, a fifth of the layers
+    assert "settings" not in of("muse-glimmer", 6656, 52) and linked.family({"general.architecture": "new"}, table.load()) is None
 
 
 # ---- the whole way
@@ -238,11 +240,12 @@ def test_from_a_link_to_the_settings(link_pc, site, tiny, tmp_path):
     link_pc.look("a/Tiny-GGUF")
     view = arrive(link_pc, "choose")
     model = view["models"][-1]
-    assert view["found"] == model["id"] == "a/Tiny-GGUF" and model["about"] == "This model has not been tested with Tegel"
+    assert view["found"] == model["id"] == "a/Tiny-GGUF" and model["lines"][0] == "From a on Hugging Face"
     size = model["sizes"][0]
-    assert size["estimate"] and size["speed"] is None and "about" in size["size"] and any("Estimated" in x for x in size["lines"])
+    assert size["estimate"] and size["need"] == "Takes about 4.0 GB of RAM and VRAM together. Fits"
     link_pc.begin(size["id"])
     view = arrive(link_pc, "settings")
+    assert "memory" in link_pc.model and "estimate" not in link_pc.model
     assert (tmp_path / "models/a--Tiny-Q8_0.basalt").is_file() and "a--Tiny-GGUF/Tiny-Q8_0.gguf" in view["can_delete"][0]
     link_pc.save("recommended")
     assert json.loads(link_pc.config.read_text())["models"][0] == {"model": "models/a--Tiny-Q8_0.basalt", "alias": "tiny", "gpu": "0", "max-context": 8192}
@@ -253,7 +256,7 @@ def test_from_a_link_to_the_settings(link_pc, site, tiny, tmp_path):
 
 @posix
 @pytest.mark.parametrize("change, why", [
-    (lambda d: d.replace(b"qwen35", b"qwen99"), "architecture qwen99 do not run"),
+    (lambda d: d.replace(b"qwen35", b"qwen99"), "architecture qwen99"),
     (lambda d: d.replace(struct.pack("<I", 2) + struct.pack("<QQ", 256, 256) + struct.pack("<I", 8), struct.pack("<I", 2) + struct.pack("<QQ", 256, 256) + struct.pack("<I", 34), 1),
      "cannot use Tiny")])
 def test_a_file_that_cannot_be_used_is_not_downloaded(link_pc, site, tiny, tmp_path, change, why):
@@ -267,6 +270,19 @@ def test_a_file_that_cannot_be_used_is_not_downloaded(link_pc, site, tiny, tmp_p
     assert site.sent <= fetching.HEAD_STEP and sorted(p.name for p in (tmp_path / "models").iterdir()) == [".setup.lock"]
     link_pc.back()
     assert link_pc.view()["found"] == "a/Tiny-GGUF"
+
+
+@posix
+def test_a_header_that_says_more_than_the_size_is_told_before_the_download(link_pc, site, tiny, monkeypatch):
+    real = table.fit
+    monkeypatch.setattr(table, "fit", lambda model, *a: {**real(model, *a), **({"fit": table.SLOW, "verdict": "mlp", "over": 2 << 30} if "memory" in model else {})})
+    site.hold({"Tiny-Q8_0.gguf": tiny})
+    link_pc.look("a/Tiny-GGUF")
+    link_pc.begin(arrive(link_pc, "choose")["models"][-1]["sizes"][0]["id"])
+    error = arrive(link_pc, "failed")["error"]
+    assert "about 2.0 GB run from RAM" in error and "Nothing was downloaded" in error
+    link_pc.retry()                                                         # told once, it goes on
+    arrive(link_pc, "settings")
 
 
 @posix

@@ -1,5 +1,5 @@
-"""The model table of the guided setup (data/setup-models.toml): which models and sizes run on this PC, why the others do not, and
-the settings each choice stands for. Pure functions over the table and the report of `tegel doctor --json`.
+"""The model table of the guided setup (data/setup-models.toml): which models and sizes this program runs, what memory each takes on this
+PC, and the settings each choice stands for. Pure functions over the table and the report of `tegel doctor --json`.
 
 An entry is one size of a model with everything it shares with the others; `model` in it is the id of the model."""
 from __future__ import annotations
@@ -12,10 +12,13 @@ from pathlib import Path
 from serve import ROOT
 
 PATH = ROOT / "data" / "setup-models.toml"
-GIB = 1 << 30
-FAMILIES = {"gtx10": "GTX 10", "gtx16": "GTX 16", "rtx20": "RTX 20", "rtx30": "RTX 30"}
-GOOD, SLOW, NO = "good", "slow", "no"       # how a model fits this PC; `slow` runs, with a reason to think twice
-RAM_SLACK_GIB = 1                           # what is free changes by this much while nobody does anything
+GIB, MIB = 1 << 30, 1 << 20
+FAMILIES = {"6.0", "6.1", "7.5", "8.0", "8.6"}      # doctor's `arch` of the cards Tegel has kernels for
+GOOD, SLOW, NO = "good", "slow", "no"       # how a size fits this PC; `slow` runs, with a part of it outside the memory it should lie in
+DRIVER = 600 * MIB                          # of each card, taken by the driver and a desktop
+PROGRAM = 4 * GIB                           # free RAM beside what a model holds: 2 GiB the program takes, 2 it leaves free (--ram-reserve-mib)
+PINNED = 1 + 1 / 36                         # the driver's list of page-locked RAM (pin_tracking_bytes)
+MAPPED = 1 / 512                            # the card's table of it (pin_mapping_bytes)
 CONTEXT_MIN, CONTEXT_MAX = 2048, 1 << 20
 
 
@@ -28,8 +31,7 @@ def load(path: Path = PATH) -> list[dict]:
 def _entry(model: dict, size: dict) -> dict:
     out = {k: v for k, v in (model | size).items() if k not in ("sizes", "files", "repo", "revision", "licence")}
     source = {k: v for k, v in (model | size).items() if k in ("repo", "revision", "licence", "files")}
-    return {"pack": pack_name(source["files"][0]["path"]), "speeds": [], **out, "id": f"{model['id']}/{size['quant']}", "model": model["id"],
-            "about": model["about"], "size-about": size.get("about"), "source": source}
+    return {"pack": pack_name(source["files"][0]["path"]), **out, "id": f"{model['id']}/{size['quant']}", "model": model["id"], "source": source}
 
 
 def pack_name(path: str) -> str:
@@ -38,18 +40,25 @@ def pack_name(path: str) -> str:
 
 
 def recommended(sizes: list[tuple[dict, str]]) -> dict | None:
-    """The size to preselect, of (entry, fit) from the smallest to the largest: the one to start with, else the next smaller, else the
-    next larger that fits well; where none does, the smallest that runs."""
-    at = next((i for i, (m, _) in enumerate(sizes) if m["quant"] == m.get("start")), 0)
-    return next((m for m, how in [*sizes[at::-1], *sizes[at + 1:]] if how == GOOD), None) or next((m for m, how in sizes if how == SLOW), None)
+    """The size to preselect, of (entry, fit) from the smallest to the largest: the largest that fits, else the smallest that runs.
+    A size whose need is only guessed from its files' size comes after those with a known one."""
+    good = [m for m, how in reversed(sizes) if how == GOOD]
+    return next((m for m in good if "memory" in m), None) or next(iter(good), None) or next((m for m, how in sizes if how == SLOW), None)
 
 
-def family(card: dict) -> str | None:
-    """The table's name for a card of doctor's report; None for one Tegel has no kernels for."""
-    arch, name = card.get("arch") or "", card.get("name") or ""
-    if arch == "7.5":                       # the GTX 16 cards say 7.5 too, and have no tensor cores
-        return "rtx20" if "RTX" in name or "Tesla T" in name else "gtx16"
-    return {"6.0": "gtx10", "6.1": "gtx10", "8.0": "rtx30", "8.6": "rtx30"}.get(arch)
+def runs(model: dict, report: dict) -> bool:
+    """Whether this program has the model's architecture and reads its experts, as doctor says."""
+    return model["arch"] in report["models"] and not experts_refused(model["expert-types"], report["expert_types"])
+
+
+def experts_refused(types: list[list[str]], groups: list[list[str]]) -> str:
+    """What the program does not read of the experts, by doctor's `expert_types`; empty when it reads all."""
+    for gate, up, down in types:
+        if gate != up:
+            return f"one of its layers has the experts' gate rows in {gate} and their up rows in {up}, and Tegel reads only layers where both are the same"
+        if not any(up in g and down in g for g in groups):
+            return f"Tegel does not read experts in {up}" + (f" with {down}" if down != up else "")
+    return ""
 
 
 def short_name(card: dict) -> str:
@@ -59,68 +68,73 @@ def short_name(card: dict) -> str:
 def usable_cards(report: dict) -> list[dict]:
     """The cards this program runs on, the one with the most memory first (of equal ones the newest): it becomes the main card."""
     usable = report.get("usable_gpus") or []
-    cards = [c for c in report.get("gpus") or [] if c.get("index") in usable and family(c)]
+    cards = [c for c in report.get("gpus") or [] if c.get("index") in usable and c.get("arch") in FAMILIES]
     return sorted(cards, key=lambda c: (-round((c.get("vram_mib") or 0) / 1024), -float(c["arch"]), c["index"]))
 
 
+def free_vram(card: dict) -> int:
+    return max(0, (card.get("vram_mib") or 0) * MIB - DRIVER)
+
+
 def cards_for(model: dict, report: dict) -> list[dict]:
-    """The cards this model would use here: two at most, one where it takes no second."""
-    fitting = [c for c in usable_cards(report) if family(c) in model["cards"] and (c.get("vram_mib") or 0) >= model["vram-mib"]]
-    return fitting[:2 if "two-cards" in model else 1]
+    """The cards this model would use here: the main card, and a second one where the model takes two and that one has room for a part of it."""
+    main, *others = usable_cards(report)
+    if "two-cards" not in model or not others:
+        return [main]
+    own = (model["takes"]["card-mib"] + model["takes"]["lent-mib"]) * MIB if "takes" in model else 0
+    return [main, others[0]] if free_vram(others[0]) > own else [main]
 
 
 def download_bytes(model: dict) -> int:
     return sum(f["bytes"] for f in model["source"]["files"])
 
 
-def _card_reason(model: dict, report: dict) -> str:
-    cards = usable_cards(report)
-    if not any(family(c) in model["cards"] for c in cards):
-        have = " and ".join(sorted({f"{FAMILIES[family(c)]} cards" for c in cards})) or "this card"
-        return f"it has not run on {have} yet, only on {', '.join(FAMILIES[f] for f in model['cards'])}"
-    return f"it has not run on a card with less than {round(model['vram-mib'] / 1024)} GB of memory"
+def context_of(model: dict, cards: list[dict]) -> dict:
+    return model["context"]["two" if len(cards) > 1 else "one"]
 
 
-def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> tuple[str, list[str]]:
-    """How the model fits, and each reason in words. `disk_needed`: bytes still to be written. Too little RAM is never a no: what
-    it does not hold is read from the SSD, and most of the limits are only the smallest PC a model was tested on."""
-    cards, ram = cards_for(model, report), report.get("ram") or {}
-    total, free = ((ram.get(k) or 0) / 1024 for k in ("total_mib", "available_mib"))
-    no, slow = [], []
-    if not cards:
-        no.append(_card_reason(model, report))
-    elif len(cards) < model.get("tested-cards", 1):
-        slow.append("it has only run on two cards so far")
-    if total and total < model.get("ram-gib", 0):
-        slow.append(f"it has not been tested with less than {_marketed(model['ram-gib'])} GB of RAM, and this PC has {total:.0f} GB")
-    memory = total + sum(c["vram_mib"] or 0 for c in cards) / 1024
-    if model.get("estimate") and total and download_bytes(model) / GIB > memory:
-        slow.append(f"it is larger than the RAM and the cards of this PC together ({memory:.0f} GB): what does not fit is read from the SSD")
-    whole = model.get("ram-free-gib", 0)
-    if free and free < whole - RAM_SLACK_GIB:
-        slow.append(f"it takes {whole} GB of free RAM to hold all of it, and " +
-                    (f"{free:.0f} GB are free now. Closing other programs helps" if total >= whole + 2 else "this PC has less")
-                    + ": what does not fit is read from the SSD")
-    if disk_free is not None and disk_needed > disk_free:
-        no.append(f"it needs {disk_needed / 1e9:.0f} GB of free disk while both files are there, and {disk_free / 1e9:.0f} GB are free")
-    return (NO if no else SLOW if slow else GOOD), no or slow
+def vram(model: dict, cards: list[dict], context: int) -> float:
+    """Card memory for all that the model does not have to keep there, of a mixture of experts without any expert."""
+    takes, held = model["takes"], model["memory"]
+    return held["card"] + context * takes["context-kib"] * 1024 + len(cards) * takes["card-mib"] * MIB + held["experts"] * MAPPED
 
 
-def _marketed(gib: float) -> int:
-    """The size a PC with at least so much RAM is sold with: 14 is 16, 22 is 24, 30 is 32."""
-    return next((n for n in (8, 16, 24, 32, 48, 64, 96, 128) if n >= gib), round(gib))
+def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> dict:
+    """What the size takes on this PC, in bytes, and how that fits: {"fit", "verdict", "vram", "ram", "over", ...}. `over` is what lies
+    outside the memory it should lie in. `disk_needed`: bytes still to be written. Too little RAM for the experts is never a no: the
+    others are read from the SSD."""
+    cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
+    room = sum(map(free_vram, cards))
+    out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0}
 
-
-def speed(model: dict, cards: list[dict]) -> dict | None:
-    """The measured row for exactly these cards; None where the docs have none."""
-    names = [short_name(c) for c in cards]
-    return next((s for s in model["speeds"] if s["cards"] == names
-                 and all((c.get("vram_mib") or 0) >= s.get("vram-mib", 0) for c in cards)), None)
+    def answer(how, verdict, **more):
+        if disk_free is not None and disk_needed > disk_free and how != NO:
+            how, verdict = NO, "disk"
+        return {**out, **more, "fit": how, "verdict": verdict}
+    if "memory" not in model:                               # a file behind a link, before its header is read: all it can take
+        total = download_bytes(model) + PROGRAM
+        return answer(*((SLOW, "together") if total > room + ram_free else (GOOD, "fits")), total=total, free=room + ram_free)
+    held = model["memory"]
+    need = vram(model, cards, context_of(model, cards)["recommended"])
+    if held["experts"]:
+        spare = room - need - len(cards) * model["takes"]["lent-mib"] * MIB     # card memory that spares RAM the experts in it
+        outside = max(0, held["experts"] - max(0, spare))
+    else:
+        outside = max(0, need - room)                       # a dense model's MLPs that run from RAM
+    out |= {"vram": need, "ram": outside * PINNED + held["table"] + PROGRAM}
+    short = out["ram"] - ram_free
+    if need - held["mlp"] > room:
+        return answer(NO, "vram", vram=need - held["mlp"])
+    if held["experts"]:
+        return answer(SLOW, "ssd", over=min(short, outside)) if short >= GIB else answer(GOOD, "fits")
+    if outside and short > 0:
+        return answer(NO, "ram")
+    return answer(SLOW, "mlp", over=outside) if outside else answer(GOOD, "fits")
 
 
 def presets(model: dict, cards: list[dict]) -> list[dict]:
     """The choices of the settings step, the recommended first: {"id", "title", "text", "settings"}."""
-    context = model["context"]["two" if len(cards) > 1 else "one"]
+    context = context_of(model, cards)
     base = {"gpu": ",".join(str(c["index"]) for c in cards)}
     if len(cards) > 1:
         base["gpu-mode"] = model["two-cards"]
@@ -128,7 +142,7 @@ def presets(model: dict, cards: list[dict]) -> list[dict]:
     small = min(8192, context["recommended"])
     out = [{"id": "recommended", "title": "Recommended", "settings": {**base, "max-context": context["recommended"]},
             "text": f"A chat can have {context['recommended']:,} tokens"}]
-    if "longer" in context:
+    if "longer" in context and vram(model, cards, context["longer"]) <= sum(map(free_vram, cards)):
         out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": context["longer"]},
                     "text": f"Up to {context['longer']:,} tokens, for long documents and code. A long chat takes card memory and gets slower"})
     out.append({"id": "roomy", "title": "Leave room for other programs",

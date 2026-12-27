@@ -11,9 +11,9 @@ browser, as long as there is no `basalt_config.json` in Tegel's folder; with one
 ## The steps
 
 1. **This PC.** `tegel doctor` checks the driver, the card and Python. If one of them is missing, setup says how to get it and stops.
-2. **Model and size.** Each model comes in one or more sizes, called quants: a smaller one takes less memory and is less accurate. The size
-   recommended for this PC is marked. Beside each stand the download, the free disk it needs, a measured speed where there is one for your
-   cards, and what speaks against it. A model that has not run on cards like yours cannot be chosen.
+2. **Model and size.** Each model comes in one or more sizes, called quants, with the Hugging Face account that made the file. Each size shows
+   its download, what it takes of this PC's VRAM and RAM, and whether it fits. The largest size that fits is recommended; if none does, the
+   smallest that runs. A model that Tegel cannot run on your cards is not in the list.
 3. **Download and conversion.** The files come from Hugging Face, at a fixed version, and are checked by their SHA-256. Tegel then makes its own
    `.basalt` file from them and compares the two. After that it offers to delete the downloads; without a yes they stay.
 4. **Settings.** Three choices, and a fourth to set the values yourself: context length, cards, memory left free, port. They are written to
@@ -23,9 +23,17 @@ browser, as long as there is no `basalt_config.json` in Tegel's folder; with one
 You can stop at any time. What is downloaded stays, and the next setup goes on from there. In the browser, closing the page stops nothing;
 setup ends by itself after ten minutes without a page and without work.
 
-"Matches the original model" is measured on the replies of about 400 conversations: how often the size and the
-full model would write the same next token. Qwen4: UD-IQ4_XS 93.8 %, UD-Q6_K 95.6 %, Q8_0 95.8 %; NemoChonk UD-Q4_K_XL 97.2 %. Sizes
-without the line have not been measured this way.
+## What a size takes
+
+The numbers are calculated from the sizes of the model's parts, for the recommended context:
+
+- **VRAM:** everything but the experts, the conversation and the program's buffers. VRAM beyond that holds experts, and RAM then needs less.
+- **RAM:** the experts that are not in VRAM, and 4 GB beside them: 2 GB for the program and 2 GB that it leaves free. It is compared with what
+  is free now, so closing other programs can change the answer.
+- **Does not fit in RAM:** the model runs, and reads the missing experts from the SSD. **Does not fit in VRAM:** a model without experts runs, and
+  computes a part of its layers from RAM. Both are slower. If even that is not enough, the size cannot be chosen.
+
+[What each model needs](oldgpu/MEMORY.md) has more on this.
 
 ## Another model from Hugging Face
 
@@ -34,10 +42,12 @@ families in [the README's tables](../README.md#models-on-old-cards), also for ot
 
 - After you pick a size, setup reads only the beginning of the files, up to 20 MB each, and the converter judges by it whether Tegel can use
   them on your card. If not, it says why, and nothing large is downloaded.
-- Such a model has not been tested with Tegel. The disk and memory shown are estimates from the file sizes, and the
-  context is the shortest one proposed for the family.
+- Until then the memory is estimated from the file sizes alone, so a size with a calculated need is recommended before the others. If the
+  beginning of the files says that the size does not fit after all, setup tells you before the download. The context is the shortest one
+  proposed for the family.
 - A few checks need the values in the file, so in rare cases the conversion still refuses it after the download.
-- Drafters and image parts in the repository are left out.
+- Drafters and image parts in the repository are left out. BF16 and F32 files are listed only if there is nothing else, or by a link to
+  the file.
 - Repositories that are private or ask for a login do not work here: [by hand](install.md#by-hand).
 
 ## Where things are

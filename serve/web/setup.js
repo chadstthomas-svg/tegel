@@ -45,11 +45,11 @@
     return el("div", { className: "choice", role: "radiogroup" }, ...all.map(x => x.row));
   }
   const LINK = "link";
-  const said = x => x.lines.map((text, i) => el("p", { className: i < x.lines.length - x.why.length ? "" : "but", textContent: text }));   // the reasons against it come last
+  const need = (x, text) => el("p", { className: x.fit === "good" ? "" : "but", textContent: text });
   const num = text => el("span", { className: "num", textContent: text });
   function sizes(m) {
     return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.title, off: s.fit === "no", side: num(s.size),
-      below: said(s),
+      below: [need(s, s.need)],
       more: lines([s.download_text], "dl") })), m.size);
   }
 
@@ -59,12 +59,12 @@
       const link = el("input", { type: "text", className: "link", value: typed, spellcheck: false, ariaLabel: v.link.text, oninput: () => { typed = link.value; } });
       const look = () => post("look", { link: link.value });
       link.onkeydown = e => { if (e.key === "Enter") look(); };
-      const rows = can.map(m => ({ id: m.id, title: m.name, below: said(m),
+      const rows = can.map(m => ({ id: m.id, title: m.name, below: [...lines([m.lines[0]]), need(m, m.lines[1])],
         more: [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
           sizes(m), bar(button("Set this model up", () => post("begin", { model: ticked["size " + m.id] })))] }));
       rows.push({ id: LINK, title: v.link.title, below: [], more: [...lines([v.link.text]), link, bar(button(v.link.button, look))] });
       return [pc(v), choice("model", rows),
-        cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), ": " + m.why.join("; ")))) : null,
+        cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: "Not on this PC" }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), ": " + m.lines[1]))) : null,
         ...lines(v.leftovers, "note")];
     },
     settings(v) {

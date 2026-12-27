@@ -10,8 +10,6 @@ HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "download": "
             "running": "Tegel is running", "failed": "That did not work"}
 STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "download", "convert", "verify"), "Settings": ("settings",), "Start": ("ready", "start", "running")}
 OWN = "Set the values yourself"
-UNTESTED = "This model has not been tested with Tegel"
-UNTESTED_SIZE = "Not tested with Tegel"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
         "button": "Look at it"}
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
@@ -57,45 +55,47 @@ def pc(pc: dict, models_dir: str) -> list[str]:
     return out
 
 
-def model(m: dict) -> list[str]:
-    """What stands under a model's name; `m` has its sizes."""
-    pick = next((s for s in m["sizes"] if s["id"] == m["size"]), None)
-    if pick is None:
-        return [m["about"]]
-    download = "installed" if pick["installed"] else f"{gb(pick['download_bytes'])} to download"
-    return [m["about"], f"{pick['title']}: {download}", *but(m)]
+def memory(n: float) -> str:
+    """RAM and card memory as they are sold: a card with 8 GB has 8 GiB."""
+    n /= 1 << 30
+    return f"{n:.1f} GB" if n < 9.95 else f"{n:.0f} GB"
 
 
-def but(m: dict) -> list[str]:
-    return [f"But {reason}" for reason in m["why"]]
+def need(f: dict) -> str:
+    """What a size takes and whether it fits; `f` is setup_models.fit's answer."""
+    how, over = f["verdict"], memory(f["over"])
+    if how == "vram":
+        return f"Does not fit: needs {memory(f['vram'])} of VRAM"
+    takes = f"Takes about {memory(f['total'])} of RAM and VRAM together" if "total" in f else f"Takes {memory(f['vram'])} of VRAM and {memory(f['ram'])} of RAM"
+    return takes + ". " + {
+        "fits": "Fits",
+        "together": f"Does not fit: {memory(f.get('free', 0))} are free",
+        "ssd": f"Does not fit in RAM, {memory(f['ram_free'])} are free: about {over} are read from the SSD, which is slower",
+        "mlp": f"Does not fit in VRAM: about {over} run from RAM, which is slower",
+        "ram": f"Does not fit: {memory(f['ram_free'])} of RAM are free",
+        "disk": f"Does not fit on the disk: needs {gb(f['disk'])}, {gb(f['disk_free'] or 0)} are free"}[how]
 
 
-def link_about(tested: list[str]) -> str:
-    return f"Tested with Tegel: {', '.join(tested)}. Its other sizes have not been tested" if tested else UNTESTED
+def model(about: str, pick: dict) -> list[str]:
+    """What stands under a model's name; `pick`: its recommended size, else its smallest."""
+    return [about, f"{'Recommended: ' if pick['fit'] == 'good' else ''}{pick['title']}. {pick['need']}"]
 
 
-def one_size(m: dict) -> list[str]:
-    """What stands under a size."""
-    out = [m["about"]] if m["about"] else []
-    if m["same_word"]:
-        out.append(f"Matches the original model on {m['same_word']} % of tokens")
-    if m["estimate"]:
-        out.append(f"Estimated: {gb(m['download_bytes'])} of RAM and card memory together hold all of it")
-    if s := m["speed"]:
-        out.append(f"Measured on a PC with {' + '.join(m['cards'])}: {s['write']:.0f} tok/s generation, {s['read']:,} tok/s prompt processing "
-                   f"({s['prompt']:,}-token prompt)")
-    return out + but(m)
+def link_about(repo: str) -> str:
+    return f"From {repo.split('/')[0]} on Hugging Face"
 
 
-def size_title(m: dict) -> str:
+def header_says(need: str) -> str:
+    return f"The files' headers say more than their sizes. {need}. Nothing was downloaded. Try again to set it up all the same, or choose another size"
+
+
+def size_title(quant: str, repo: str) -> str:
     """The size with who made the file: the account on Hugging Face."""
-    return f"{m['quant']} by {m['source']['repo'].split('/')[0]}"
+    return f"{quant} by {repo.split('/')[0]}"
 
 
 def size(m: dict) -> str:
-    if m["installed"]:
-        return "installed"
-    return f"{gb(m['download_bytes'])} to download, {'about ' if m['estimate'] else ''}{gb(m['disk_bytes'])} of free disk needed"
+    return "installed" if m["installed"] else f"{gb(m['download_bytes'])} to download"
 
 
 def licence(name: str | None) -> str:

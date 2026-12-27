@@ -90,7 +90,7 @@ def choose_model(view: dict) -> dict | None:
     if cannot := [m for m in view["models"] if not m["size"]]:
         say("\nNot on this PC:")
         for m in cannot:
-            say(f"{m['name']}: {'; '.join(m['why'])}", 2)
+            say(f"{m['name']}, {m['lines'][-1]}", 2)
         say("For another disk: tegel setup --models-dir DIR", 2)
     for left in view["leftovers"]:
         say(f"\nNote: {left}")
@@ -105,11 +105,11 @@ def choose_size(m: dict) -> dict:
     say(f"\n{m['name']}, {m['page']}\n{m['licence_text']}\n")
     for i, s in enumerate(sizes, 1):
         say(f"{i}. {s['title']}  ({s['size']})", 2)
-        for line in s["lines"]:
-            say(line, 5)
+        say(s["need"], 5)
     for s in m["sizes"]:
         if s["fit"] == "no":
-            say(f"Not on this PC: {s['quant']}, {'; '.join(s['why'])}", 2)
+            say(f"-  {s['title']}  ({s['size']})", 2)
+            say(s["need"], 5)
     print()
     return sizes[number("Size", len(sizes), next(i for i, s in enumerate(sizes) if s["id"] == m["size"]))]
 

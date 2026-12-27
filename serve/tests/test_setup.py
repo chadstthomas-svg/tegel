@@ -12,7 +12,7 @@ from threading import Thread
 
 import pytest
 
-from serve import setup as guided, setup_fetch, setup_models as table
+from serve import setup as guided, setup_fetch, setup_models as table, setup_text as words
 from serve.config_check import problems
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,7 +26,10 @@ def card(index, name, arch, gib=8):
 
 def report(*cards, ram=64, free=50, usable=None):
     return {"gpus": list(cards), "usable_gpus": [c["index"] for c in cards] if usable is None else usable,
-            "ram": {"total_mib": ram * 1024, "available_mib": free * 1024}, "checks": [{"id": "driver", "status": "ok", "message": ""}]}
+            "models": ["qwen4exp", "qwen35", "inkling2", "mistral5", "museglimmer", "nemotronh"],
+            "expert_types": [["Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q4_0", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_XS",
+                              "IQ4_NL", "Q2_0", "MXFP4"], ["NVFP4"]],
+            "ram": {"total_mib": ram * 1024, "available_mib": int(free * 1024)}, "checks": [{"id": "driver", "status": "ok", "message": ""}]}
 
 
 R3070, R2070, G1080, G1660 = (card(0, "RTX 3070", "8.6"), card(1, "RTX 2070 SUPER", "7.5"), card(0, "GTX 1080", "6.1"),
@@ -50,9 +53,11 @@ def test_a_model_of_the_table_is_what_its_page_says(model, tmp_path):
     assert source["repo"] in page and model["quant"].split(",")[0].split("-")[-1] in page
     for word in model["convert"]:
         assert word in page or word.lstrip("-").isdigit()
-    assert re.fullmatch(r"[0-9a-f]{40}", source["revision"]) and set(model["cards"]) <= set(table.FAMILIES)
+    assert re.fullmatch(r"[0-9a-f]{40}", source["revision"]) and table.runs(model, report(R3070))
     assert all(re.fullmatch(r"[0-9a-f]{64}", f["sha256"]) and f["bytes"] > 0 and not f["path"].startswith("/") for f in source["files"])
     assert model["pack"].endswith(".basalt") and model["pack-bytes"] < 1.25 * table.download_bytes(model)
+    held = model["memory"]
+    assert held["card"] + held["table"] + held["experts"] <= model["pack-bytes"] and held["mlp"] < held["card"] and bool(held["mlp"]) != bool(held["experts"])
     for cards in ([R3070], [R3070, R2070]):
         for preset in table.presets(model, cards):
             settings = {**preset["settings"], "port": 8080}
@@ -63,57 +68,75 @@ def test_a_model_of_the_table_is_what_its_page_says(model, tmp_path):
             assert problems(str(file)) == []
 
 
-def test_every_speed_stands_in_the_docs():
-    text = (ROOT / "docs/oldgpu/SPEED.md").read_text(encoding="utf-8")
-    for model in table.load():
-        for s in model["speeds"]:
-            assert re.search(rf"\| {s['prompt']:,} \| {s['read']:,} \| {s['write']} \|", text), (model["id"], s)
-
-
 # ---- which model fits
 
-def test_what_fits_and_why_not():
+@pytest.mark.parametrize("name, vram, ram, longest", [("qwen4/UD-IQ4_XS", (2.7, 3.2), 21, 142336), ("flash-next/GSQ-RCO-IQ3_XXS", (4.5, 5.1), 45, 48128),
+                                                      ("nemochonk/UD-Q4_K_XL", (5.6, 5.8), 50, None)])
+def test_the_need_is_that_of_the_memory_page(name, vram, ram, longest):
+    """The rows of docs/oldgpu/MEMORY.md, which the program's own start check has calculated."""
+    model, gib = by_id(name), table.GIB
+    row = f"{vram[0]} / {vram[1]} GiB | {f'{longest:,}' if longest else 'does not fit'} / "
+    page = (ROOT / "docs/oldgpu/MEMORY.md").read_text(encoding="utf-8")
+    assert row in page and f"| {ram} GiB |" in page
+    assert [round(table.vram(model, [R3070], c) / gib, 1) for c in (8192, 32768)] == list(vram)
+    if longest:
+        assert table.vram(model, [R3070], longest) / gib == pytest.approx(5.5, abs=0.02)
+    tight = {**R3070, "vram_mib": int((table.vram(model, [R3070], 8192) + table.DRIVER) / table.MIB) + 1}       # no room for experts beside the need: RAM holds all of them
+    assert table.fit({**model, "context": {"one": {"recommended": 8192}}}, report(tight), 0, None)["ram"] / gib == pytest.approx(ram, abs=1)
+
+
+def test_what_fits_and_what_does_not():
     def fit(name, rep, needed=0, free=10**12):
-        return table.fit(by_id(name), rep, needed, free)
-    assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, [])
-    how, why = fit("nemochonk/UD-Q4_K_XL", report(G1080))
-    assert how == table.NO and "GTX 10" in why[0]
-    assert fit("muse/GSQ-RCO-IQ3_S", report(G1660))[0] == table.NO                        # 7.5 without tensor cores is a GTX 16
+        f = table.fit(by_id(name), rep, needed, free)
+        return f["fit"], words.need(f)
+    assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "Takes 3.2 GB of VRAM and 17 GB of RAM. Fits")
+    assert fit("nemochonk/UD-Q4_K_XL", report(G1660)) == (table.NO, "Does not fit: needs 5.8 GB of VRAM")
     how, why = fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13))
-    assert how == table.SLOW and "read from the SSD" in why[0]                # docs/oldgpu/MEMORY.md: it runs, the drive decides
-    assert fit("qwen4/UD-IQ1_S", report(R3070, ram=15.5, free=13))[0] == table.GOOD
-    how, why = fit("flash-next/GSQ-RCO-IQ3_XXS", report(R3070, ram=31, free=28))
-    assert how == table.SLOW and "SSD" in why[0] and "this PC has less" in why[0]
-    how, why = fit("nemotron/Q4_0, experts Q8_0", report(R3070, ram=23, free=20))
-    assert how == table.SLOW and why == ["it has not been tested with less than 32 GB of RAM, and this PC has 23 GB"]
+    assert how == table.SLOW and "Does not fit in RAM, 13 GB are free: about 4.1 GB are read from the SSD" in why
+    how, why = fit("muse/GSQ-RCO-IQ3_S", report(R3070))
+    assert how == table.SLOW and "Does not fit in VRAM: about 5.7 GB run from RAM" in why
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, R2070))[0] == table.GOOD
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "Takes 13 GB of VRAM and 12 GB of RAM. Does not fit: 6.0 GB of RAM are free")
     how, why = fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9)
-    assert how == table.NO and "70 GB" in why[0] and "40 GB" in why[0]
+    assert how == table.NO and why.endswith("Does not fit on the disk: needs 70 GB, 40 GB are free")
+
+
+def test_more_card_memory_takes_less_ram():
+    def ram(*cards):
+        return table.fit(by_id("flash-next/GSQ-RCO-IQ3_XXS"), report(*cards), 0, None)["ram"] / table.GIB
+    small, big = card(0, "RTX 3070", "8.6"), card(0, "RTX 3090", "8.6", 24)
+    assert ram(big) < ram(small, R2070) < ram(small) and ram(big) >= table.PROGRAM / table.GIB
 
 
 def test_only_cards_this_program_runs_on_are_used():
-    ada = card(2, "RTX 4090", "8.9", 24)
+    ada, tiny = card(2, "RTX 4090", "8.9", 24), card(1, "GTX 1650", "7.5", 1)
+    qwen4 = by_id("qwen4/UD-IQ4_XS")
     assert table.usable_cards(report(G1080, card(1, "RTX 3060", "8.6", 12), ada, usable=[0])) == [G1080]
-    assert table.cards_for(by_id("qwen4/UD-IQ4_XS"), report(R2070, R3070)) == [R3070, R2070]     # equal memory: the newest is the main card
-    assert [c["index"] for c in table.cards_for(by_id("qwen4/UD-IQ4_XS"), report(R3070, card(3, "RTX 3060", "8.6", 12)))] == [3, 0]
+    assert table.cards_for(qwen4, report(R2070, R3070)) == [R3070, R2070]               # equal memory: the newest is the main card
+    assert [c["index"] for c in table.cards_for(qwen4, report(R3070, card(3, "RTX 3060", "8.6", 12)))] == [3, 0]
+    assert table.cards_for(qwen4, report(R3070, tiny)) == [R3070]
 
 
-def test_speeds_are_for_exactly_these_cards():
-    m = by_id("qwen4/UD-IQ4_XS")
-    assert table.speed(m, [R3070])["write"] == 82.1 and table.speed(m, [R3070, R2070])["write"] == 95.7
-    assert table.speed(m, [card(0, "RTX 3070 Ti", "8.6")]) is None and table.speed(m, [card(0, "RTX 3060", "8.6", 8)]) is None
+def test_what_the_program_does_not_run_is_not_offered():
+    rep = report(R3070)
+    assert not table.runs(by_id("muse/GSQ-RCO-IQ3_S"), {**rep, "models": ["qwen4exp"]})
+    assert not table.runs(by_id("nemochonk/UD-Q4_K_XL"), {**rep, "expert_types": [["Q8_0"], ["NVFP4"]]})
 
 
 def test_the_size_to_preselect():
     def pick(rep, name="qwen4", disk=10**12):
-        sizes = [(m, table.fit(m, rep, 2 * table.download_bytes(m), disk)[0]) for m in table.load() if m["model"] == name]
+        sizes = [(m, table.fit(m, rep, 2 * table.download_bytes(m), disk)["fit"]) for m in table.load() if m["model"] == name]
         return (table.recommended(sizes) or {}).get("quant")
-    assert pick(report(R3070, R2070)) == pick(report(G1080)) == "UD-IQ4_XS"             # the one to begin with, not the largest that fits
     assert pick(report(R3070, ram=15.5, free=13)) == pick(report(R3070), disk=50 * 10**9) == "UD-IQ1_S"
+    assert pick(report(R3070, ram=23, free=21)) == "UD-IQ4_XS" and pick(report(R3070, ram=31, free=28)) == "UD-Q6_K" and pick(report(R3070)) == "Q8_0"
     assert pick(report(R3070, ram=7, free=5)) == "UD-IQ1_S" and pick(report(R3070), disk=10**9) is None
-    how, why = table.fit(by_id("qwen4/Q8_0"), report(R3070), 0, 10**12)
-    assert how == table.SLOW and why == ["it has only run on two cards so far"]
-    assert table.fit(by_id("qwen4/Q8_0"), report(R3070, R2070), 0, 10**12)[0] == table.GOOD
+    guess = {**by_id("qwen4/Q8_0"), "id": "guess"}
+    del guess["memory"]
+    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), table.GOOD), (guess, table.GOOD)])["quant"] == "UD-IQ1_S"
+    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), table.SLOW), (guess, table.GOOD)]) == guess
     assert table.presets(by_id("qwen4/Q8_0"), [R3070])[0]["settings"]["max-context"] == 8192
+    flash = by_id("flash-next/GSQ-RCO-IQ3_XXS")                                         # a longer context only where the card has room for it
+    assert ["longer" in [p["id"] for p in table.presets(flash, [c])] for c in (R3070, G1660)] == [True, False]
 
 
 def test_changes_are_checked():
