@@ -61,7 +61,7 @@ pack = "Qwen4-35B-A3B-UD-IQ1_S.basalt"
 pack-bytes = 21900000000
 convert = ["--compat-bf16", "--no-vision", "--name", "Qwen4-35B-A3B"]
 two-cards = "split"
-context = { one = { recommended = 32768, longer = 131072 }, two = { recommended = 32768, longer = 131072 } }
+context = { one = { recommended = 16384 }, two = { recommended = 16384 } }
 speeds = [
     { cards = ["GTX 1660 SUPER"], prompt = 2047, read = 590, write = 58.2 },
 ]
@@ -172,7 +172,7 @@ pack = "Inkling-2-Mini-IQ4_NL.basalt"
 pack-bytes = 17599390540
 convert = ["--workers", "4"]
 two-cards = "auto"
-context = { one = { recommended = 16384, longer = 32768 }, two = { recommended = 16384, longer = 32768 } }
+context = { one = { recommended = 16384 }, two = { recommended = 16384 } }
 speeds = [
     { cards = ["GTX 1080 Ti"], prompt = 1984, read = 363, write = 28.3 },
 ]
@@ -198,7 +198,7 @@ pack = "Qwen3.8-27B-UD-Q3_K_XL.basalt"
 pack-bytes = 15183153270
 convert = ["--preserve-dense-quants", "--compat-bf16"]
 two-cards = "split"
-context = { one = { recommended = 8192, longer = 16384 }, two = { recommended = 16384, longer = 20480 } }
+context = { one = { recommended = 8192 }, two = { recommended = 16384 } }
 speeds = [
     { cards = ["GTX 1080 Ti"], prompt = 1983, read = 299, write = 5.2 },
 ]
@@ -224,7 +224,7 @@ pack = "Qwen3.8-27B-UD-IQ3_XXS.basalt"
 pack-bytes = 13100000000
 convert = ["--preserve-dense-quants", "--compat-bf16"]
 two-cards = "split"
-context = { one = { recommended = 8192, longer = 16384 }, two = { recommended = 32768, longer = 49152 } }
+context = { one = { recommended = 8192 }, two = { recommended = 32768, longer = 49152 } }
 speeds = []
 
 [models.source]
