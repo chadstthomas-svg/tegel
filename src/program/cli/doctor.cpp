@@ -56,9 +56,11 @@ Finding check_driver(int driver_cuda, const std::string& driver_name, int need_m
         return {true, "no NVIDIA driver was found: install the NVIDIA driver, " + release + ", from " + std::string(kDriverUrl)};
     const int major = driver_cuda / 1000, minor = (driver_cuda % 1000) / 10;
     const std::string have = "the NVIDIA driver" + named + " (CUDA " + std::to_string(major) + "." + std::to_string(minor) + ")";
+    // TEGEL-BEGIN: the program's own name
     if (major < need_major)
-        return {true, have + " is older than Basalt needs (CUDA " + std::to_string(need_major) +
+        return {true, have + " is older than Tegel needs (CUDA " + std::to_string(need_major) +
                           "): install " + release + " from " + kDriverUrl};
+    // TEGEL-END
     return {false, have};
 }
 
