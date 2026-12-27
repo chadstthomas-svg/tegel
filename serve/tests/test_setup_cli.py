@@ -15,7 +15,7 @@ def test_the_terminal_asks_and_starts(pc, tmp_path, monkeypatch, capsys):
     setup_cli.run(pc)
     shown = capsys.readouterr().out
     shown = " ".join(shown.split())
-    assert "a whole number from 2,048" in shown and "RTX 3070, 8 GB" in shown and "A number from 1 to 2" in shown and "writes 82 tokens a second, reads 1,607 (prompt of 1,911 tokens)" in shown and "UD-IQ4_XS by a" in shown
+    assert "a whole number from 2,048" in shown and "RTX 3070, 8 GB" in shown and "A number from 1 to 2" in shown and "82 tok/s generation, 1,607 tok/s prompt processing (1,911-token prompt)" in shown and "UD-IQ4_XS by a" in shown
     assert (tmp_path / "models/sub/0").exists()                             # Enter alone deletes nothing
     assert (tmp_path / "basalt_config.json").read_text() == "mine"          # nor does it replace the settings
     assert json.loads((tmp_path / "basalt_config-2.json").read_text())["models"][0]["max-context"] == 16384

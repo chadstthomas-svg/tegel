@@ -23,7 +23,7 @@ browser, as long as there is no `basalt_config.json` in Tegel's folder; with one
 You can stop at any time. What is downloaded stays, and the next setup goes on from there. In the browser, closing the page stops nothing;
 setup ends by itself after ten minutes without a page and without work.
 
-"Picks the same next word as the original model" is measured on the replies of about 400 conversations: how often the size and the
+"Matches the original model" is measured on the replies of about 400 conversations: how often the size and the
 full model would write the same next token. Qwen4: UD-IQ4_XS 93.8 %, UD-Q6_K 95.6 %, Q8_0 95.8 %; NemoChonk UD-Q4_K_XL 97.2 %. Sizes
 without the line have not been measured this way.
 
