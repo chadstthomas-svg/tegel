@@ -42,11 +42,13 @@ def pack_name(path: str) -> str:
 def recommended(sizes: list[tuple[dict, dict]]) -> dict | None:
     """The size to preselect, of (entry, what fit() says) from the smallest to the largest: the largest that fits, else the smallest that
     runs. The n-gram table stays in the file, and every token waits for its rows where RAM has no room to keep them: a size with a larger
-    table than the smallest one's must leave room for it. A size whose need is only guessed comes after those with a known one."""
+    table than the smallest one's must leave room for it. A size whose need is only guessed comes after those with a known one, and
+    there the largest that the cards hold alone goes first."""
     good = [(m, f) for m, f in reversed(sizes) if f["fit"] == GOOD]
     known = [(m, f) for m, f in good if "memory" in m]
     least = min((m["memory"]["ngram"] for m, _ in known), default=0)
     return (next((m for m, f in known if m["memory"]["ngram"] <= least or f["ram"] + m["memory"]["ngram"] <= f["ram_free"]), None)
+            or next((m for m, f in good if f.get("total", 0) <= f.get("vram_free", 0)), None)       # guessed, but all of it on the cards
             or next((m for m, _ in good), None) or next((m for m, f in sizes if f["fit"] == SLOW), None))
 
 

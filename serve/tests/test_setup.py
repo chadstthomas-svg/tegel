@@ -139,6 +139,8 @@ def test_the_size_to_preselect():
     good, slow = ({"fit": how, "ram": 0, "ram_free": 0} for how in (table.GOOD, table.SLOW))
     assert table.recommended([(by_id("qwen4/UD-IQ1_S"), good), (guess, good)])["quant"] == "UD-IQ1_S"
     assert table.recommended([(by_id("qwen4/UD-IQ1_S"), slow), (guess, good)]) == guess
+    small, large = ({**good, "total": n * 10**9, "vram_free": 8 * 10**9} for n in (7, 9))     # the cards hold only the smaller one alone
+    assert table.recommended([({"id": "a"}, small), ({"id": "b"}, large)])["id"] == "a"
     assert table.presets(by_id("qwen4/Q8_0"), [R3070])[0]["settings"]["max-context"] == 8192
     flash = by_id("flash-next/GSQ-RCO-IQ3_XXS")                                         # a longer context only where the card has room for it
     assert ["longer" in [p["id"] for p in table.presets(flash, [c])] for c in (R3070, G1660)] == [True, False]
