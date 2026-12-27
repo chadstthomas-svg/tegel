@@ -64,6 +64,19 @@ Finding check_driver(int driver_cuda, const std::string& driver_name, int need_m
     return {false, have};
 }
 
+// TEGEL-BEGIN: the cards of a build by the names they are sold under
+#if defined(BASALT_TEGEL_OLDGPU)
+static std::string card_series(const std::vector<int>& archs) {
+    std::string out;
+    for (const int cc : archs) {
+        const std::string one = cc < 70 ? "GTX 10" : cc < 75 ? "Volta" : cc < 80 ? "GTX 16 and RTX 20" : "RTX 30";
+        if (out.find(one) == std::string::npos) out += (out.empty() ? "" : ", ") + one;
+    }
+    return out;
+}
+#endif
+// TEGEL-END
+
 Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_cc, const std::vector<int>& archs) {
     if (!known)
         return {true, "the NVIDIA management library (NVML) did not load, so the GPUs cannot be listed: reinstall the "
@@ -71,9 +84,8 @@ Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_c
     // TEGEL-BEGIN: old-GPU multi-arch profile diagnostics (build_cc == 0; upstream passes 120/121)
 #if defined(BASALT_TEGEL_OLDGPU)
     if (build_cc == 0) {
-        std::string found, built;
+        std::string found, names;
         bool usable = false, other_build = false;
-        for (const int cc : archs) built += (built.empty() ? "" : ", ") + cc_text(cc / 10, cc % 10);
         for (const DoctorCard& c : cards) {
             const bool cc_known = c.cc_major > 0;
             if (runs_here(c, archs)) usable = true;
@@ -82,14 +94,15 @@ Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_c
             found += "GPU " + (c.number >= 0 ? std::to_string(c.number) : std::string("?")) + " " +
                      (c.name.empty() ? std::string("(unnamed)") : c.name) + " (" +
                      (cc_known ? cc_text(c.cc_major, c.cc_minor) : std::string("compute capability unknown")) + ")";
+            names += (names.empty() ? "" : ", ") + (c.name.empty() ? std::string("an unnamed card") : c.name);
         }
+        const std::string made = "this Tegel is made for " + card_series(archs) + " cards";
         if (cards.empty())
-            return {true, "no GPU is visible (CUDA_VISIBLE_DEVICES may hide them): this program is built for NVIDIA cards of compute "
-                          "capability " + built};
+            return {true, "no NVIDIA card was found (CUDA_VISIBLE_DEVICES may hide it): " + made};
         if (!usable)
-            return {true, "no GPU this program is built for (compute capability " + built + ") is visible (found " + found + "): " +
-                              (other_build ? "take the archive for that card, https://github.com/inferometer/tegel/releases"
-                                           : "Tegel runs on Pascal through Ampere only, not on Ada (sm_89) or Blackwell (sm_120/121)")};
+            return {true, made + ", and this PC has: " + names + ". " +
+                              (other_build ? "Download the Tegel for this card from https://github.com/inferometer/tegel/releases"
+                                           : "Tegel runs on GTX 10 to RTX 30 cards only")};
         return {false, found};
     }
 #endif

@@ -70,9 +70,9 @@ int main() {
         const DoctorCard c1080{0, "GTX 1080", 6, 1, 8192}, c2070{1, "RTX 2070", 7, 5, 8192}, c3070{2, "RTX 3070", 8, 6, 8192};
         check(!check_gpus({c1080, c3070}, true, 0, {75, 80}).problem, "code for 8.0 runs on an 8.6 card");
         const Finding other = check_gpus({c1080}, true, 0, {75, 80}), ada = check_gpus({b4090}, true, 0, {75, 80});
-        check(other.problem && has(other.text, "7.5, 8.0") && has(other.text, "take the archive for that card"),
+        check(other.problem && has(other.text, "GTX 16 and RTX 20, RTX 30 cards, and this PC has: GTX 1080") && has(other.text, "releases"),
               "a card of the other archive: a problem that says so");
-        check(ada.problem && has(ada.text, "not on Ada"), "an Ada card is no target, though it could load code for 8.0");
+        check(ada.problem && has(ada.text, "RTX 30 cards only"), "an Ada card is no target, though it could load code for 8.0");
         MachineReport r;
         r.cards_known = true;
         r.kernel_archs = {75, 80};
