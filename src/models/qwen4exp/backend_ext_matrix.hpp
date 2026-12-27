@@ -17,7 +17,6 @@ struct MatView {
     int64_t cols = 0;
     int64_t row_bytes = 0;
     bool as_bf16 = false;   ///< HcPlan::as_bf16
-    bool fine = false;      ///< LinearPlan::fine
 };
 
 inline bool make_mat_view(const void* data, backend::QuantFormat fmt, int64_t rows, int64_t cols, int64_t row_bytes_in,

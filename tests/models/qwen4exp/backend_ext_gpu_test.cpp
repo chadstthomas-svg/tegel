@@ -451,7 +451,7 @@ void test_gdn() {
 
 /// Against the host, a row alone and in pieces, and the gate against its plain loop.  `f`: the key and value matrices' format.
 /// In the prompt arithmetic too the rows of a piece have the bits they have among more rows.
-void test_ple(int N, QuantFormat f, bool prompt = false) {
+void test_ple(int N, QuantFormat f, bool prompt = false, bool coarse = false) {
     ext::cuda::prompt_arithmetic(prompt);
     const int rows = 10, hc = 4, D = hc * N, K = 4, dil = 3, H = (K - 1) * dil;
     const auto key = mat(f, D, N), val = mat(f, N, N), conv = mat(QuantFormat::F32, D, K, 0.3f);
@@ -489,17 +489,18 @@ void test_ple(int N, QuantFormat f, bool prompt = false) {
     float *gated = dev_zero<float>(RD), *value = dev_zero<float>(RN), *normalized = dev_zero<float>(RD);
     ext::LinearArgs la;
     la.x = de, la.rows = rows, la.stream = bstream(), la.out = gated;
-    run(ops->linear(*device, {key->d, N, D, true}, la), "ple key");
+    run(ops->linear(*device, {key->d, N, D}, la), "ple key");
     la.out = value;
-    run(ops->linear(*device, {val->d, N, N, true}, la), "ple value");
+    run(ops->linear(*device, {val->d, N, N}, la), "ple value");
     ext::ple_gate_reference({gated, value, p.norm_key, p.norm_query, p.norm_conv, dR, normalized, hc, N}, rows, stream);
     call(0, rows);
     const std::string width = " " + std::to_string(N);   // the op leaves both in its scratch
     bits("ple gated values" + width, fetch(reinterpret_cast<const float*>(scr), RD), fetch(gated, RD));
     bits("ple convolution input" + width, fetch(reinterpret_cast<const float*>(scr) + RD + RN, RD), fetch(normalized, RD));
     const auto gR = fetch(dR, R.size()), gh = fetch(dh, h0.size());
-    compare("ple R", gR, hR, prompt ? 5e-3 : 1e-4);
-    compare("ple history", gh, hh, prompt ? 5e-3 : 1e-4);
+    const double bound = coarse ? 5e-2 : prompt ? 5e-3 : 1e-4;   // 8-bit codes, 16-bit codes, FP32
+    compare("ple R", gR, hR, bound);
+    compare("ple history", gh, hh, bound);
     put(dR, R);
     put(dh, h0);
     for (int r = 0; r < rows; ++r) call(r, 1);
@@ -1027,7 +1028,8 @@ double micros(const std::function<void()>& f, int reps) {
 }
 
 /// The hyper-connection read in the prompt arithmetic against the same rows out of it.  Runs with the prompt products ready.
-void test_prompt_hc() {
+/// `coarse`: 8-bit codes.
+void test_prompt_hc(bool coarse) {
     const int rows = 130, hc = 4, N = 2048, LR = 256, D = hc * N;
     const auto norm = mat(QuantFormat::F32, hc, N, 1.0f), down = mat(QuantFormat::Q8_0, LR, D), up = mat(QuantFormat::Q6_K, D, LR),
                inj = mat(QuantFormat::Q8_0, hc, D);
@@ -1057,6 +1059,10 @@ void test_prompt_hc() {
     for (size_t i = 0; i < 3; ++i) {
         const std::string what = std::string("prompt hc_read ") + names[i];
         same(what, cut[i], got[i]);
+        if (coarse) {
+            compare_rounded(what, got[i], want[i], 1e-3, 3e-2);
+            continue;
+        }
         compare_rounded(what, got[i], want[i], 5e-6, 5e-4);
         // the worst value too: 1.4e-3 measured, on `mixed`, where the errors of two products meet
         compare(what, got[i], want[i], 2e-3);
@@ -1064,11 +1070,32 @@ void test_prompt_hc() {
     free_all();
 }
 
-void test_prompt_products() {
+/// `coarse`: the dense products take 8-bit codes (PromptProductsArgs::dense8), else 16-bit ones.
+/// A piece's read of the hyper-connections at the 35B-A3B's sizes.
+void bench_prompt_hc(bool coarse) {
+    const int rows = 512, hc = 4, N = 2048, LR = 256, D = hc * N;
+    const auto norm = mat(QuantFormat::F32, hc, N, 1.0f), down = mat(QuantFormat::Q8_0, LR, D), up = mat(QuantFormat::Q6_K, D, LR),
+               inj = mat(QuantFormat::Q8_0, hc, D);
+    const uint64_t sb = ext::hc_scratch_bytes(rows, hc, N);
+    ext::HcPlan p;
+    p.norm = norm->d, p.down = down->d, p.up = up->d, p.inject = inj->d;
+    p.hc = hc, p.n_embd = N, p.hc_lr = LR, p.eps = 1e-6f;
+    ext::HcReadArgs a;
+    a.scratch = {dev_zero<uint8_t>(sb), sb}, a.stream = bstream();
+    a.R = dev(randn(static_cast<size_t>(rows) * D)), a.mixed = dev_zero<float>(static_cast<size_t>(rows) * N);
+    a.lo = dev_zero<float>(static_cast<size_t>(rows) * LR), a.rs = dev_zero<float>(static_cast<size_t>(rows) * hc);
+    a.inject_out = dev_zero<float>(static_cast<size_t>(rows) * hc), a.rows = rows;
+    ext::cuda::prompt_arithmetic(true);
+    std::printf("  bench prompt hc_read %d rows, %d-bit codes: %9.1f us\n", rows, coarse ? 8 : 16, micros([&] { ops->hc_read(*device, p, a); }, 20));
+    ext::cuda::prompt_arithmetic(false);
+    free_all();
+}
+
+void test_prompt_products(bool coarse) {
     const int rows = 130, cols = 2048, outs = 256, most = 2048;
     const bool covered = 10 * device->caps().cc_major + device->caps().cc_minor >= basalt::prefill::mmq::kLeastCc;
     ext::PromptProductsArgs sizes{most, most, 2560};
-    sizes.dense8 = true;
+    sizes.dense8 = coarse;
     const backend::Result ready = ops->prompt_products(*device, sizes);
     check(ready.ok() == covered, "prompt products exist where the card has the instructions");
     if (!ready.ok()) {
@@ -1096,13 +1123,10 @@ void test_prompt_products() {
         run(ops->linear(*device, p, a), "prompt linear");
         const std::string name = std::string("prompt linear ") + backend::quant_format_name(f);
         std::vector<float> all = fetch(a.out, want.size());
-        // 8-bit codes with a scale per 32 values: about 5e-3 of the rms on these rows
-        compare_rounded(name, all, want, 2e-3, 1e-2);
-        // 16-bit codes: Q4_K and Q5_K tiles hold the weights' scales in FP16, which bounds them; the others are at the rounding
-        p.fine = true;
-        run(ops->linear(*device, p, a), "fine prompt linear");
-        compare_rounded(name + " fine", fetch(a.out, want.size()), want, 5e-6, f == QuantFormat::Q4_K || f == QuantFormat::Q5_K ? 1e-3 : 1e-4);
-        p.fine = false;
+        // 8-bit codes with a scale per 32 values: about 5e-3 of the rms on these rows. 16-bit codes: Q4_K and Q5_K tiles hold
+        // the weights' scales in FP16, which bounds them; the others are at the rounding
+        if (coarse) compare_rounded(name, all, want, 2e-3, 1e-2);
+        else compare_rounded(name, all, want, 5e-6, f == QuantFormat::Q4_K || f == QuantFormat::Q5_K ? 1e-3 : 1e-4);
         for (const int few : {ext::kFewRows + 7, 1}) {
             a.rows = few;
             run(ops->linear(*device, p, a), "fewer prompt rows");
@@ -1115,8 +1139,9 @@ void test_prompt_products() {
         compare(name + " off", fetch(a.out, want.size()), want, 2e-5);
         free_all();
     }
-    test_prompt_hc();
-    for (const QuantFormat f : {QuantFormat::Q8_0, QuantFormat::BF16}) test_ple(2048, f, true);
+    test_prompt_hc(coarse);
+    bench_prompt_hc(coarse);
+    for (const QuantFormat f : {QuantFormat::Q8_0, QuantFormat::BF16}) test_ple(2048, f, true, coarse);
     std::vector<ExpertShape> shapes = with_every_type({{QuantFormat::IQ4_XS, QuantFormat::Q4_K, 2048, 512}, {QuantFormat::IQ2_XXS, QuantFormat::Q2_0, 2560, 640},
         {QuantFormat::IQ2_XS, QuantFormat::IQ4_NL, 2560, 640}, {QuantFormat::IQ2_S, QuantFormat::Q2_0, 2560, 640},
         {QuantFormat::IQ3_XXS, QuantFormat::IQ4_NL, 2560, 640}, {QuantFormat::IQ3_S, QuantFormat::Q2_0, 2560, 640},
@@ -1243,14 +1268,13 @@ void test_prompt_products() {
         a.out = dev_zero<float>(static_cast<size_t>(n) * wide);
         a.rows = n;
         a.stream = bstream();
-        double us[3];
-        for (const int how : {2, 1, 0}) {   // 16-bit codes, 8-bit codes, FP32
-            ext::cuda::prompt_arithmetic(how > 0);
-            p.fine = how == 2;
-            us[how] = micros([&] { ops->linear(*device, p, a); }, 10);
+        double us[2];
+        for (const bool on : {true, false}) {
+            ext::cuda::prompt_arithmetic(on);
+            us[on] = micros([&] { ops->linear(*device, p, a); }, 10);
         }
-        std::printf("  bench prompt linear %-7s %dx%d rows %d: %9.1f us, 16-bit codes %9.1f us, without prompt products %9.1f us\n",
-                    backend::quant_format_name(f), wide, cols, n, us[1], us[2], us[0]);
+        std::printf("  bench prompt linear %-7s %dx%d rows %d, %d-bit codes: %9.1f us, without prompt products %9.1f us\n",
+                    backend::quant_format_name(f), wide, cols, n, coarse ? 8 : 16, us[1], us[0]);
         free_all();
     }
 }
@@ -1883,7 +1907,7 @@ int main(int argc, char** argv) {
     test_qsa_attention(24, 2, 256, 3, true);
     test_qsa_attention(16, 2, 256, 75, true, true);
     test_qsa_select();
-    test_prompt_products();
+    for (const bool coarse : {false, true}) test_prompt_products(coarse);
     test_row_products();
     test_row_products_of_one_format();
     test_row_hc({QuantFormat::BF16, QuantFormat::BF16, QuantFormat::BF16}, false);

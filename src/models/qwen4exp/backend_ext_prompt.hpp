@@ -1,10 +1,9 @@
 // src/models/qwen4exp/backend_ext_prompt.hpp - long prompt chunks' matrix products on packed weights.
 //
 // The weights stay quantized and the activations are rounded per 32-value block, so a product is integer dots
-// (basalt/prefill/moe_mmq.hpp): to 8 bits for the routed experts, to 16 bits (two passes) for the residual's own products
-// (the hyper-connections and the n-gram embedding, LinearPlan::fine), and for the other dense products to 16 bits or, where
-// the model's outputs were measured to stay (PromptProductsArgs::dense8), to 8.  The rounding differs from gemm()'s; a row's
-// result still does not depend on the others.
+// (basalt/prefill/moe_mmq.hpp): to 8 bits for the routed experts, and for the dense products to 16 bits (two passes) or,
+// where the model's outputs were measured to stay (PromptProductsArgs::dense8), to 8.  The rounding differs from gemm()'s;
+// a row's result still does not depend on the others.
 #pragma once
 
 #include "basalt/backend/result.hpp"

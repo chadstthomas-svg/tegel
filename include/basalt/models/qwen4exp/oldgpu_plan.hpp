@@ -126,8 +126,9 @@ struct PlanOptions {
 namespace shape {
 inline constexpr int64_t kChunkRows = 8192, kSplitChunkRows = 2048;   ///< the most rows of a prompt chunk, on one card and on two
 inline constexpr int64_t kPieceRows = 512;    ///< rows the dense stages take at a time
-/// Whether a long prompt's dense products, but for the residual's own, take their rows in 8-bit codes: the 35B-A3B (32 GDN
-/// value heads), whose outputs it left where they were (docs/precision/qwen4-35b-a3b.md). Flash-Next keeps 16-bit codes.
+/// Whether a long prompt's dense products take their rows in 8-bit codes: the 35B-A3B (32 GDN value heads), whose outputs
+/// it left where they were (docs/precision/qwen4-35b-a3b.md). Flash-Next keeps 16-bit codes until its own outputs are
+/// measured with 8.
 inline constexpr bool dense_rows_8bit(int64_t gdn_value_heads) { return gdn_value_heads == 32; }
 inline constexpr int kStreamBlobs = 16;       ///< experts in a part of an upload or read buffer
 inline constexpr int kOwnParts = 3;           ///< parts of the upload buffer beside the experts' places

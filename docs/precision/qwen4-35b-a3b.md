@@ -144,11 +144,19 @@ measurable on the short kinds; on the long conversations' prompt reads it is KLD
 activations, at about twice the prompt-read speed.
 
 On RTX 20, RTX 30 and GTX cards (the old-GPU runtime) a feed of more than 64 tokens rounds the activations for integer
-products: 8 bits before the routed experts, 16 bits before the hyper-connections and the n-gram embedding, and 8 bits before
-the other dense projections (GDN, attention, shared expert, router). With 16 bits before those as well the outputs measure the
-same: over the last 128 assistant rows of the 72 conversations of 1,000 tokens and more (9,216 rows, what stands before read
-as a prompt; native `UD-IQ4_XS` pack, `--kv fp16`, RTX 2070 SUPER) KLD is 0.02811 with 8 bits against 0.02815 with 16, paired
--0.00004 ± 0.00094, and top-1 96.50% against 96.39%, paired +0.11 ± 0.12 points. Flash-Next keeps 16 bits there: not measured.
+products to 8 bits: before the routed experts and before every dense projection (GDN, attention, shared expert, router,
+hyper-connections, n-gram embedding). The dense ones took 16 bits before, and the outputs measure the same: over the last 128
+assistant rows of the 72 conversations of 1,000 tokens and more (9,216 rows, what stands before read as a prompt; native
+`UD-IQ4_XS` pack, `--kv fp16`, RTX 2070 SUPER), paired against 16 bits everywhere:
+
+| Dense rows | KLD | paired difference | top-1 | paired difference, points |
+| --- | ---: | ---: | ---: | ---: |
+| 16 bits | 0.028147 | | 96.39% | |
+| 8 bits, 16 for the hyper-connections and the n-gram embedding | 0.028107 | -0.00004 ± 0.00094 | 96.50% | +0.11 ± 0.12 |
+| 8 bits | 0.028140 | -0.00001 ± 0.00074 | 96.30% | -0.09 ± 0.14 |
+| 8 bits, the hyper-connections as FP16 products (a trial, not in the program) | 0.026662 | -0.00149 ± 0.00068 | 96.34% | -0.04 ± 0.13 |
+
+Flash-Next keeps 16 bits: its outputs with 8 are not measured.
 
 ### KV cache
 

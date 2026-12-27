@@ -86,7 +86,6 @@ Result linear_op(backend::Device&, const LinearPlan& plan, const LinearArgs& arg
     if (args.rows < 0) return err("linear: negative rows");
     if (args.rows == 0) return {};
     if (args.x == nullptr || args.out == nullptr) return err("linear: null x/out");
-    w.fine = plan.fine;
     return cuda::gemm(static_cast<cudaStream_t>(args.stream.handle), w, args.x, args.out, args.rows, "linear");
 }
 
@@ -233,7 +232,6 @@ Result hc_read_op(backend::Device&, const HcPlan& plan, const HcReadArgs& args) 
                             plan.inject.cols != 0;
     if (has_inject && !view_of(plan.inject, inject, "hc inject weight", e)) return e;
     down.as_bf16 = up.as_bf16 = inject.as_bf16 = plan.as_bf16;
-    down.fine = up.fine = inject.fine = true;   // the residual's own products
     const int64_t hc = plan.hc, N = plan.n_embd, LR = plan.hc_lr, D = hc * N;
     if (norm.rows * norm.cols != D) return err("hc_read: norm must hold hc*n_embd elements");
     if (down.rows != LR || down.cols != D) return err("hc_read: down shape must be [hc_lr][hc*n_embd]");
@@ -635,7 +633,6 @@ Result ple_block_op(backend::Device& device, const PlePlan& plan, const PleArgs&
     if (!view_of(plan.key, key, "ple key", e)) return e;
     if (!view_of(plan.value, value, "ple value", e)) return e;
     if (!view_of(plan.conv, conv, "ple conv", e)) return e;
-    key.fine = value.fine = true;   // they write the residual
     if (key.rows != D || key.cols != N) return err("ple_block: key shape must be [hc*n_embd][n_embd]");
     if (value.rows != N || value.cols != N) return err("ple_block: value shape must be [n_embd][n_embd]");
     if (conv.rows != D || conv.cols != K) return err("ple_block: conv shape must be [hc*n_embd][conv_kernel]");

@@ -74,12 +74,11 @@ void load_prompt(const Products& p) {
     const auto tiles = [&](QuantFormat f, int64_t rows, bool experts) {
         const int type = static_cast<int>(f);
         if (!done.emplace(type, rows % 128 == 0, experts).second) return;
-        mmq::load(type, rows, experts, false);
-        if (!experts) mmq::load(type, rows, false, true);
+        const bool wide = !experts && !a.dense8;
+        mmq::load(type, rows, experts, wide);
         // the activations' rounding, by one row of what the buffer holds
         const float* x = reinterpret_cast<const float*>(static_cast<const char*>(p.low) + p.activation_bytes / 2);
-        mmq::quantize(x, nullptr, p.activations, type, 256, 256, 1, nullptr, experts ? nullptr : p.low);
-        if (!experts) mmq::quantize(x, nullptr, p.activations, type, 256, 256, 1, nullptr, nullptr);
+        mmq::quantize(x, nullptr, p.activations, type, 256, 256, 1, nullptr, wide ? p.low : nullptr);
         if (experts) mmq::swiglu_clamped_quantize(x, x, p.activations, type, 1, 256, 0.0f, nullptr, nullptr, true);
     };
     for (const auto& [f, rows] : a.matrices) {
@@ -152,9 +151,9 @@ Result prompt_product(cudaStream_t stream, const detail::MatView& w, const float
     Products& p = *products_here();
     const int type = static_cast<int>(w.fmt);
     // the activations' layout goes by the weights' format
-    const bool fine = w.fine || !p.size.dense8;
-    const bool kept = before != nullptr && prompt_covers(*before, rows) && before->fmt == w.fmt && before->cols == w.cols && before->fine == w.fine;
-    if (!kept) mmq::quantize(x, nullptr, p.activations, type, w.cols, w.cols, rows, stream, fine ? p.low : nullptr);
+    void* low = p.size.dense8 ? nullptr : p.low;
+    const bool kept = before != nullptr && prompt_covers(*before, rows) && before->fmt == w.fmt && before->cols == w.cols;
+    if (!kept) mmq::quantize(x, nullptr, p.activations, type, w.cols, w.cols, rows, stream, low);
     mmq::Product m;
     m.w = w.data;
     m.type = type;
@@ -163,7 +162,7 @@ Result prompt_product(cudaStream_t stream, const detail::MatView& w, const float
     m.expert_bytes = static_cast<size_t>(w.rows * w.row_bytes);
     m.n = 1;
     m.xq = p.activations;
-    m.xq_low = fine ? p.low : nullptr;
+    m.xq_low = low;
     m.bounds = p.spans + 2 * rows;
     m.ids = p.identity;
     m.total_rows = m.max_rows = rows;
