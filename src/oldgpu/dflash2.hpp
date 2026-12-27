@@ -72,6 +72,8 @@ public:
     void rings(std::vector<core::DeviceRegion>& r) const;
     uint64_t bytes() const { return bytes_; }
     int drafts() const { return d_.block - 1; }
+    /// The positions a ring holds: a later one takes the place of the one that many before it.
+    int64_t cells() const { return layers_.front().kv.cap; }
 
 private:
     struct Layer {

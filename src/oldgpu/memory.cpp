@@ -79,19 +79,28 @@ bool find_form(const Tensors& pack, const std::string& name, int64_t rows, int64
     return true;
 }
 
-bool Memory::rows(const Tensors& pack, const std::string& name, int64_t rows, int64_t first, int64_t n_out, int64_t n_in, bool card, Matrix& out, std::string& err) {
+bool Memory::rows(const Tensors& pack, const std::string& name, int64_t rows, int64_t first, int64_t n_out, int64_t n_in, bool card, Matrix& out, std::string& err,
+                  int part, int parts) {
     PackTensor t;
-    if (!find_form(pack, name, rows, n_in, t, out.scale, err)) return false;
+    if (!find_form(pack, name, rows, n_in * parts, t, out.scale, err)) return false;
     out.type = block_type(t.type), out.n_out = static_cast<int>(n_out), out.n_in = static_cast<int>(n_in);
     out.tail = matrix_tail(out.type, n_in);
     room.need(out.type, out.n_in);
     const size_t held = matrix_bytes(out.type, n_out, n_in);
+    if (held == 0 || held * static_cast<size_t>(parts) != matrix_bytes(out.type, n_out, n_in * parts))
+        return err = name + ".weight has no products as " + std::to_string(parts) + " blocks of " + std::to_string(n_in) + " columns", false;
     uint8_t* d = nullptr;
     if (card && !take(d, held + out.tail, name, err)) return false;
     out.w = d;
     if (counting) return true;
-    std::vector<uint8_t> blocks(held);
-    to_blocks(t.type, t.at, rows, n_in, first, n_out, blocks.data());
+    std::vector<uint8_t> blocks(held * static_cast<size_t>(parts));
+    to_blocks(t.type, t.at, rows, n_in * parts, first, n_out, blocks.data());
+    if (parts > 1) {   // a row's blocks lie side by side
+        const size_t row = held / static_cast<size_t>(n_out);
+        for (size_t r = 0; r < static_cast<size_t>(n_out); ++r)
+            std::memmove(blocks.data() + r * row, blocks.data() + (r * static_cast<size_t>(parts) + static_cast<size_t>(part)) * row, row);
+        blocks.resize(held);
+    }
     if (!find_top(blocks.data(), out)) return err = name + ": its values span more than the FP16 products hold", false;
     if (!card) return made.push_back(std::move(blocks)), out.w = made.back().data(), true;
     return good(cudaMemcpy(d, blocks.data(), held, cudaMemcpyHostToDevice), name.c_str(), err) && (out.tail == 0 || good(cudaMemset(d + held, 0, out.tail), name.c_str(), err));
@@ -112,7 +121,7 @@ bool Memory::find(const Tensors& pack, const std::string& name, int64_t n_out, i
 }
 
 bool Memory::matrix(const Tensors& pack, const std::string& name, int64_t n_out, int64_t n_in, Matrix& out, std::string& err, int part, int parts) {
-    if (parts == 1 && newer_form(pack, name)) return rows(pack, name.substr(0, name.rfind('.')), n_out, 0, n_out, n_in, true, out, err);
+    if (newer_form(pack, name)) return rows(pack, name.substr(0, name.rfind('.')), n_out, 0, n_out, n_in, true, out, err, part, parts);
     if (!find(pack, name, n_out, n_in, out, err, parts)) return false;
     const size_t held = matrix_bytes(out.type, n_out, n_in);
     const uint8_t* from = out.w;

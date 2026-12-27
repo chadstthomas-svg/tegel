@@ -53,8 +53,9 @@ public:
     bool matrix(const Tensors& pack, const std::string& name, int64_t n_out, int64_t n_in, Matrix& out, std::string& err, int part = 0, int parts = 1);
     bool find(const Tensors& pack, const std::string& name, int64_t n_out, int64_t n_in, Matrix& out, std::string& err, int parts = 1);
     /// n_out rows from `first` on of a matrix of `rows` rows in a newer card's form (pack_form.hpp), `name`.weight with
-    /// `name`.scale; without `card` they stay in `made`.
-    bool rows(const Tensors& pack, const std::string& name, int64_t rows, int64_t first, int64_t n_out, int64_t n_in, bool card, Matrix& out, std::string& err);
+    /// `name`.scale, or the `part`-th of `parts` blocks of n_in columns of them; without `card` they stay in `made`.
+    bool rows(const Tensors& pack, const std::string& name, int64_t rows, int64_t first, int64_t n_out, int64_t n_in, bool card, Matrix& out, std::string& err,
+              int part = 0, int parts = 1);
     std::vector<std::vector<uint8_t>> made;
     /// The keys' and values' cells of a layer, `cap` of `width` values each, all zero: a tensor-core attention multiplies the
     /// cells after the last row by zero too, which an Inf left in fresh memory would not survive.
