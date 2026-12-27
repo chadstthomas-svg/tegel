@@ -184,7 +184,7 @@ bool keep_full_speed() {
 void hold_own_console() {
     DWORD ids[2];
     if (GetConsoleProcessList(ids, 2) != 1) return;
-    std::fputs("Press Enter to close this window.\n", stderr);
+    std::fputs("Press Enter to close this window.\n", stdout);
     (void) std::getchar();
 }
 // TEGEL-END
