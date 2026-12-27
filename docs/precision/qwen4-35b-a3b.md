@@ -143,6 +143,13 @@ multilingual, so decode keeps A16. Prompt reads of 1,024 tokens or more run the 
 measurable on the short kinds; on the long conversations' prompt reads it is KLD 0.0611 against 0.0537 with 16-bit
 activations, at about twice the prompt-read speed.
 
+On RTX 20, RTX 30 and GTX cards (the old-GPU runtime) a feed of more than 64 tokens rounds the activations for integer
+products: 8 bits before the routed experts, 16 bits before the hyper-connections and the n-gram embedding, and 8 bits before
+the other dense projections (GDN, attention, shared expert, router). With 16 bits before those as well the outputs measure the
+same: over the last 128 assistant rows of the 72 conversations of 1,000 tokens and more (9,216 rows, what stands before read
+as a prompt; native `UD-IQ4_XS` pack, `--kv fp16`, RTX 2070 SUPER) KLD is 0.02811 with 8 bits against 0.02815 with 16, paired
+-0.00004 ± 0.00094, and top-1 96.50% against 96.39%, paired +0.11 ± 0.12 points. Flash-Next keeps 16 bits there: not measured.
+
 ### KV cache
 
 `--kv int8` against `--kv fp16` on the same pack, paired over the chat (every third conversation) and multilingual sets: KLD

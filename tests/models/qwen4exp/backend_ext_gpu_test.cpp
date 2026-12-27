@@ -489,9 +489,9 @@ void test_ple(int N, QuantFormat f, bool prompt = false) {
     float *gated = dev_zero<float>(RD), *value = dev_zero<float>(RN), *normalized = dev_zero<float>(RD);
     ext::LinearArgs la;
     la.x = de, la.rows = rows, la.stream = bstream(), la.out = gated;
-    run(ops->linear(*device, {key->d, N, D}, la), "ple key");
+    run(ops->linear(*device, {key->d, N, D, true}, la), "ple key");
     la.out = value;
-    run(ops->linear(*device, {val->d, N, N}, la), "ple value");
+    run(ops->linear(*device, {val->d, N, N, true}, la), "ple value");
     ext::ple_gate_reference({gated, value, p.norm_key, p.norm_query, p.norm_conv, dR, normalized, hc, N}, rows, stream);
     call(0, rows);
     const std::string width = " " + std::to_string(N);   // the op leaves both in its scratch
@@ -1067,7 +1067,9 @@ void test_prompt_hc() {
 void test_prompt_products() {
     const int rows = 130, cols = 2048, outs = 256, most = 2048;
     const bool covered = 10 * device->caps().cc_major + device->caps().cc_minor >= basalt::prefill::mmq::kLeastCc;
-    const backend::Result ready = ops->prompt_products(*device, {most, most, 2560});
+    ext::PromptProductsArgs sizes{most, most, 2560};
+    sizes.dense8 = true;
+    const backend::Result ready = ops->prompt_products(*device, sizes);
     check(ready.ok() == covered, "prompt products exist where the card has the instructions");
     if (!ready.ok()) {
         std::printf("  prompt products: %s\n", ready.message.c_str());
@@ -1094,8 +1096,13 @@ void test_prompt_products() {
         run(ops->linear(*device, p, a), "prompt linear");
         const std::string name = std::string("prompt linear ") + backend::quant_format_name(f);
         std::vector<float> all = fetch(a.out, want.size());
-        // Q4_K and Q5_K tiles hold the weights' scales in FP16, which bounds them; the others are at the activations' rounding
-        compare_rounded(name, all, want, 5e-6, f == QuantFormat::Q4_K || f == QuantFormat::Q5_K ? 1e-3 : 1e-4);
+        // 8-bit codes with a scale per 32 values: about 5e-3 of the rms on these rows
+        compare_rounded(name, all, want, 2e-3, 1e-2);
+        // 16-bit codes: Q4_K and Q5_K tiles hold the weights' scales in FP16, which bounds them; the others are at the rounding
+        p.fine = true;
+        run(ops->linear(*device, p, a), "fine prompt linear");
+        compare_rounded(name + " fine", fetch(a.out, want.size()), want, 5e-6, f == QuantFormat::Q4_K || f == QuantFormat::Q5_K ? 1e-3 : 1e-4);
+        p.fine = false;
         for (const int few : {ext::kFewRows + 7, 1}) {
             a.rows = few;
             run(ops->linear(*device, p, a), "fewer prompt rows");
@@ -1221,25 +1228,29 @@ void test_prompt_products() {
         std::printf("  bench %-32s %4zu items %8.1f us\n", name.c_str(), item_rows.size(), us);
         free_all();
     }
-    for (const QuantFormat f : {QuantFormat::Q5_K, QuantFormat::Q8_0, QuantFormat::IQ4_XS}) {
-        const int n = 1024, wide = 4096;
+    const struct { QuantFormat f; int wide, cols; } dense[] = {{QuantFormat::Q5_K, 8192, 2048}, {QuantFormat::Q5_K, 4096, 2048}, {QuantFormat::Q5_K, 2048, 4096},
+                                                                {QuantFormat::Q8_0, 2048, 2048}, {QuantFormat::Q8_0, 256, 8192}, {QuantFormat::Q6_K, 8192, 256},
+                                                                {QuantFormat::Q8_0, 8192, 2048}, {QuantFormat::IQ4_XS, 8192, 2048}};
+    for (const auto& [f, wide, cols] : dense) {
+        const int n = 512;
         const auto w = mat(f, wide, cols);
         ext::LinearPlan p;
         p.weight = w->d;
         p.in_cols = cols;
         p.out_rows = wide;
         ext::LinearArgs a;
-        a.x = dev(randn(static_cast<size_t>(n * cols)));
+        a.x = dev(randn(static_cast<size_t>(n) * cols));
         a.out = dev_zero<float>(static_cast<size_t>(n) * wide);
         a.rows = n;
         a.stream = bstream();
-        double us[2];
-        for (const bool on : {true, false}) {
-            ext::cuda::prompt_arithmetic(on);
-            us[on] = micros([&] { ops->linear(*device, p, a); }, 10);
+        double us[3];
+        for (const int how : {2, 1, 0}) {   // 16-bit codes, 8-bit codes, FP32
+            ext::cuda::prompt_arithmetic(how > 0);
+            p.fine = how == 2;
+            us[how] = micros([&] { ops->linear(*device, p, a); }, 10);
         }
-        std::printf("  bench prompt linear %-7s %dx%d rows %d: %9.1f us, without prompt products %9.1f us\n", backend::quant_format_name(f),
-                    wide, cols, n, us[1], us[0]);
+        std::printf("  bench prompt linear %-7s %dx%d rows %d: %9.1f us, 16-bit codes %9.1f us, without prompt products %9.1f us\n",
+                    backend::quant_format_name(f), wide, cols, n, us[1], us[2], us[0]);
         free_all();
     }
 }

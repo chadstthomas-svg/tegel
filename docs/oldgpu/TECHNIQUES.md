@@ -250,7 +250,9 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 
 ### 13 Integer products for prompts
 - **What:** above 64 new tokens activations are rounded to 8 bits (16 against Q8_0 weights). RTX cards multiply on tensor cores, GTX 10 and GTX 16
-  with byte dot products (dp4a). Up to 64 tokens and all written ones stay exact FP32.
+  with byte dot products (dp4a). Up to 64 tokens and all written ones stay exact FP32. Qwen4's runtime rounds to 16 bits for every dense product,
+  which is two passes; the 35B-A3B takes 8 bits but for the hyper-connections and the n-gram embedding. One product of 8192 x 2048 Q5_K values
+  with 512 rows, RTX 2070 SUPER: 1,140 us with 16 bits, 740 us with 8.
 - **Where:** `src/prefill/mmq`, through `Dense` and `RowExperts`. [Tensor types](TENSOR_TYPES.md) lists what is covered.
 - **Output:** changes it. It needs a KL comparison for each model. The model's `reading()` decides by the length of the feed alone, so that chunks,
   cards and placement do not change the bits.

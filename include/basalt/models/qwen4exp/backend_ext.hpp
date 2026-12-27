@@ -175,6 +175,7 @@ struct LinearPlan {
     backend::WeightPlan weight;  ///< rows = out_rows, cols = in_cols
     int in_cols = 0;
     int out_rows = 0;
+    bool fine = false;   ///< a prompt product takes its rows in 16-bit codes whatever PromptProductsArgs::dense8 says, as the residual's own products do
 };
 
 struct LinearArgs {
@@ -705,6 +706,7 @@ struct PromptProductsArgs {
     std::vector<RoutedExpertsPlan> experts;                           ///< the layers' experts
     QsaKvMode kv_mode = QsaKvMode::F16;                               ///< QsaAttnPlan's, as is fp32
     bool fp32 = false;
+    bool dense8 = false;   ///< dense products take their rows in 8-bit codes, but for the residual's own (LinearPlan::fine)
 };
 
 ///   out[i] = down_e @ (silu(gate_e @ x) * (up_e @ x))   for item i, the items grouped by expert.  A down matrix is read
