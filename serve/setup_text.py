@@ -82,7 +82,7 @@ def one_size(m: dict) -> list[str]:
     if m["estimate"]:
         out.append(f"Estimated: {gb(m['download_bytes'])} of RAM and card memory together hold all of it")
     if s := m["speed"]:
-        out.append(f"On our test PC with {' + '.join(m['cards'])}: {s['write']:.0f} tok/s generation, {s['read']:,} tok/s prompt processing "
+        out.append(f"Measured on a PC with {' + '.join(m['cards'])}: {s['write']:.0f} tok/s generation, {s['read']:,} tok/s prompt processing "
                    f"({s['prompt']:,}-token prompt)")
     return out + but(m)
 

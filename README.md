@@ -13,7 +13,7 @@ computes with them. A second card can take part of the work.
 
 | Model | Cards | Good to know |
 |---|---|---|
-| [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md) | all, also two together | The best tested one, and the one to start with |
+| [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md) | all, also two together | Tested on the most cards. Start with this one |
 | [Qwen3.8-Flash-Next](docs/models/qwen38-flash-next.md#on-gtx-10-rtx-20-and-rtx-30-cards) | measured on RTX 20 and RTX 30, alone and together | Its experts take 40 GiB, most of it in RAM |
 | [NemoChonk Nano](docs/models/mistral5.md#on-rtx-20-and-rtx-30-cards) (`mistral5`) | RTX 20 and RTX 30, alone and together; never run on a GTX 10 | 64 GB of RAM is the size to have |
 | [Nemotron Cascade 3](docs/models/nemotron-cascade3.md) | GTX 10, RTX 20 and RTX 30; two RTX cards together | Fast at reading long prompts. One conversation at a time |

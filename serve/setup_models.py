@@ -98,7 +98,7 @@ def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> t
         slow.append(f"it is larger than the RAM and the cards of this PC together ({memory:.0f} GB): what does not fit is read from the SSD")
     whole = model.get("ram-free-gib", 0)
     if free and free < whole - RAM_SLACK_GIB:
-        slow.append(f"it is fastest with {whole} GB of free RAM, and " +
+        slow.append(f"it takes {whole} GB of free RAM to hold all of it, and " +
                     (f"{free:.0f} GB are free now. Closing other programs helps" if total >= whole + 2 else "this PC has less")
                     + ": what does not fit is read from the SSD")
     if disk_free is not None and disk_needed > disk_free:
