@@ -30,12 +30,14 @@ class ServeLauncher(unittest.TestCase):
         self.tmp.cleanup()
 
     def served(self, *args: str) -> list[str]:
-        r = subprocess.run([str(ENGINE), "serve", *args, "--python", str(self.stub)], capture_output=True, text=True, cwd=self.dir)
+        # the mock engine: the checks before the start then ask nothing of this machine's cards
+        r = subprocess.run([str(ENGINE), "serve", *args, "--mock-engine", "--python", str(self.stub)], capture_output=True, text=True, cwd=self.dir)
         self.assertEqual(r.returncode, 0, r.stderr)
         argv = self.out.read_text().splitlines()
         self.assertEqual(argv[:2], ["-m", "serve.server"])
         self.assertEqual(argv[2], "--engine-bin")
-        return argv[4:]
+        self.assertEqual(argv[-1], "--mock-engine")
+        return argv[4:-1]
 
     def test_option_values_pass_through(self):
         self.assertEqual(self.served("--config", "c.json", "--parallel", "4"), ["--config", str(self.dir / "c.json"), "--parallel", "4"])
@@ -74,7 +76,7 @@ class ServeLauncher(unittest.TestCase):
         link.symlink_to(ENGINE)
         for name in (ENGINE, ENGINE.with_name("basalt"), link):
             with self.subTest(name=name):
-                r = subprocess.run([str(name), "serve", "m.basalt", "--python", str(self.stub)], capture_output=True, text=True, cwd=self.dir)
+                r = subprocess.run([str(name), "serve", "m.basalt", "--mock-engine", "--python", str(self.stub)], capture_output=True, text=True, cwd=self.dir)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.out.read_text().splitlines()[3], str(ENGINE))
 

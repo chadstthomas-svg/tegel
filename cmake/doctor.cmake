@@ -9,7 +9,7 @@ if(BUILD_TESTING)
   # the judgements over a made-up machine: driver versions, card tables
   add_executable(doctor_test ${CMAKE_CURRENT_LIST_DIR}/../tests/program/doctor_test.cpp
                              ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor.cpp)
-  target_include_directories(doctor_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli)
+  target_include_directories(doctor_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli ${CMAKE_CURRENT_LIST_DIR}/../include)
   target_link_libraries(doctor_test PRIVATE warnings)
   basalt_cpu_test(NAME doctor_test COMMAND doctor_test)
   # the help names what this build's doctor asks for

@@ -27,7 +27,8 @@ struct DoctorCard {
     int cc_major = 0, cc_minor = 0;
     unsigned long long vram_mib = 0;   ///< 0 when unknown
 };
-Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_cc);
+// TEGEL: `archs` are what an old-GPU build (build_cc 0) has kernels for, 75 for 7.5
+Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_cc, const std::vector<int>& archs = {});
 
 /// What the machine has, for the JSON report (`basalt doctor --json`). Memory is in MiB; 0 is unknown.
 struct MachineReport {
@@ -36,6 +37,7 @@ struct MachineReport {
     std::string driver_name;
     bool cards_known = false;
     std::vector<DoctorCard> cards;
+    std::vector<int> kernel_archs;      ///< TEGEL: as check_gpus takes them
     bool cublas_loaded = false;
     std::string cublas_path, cublas_version;
     unsigned long long ram_total_mib = 0, ram_available_mib = 0;

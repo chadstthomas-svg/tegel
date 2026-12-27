@@ -2,6 +2,8 @@
 // test can give them any machine. What the machine is asked lives in doctor_run.cpp.
 #include "doctor.hpp"
 
+#include "basalt/program/gpu_select.hpp"
+
 #include <cstdio>
 #include <string>
 
@@ -35,6 +37,14 @@ std::string quote(const std::string& in) {
 
 std::string number_or_null(unsigned long long v) { return v ? std::to_string(v) : "null"; }
 
+// TEGEL-BEGIN
+constexpr int kNewestOld = 86;   // Ada (8.9) could load the code of 8.0, and is not a target
+
+bool runs_here(const DoctorCard& c, const std::vector<int>& archs) {
+    return c.cc_major * 10 + c.cc_minor <= kNewestOld && program::runs_code_for(c.cc_major, c.cc_minor, archs);
+}
+// TEGEL-END
+
 }  // namespace
 
 Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major) {
@@ -52,53 +62,32 @@ Finding check_driver(int driver_cuda, const std::string& driver_name, int need_m
     return {false, have};
 }
 
-Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_cc) {
+Finding check_gpus(const std::vector<DoctorCard>& cards, bool known, int build_cc, const std::vector<int>& archs) {
     if (!known)
         return {true, "the NVIDIA management library (NVML) did not load, so the GPUs cannot be listed: reinstall the "
                       "NVIDIA driver from " + std::string(kDriverUrl)};
     // TEGEL-BEGIN: old-GPU multi-arch profile diagnostics (build_cc == 0; upstream passes 120/121)
 #if defined(BASALT_TEGEL_OLDGPU)
     if (build_cc == 0) {
-#if defined(BASALT_TEGEL_PROFILE_LEGACY)
-        const char* profile = "legacy";
-        const char* archs = "sm_60/61/70/72/75/80/86";
-        const char* dotted = "6.0/6.1/7.0/7.2/7.5/8.0/8.6";
-        auto supported = [](int major, int minor) {
-            const int cc = major * 10 + minor;
-            return cc == 60 || cc == 61 || cc == 70 || cc == 72 || cc == 75 || cc == 80 || cc == 86;
-        };
-#elif defined(BASALT_TEGEL_PROFILE_MODERN)
-        const char* profile = "modern";
-        const char* archs = "sm_75/80/86";
-        const char* dotted = "7.5/8.0/8.6";
-        auto supported = [](int major, int minor) {
-            const int cc = major * 10 + minor;
-            return cc == 75 || cc == 80 || cc == 86;
-        };
-#else
-        const char* profile = "unknown";
-        const char* archs = "sm_?";
-        const char* dotted = "?";
-        auto supported = [](int major, int minor) { (void) major; (void) minor; return false; };
-#endif
-        std::string found;
-        bool usable = false;
+        std::string found, built;
+        bool usable = false, other_build = false;
+        for (const int cc : archs) built += (built.empty() ? "" : ", ") + cc_text(cc / 10, cc % 10);
         for (const DoctorCard& c : cards) {
             const bool cc_known = c.cc_major > 0;
-            if (cc_known && supported(c.cc_major, c.cc_minor)) usable = true;
+            if (runs_here(c, archs)) usable = true;
+            else if (c.cc_major * 10 + c.cc_minor >= 60 && c.cc_major * 10 + c.cc_minor <= kNewestOld) other_build = true;
             if (!found.empty()) found += ", ";
             found += "GPU " + (c.number >= 0 ? std::to_string(c.number) : std::string("?")) + " " +
                      (c.name.empty() ? std::string("(unnamed)") : c.name) + " (" +
                      (cc_known ? cc_text(c.cc_major, c.cc_minor) : std::string("compute capability unknown")) + ")";
         }
         if (cards.empty())
-            return {true, "no GPU is visible (CUDA_VISIBLE_DEVICES may hide them): this " + std::string(profile) +
-                              " Tegel build needs an NVIDIA GPU of compute capability " + archs + " (" + dotted + ")"};
+            return {true, "no GPU is visible (CUDA_VISIBLE_DEVICES may hide them): this program is built for NVIDIA cards of compute "
+                          "capability " + built};
         if (!usable)
-            return {true, "no GPU of a supported compute capability (" + std::string(archs) + ") is visible (found " +
-                              found + "): this " + profile +
-                              " Tegel build supports Pascal through Ampere only (Ada sm_89 and Blackwell sm_120/121 "
-                              "are not targets)"};
+            return {true, "no GPU this program is built for (compute capability " + built + ") is visible (found " + found + "): " +
+                              (other_build ? "take the archive for that card, https://github.com/inferometer/tegel/releases"
+                                           : "Tegel runs on Pascal through Ampere only, not on Ada (sm_89) or Blackwell (sm_120/121)")};
         return {false, found};
     }
 #endif
@@ -163,6 +152,12 @@ std::string machine_json(const MachineReport& r) {
         }
         out += "]";
     }
+    // TEGEL-BEGIN
+    out += ",\"usable_gpus\":[";
+    for (const DoctorCard& c : r.cards)
+        if (runs_here(c, r.kernel_archs)) out += (out.back() == '[' ? "" : ",") + std::to_string(c.number);
+    out += "]";
+    // TEGEL-END
     out += ",\"cuda\":{\"cublas\":";
     if (!r.queried) out += "null";
     else if (!r.cublas_loaded) out += "{\"found\":false,\"path\":null,\"version\":null}";
