@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import struct
@@ -14,6 +15,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))   # for model_file, gguf_reader, tokenizer
 import hc8 as H  # noqa: E402
 import model_sections as S  # noqa: E402
+from gguf_reader import GGML_TYPES  # noqa: E402
 from model_file import SECTION_ALIGN, TENSOR_ALIGN, ModelFile, ModelWriter, part_size  # noqa: E402
 
 
@@ -62,6 +64,7 @@ class DryWriter:
     def __init__(self):
         self.pos = 64 << 10
         self.entries: list[tuple[str, int, int, bytes]] = []
+        self.experts = b""                      # experts.layout, for the plan of --headers-only
 
     def _start(self, name):
         if any(e[0] == name for e in self.entries):
@@ -77,6 +80,8 @@ class DryWriter:
 
     def add_bytes(self, name, data):
         self.add_size(name, len(data))
+        if name == "experts.layout":
+            self.experts = data
 
     def add_file(self, name, src, offset=0, size=None):
         self.add_size(name, os.path.getsize(src) - offset if size is None else size)
@@ -95,6 +100,25 @@ class DryWriter:
 
     def close(self):
         pass
+
+    def report(self, out) -> None:
+        """What a dry run prints at its end."""
+        print(f"dry run: {'section':<28} {'offset':>16} {'bytes':>16}")
+        for name, off, size, _ in self.entries:
+            print(f"         {name:<28} {off:>16} {size:>16}")
+        print(f"dry run: {len(self.entries)} sections, {self.pos} bytes ({self.pos / (1 << 30):.3f} GiB) -> {out}")
+        print_plan(self.pos, self.experts)
+
+
+def print_plan(size: int, layout: bytes) -> None:
+    """The plan as one line of JSON, for `tegel setup`: the pack's bytes and the types of its experts, each [gate, up, down]
+    once. An expert without a gate has its up rows' type twice."""
+    types = set()
+    for line in layout.decode().splitlines():
+        if not line.startswith("#"):
+            _, gate, down, _, _, *up = (int(v) for v in line.split())
+            types.add(tuple(GGML_TYPES.get(t, f"type{t}") for t in (gate, up[0] if up else gate, down)))
+    print("plan: " + json.dumps({"bytes": size, "experts": sorted(types)}))
 
 
 class Job:
