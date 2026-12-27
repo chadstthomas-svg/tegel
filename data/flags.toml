@@ -6,7 +6,7 @@
 # after an edit run `python3 tools/flags/gen.py` and commit what it writes (tools/flags/gen.py --check fails in CI
 # when a written file differs from this table).
 #
-# One section per program ([measure] is `tegel bench`); its entries stand in the order of that program's help. An
+# One section per program ([measure] is `tegel bench`, [setup] is `tegel setup`); its entries stand in the order of that program's help. An
 # entry is `<name>.<key>`, the name being the flag without its dashes (a short option keeps its dash: "-t").
 #
 #   flag     the facts. No `value`: a switch.
@@ -805,6 +805,14 @@ yes.doc = {type = "switch", default = "off", text = "The client asks nothing and
 fetch-client.flag = {action = "switch"}
 fetch-client.help = "download the inferometer client, or a newer release of Tegel's own copy, without asking: for scripts"
 fetch-client.doc = {type = "switch", default = "off", text = "Download the client, or a newer release of Tegel's own copy, without asking. For scripts."}
+engine-bin.flag = {hidden = true}
+started-in.flag = {hidden = true, default = "."}
+
+[setup]
+models-dir.flag = {value = "DIR"}
+models-dir.help = "where the models are downloaded to (default: models in Tegel's own folder)"
+config.flag = {value = "FILE"}
+config.help = "the settings file to write (default: basalt_config.json in Tegel's own folder)"
 engine-bin.flag = {hidden = true}
 started-in.flag = {hidden = true, default = "."}
 

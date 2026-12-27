@@ -20,6 +20,9 @@ void usage() {
                  "    JSON object to standard output instead (docs/configuration/doctor-json.md); --models-dir names the\n"
                  "    folder whose free disk space it reports when no model file is named\n"
                  // TEGEL-BEGIN
+                 BASALT_PROGRAM " setup [--models-dir DIR] [--config FILE] [--python PY]\n"
+                 "    sets Tegel up in the terminal, by questions: checks this PC, shows which models it can run, downloads and\n"
+                 "    converts the chosen one, writes basalt_config.json and starts the server\n"
                  BASALT_PROGRAM " bench MODEL.basalt | --config FILE | --endpoint URL [--profile quick|standard|full] [server args...]\n"
                  "    measures this machine with the Inferometer benchmark (docs/community.md): starts a server, runs the\n"
                  "    inferometer client against it and stops it; --endpoint measures one that runs already.  Then it\n"

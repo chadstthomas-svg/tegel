@@ -52,28 +52,30 @@ bool read_server_args(int argc, char** argv, ServerArgs& out) {
     return true;
 }
 
-// TEGEL-BEGIN: `tegel bench` starts serve/bench.py the way `tegel serve` starts the server. No checks here: the server it
-// starts makes them. The working directory changes, so the module is told where the command was given.
-int bench_subcommand(int argc, char** argv) {
+// TEGEL-BEGIN: `tegel bench` and `tegel setup` start serve/bench.py and serve/setup_cli.py the way `tegel serve` starts the server. No
+// checks here: the modules make them. The working directory changes, so the module is told where the command was given.
+int module_subcommand(int argc, char** argv, const char* module) {
+    const std::string tag = std::string(BASALT_PROGRAM " ") + argv[1];
     ServerArgs sa;
     if (!read_server_args(argc, argv, sa)) return 2;
-    for (const std::string& p : sa.problems) basalt::log::error(BASALT_PROGRAM " bench", "%s", p.c_str());
+    for (const std::string& p : sa.problems) basalt::log::error(tag.c_str(), "%s", p.c_str());
     if (!sa.problems.empty()) return 2;
     const std::string exe = basalt::platform::module_path(), root = basalt::platform::install_root();
     std::string here;
     if (exe.empty() || root.empty() || !basalt::platform::absolute_path(".", here)) {
-        basalt::log::error(BASALT_PROGRAM " bench", "cannot find this binary, the directory above it or the current directory");
+        basalt::log::error(tag.c_str(), "cannot find this binary, the directory above it or the current directory");
         return 1;
     }
     if (sa.python.empty()) sa.python = basalt::platform::python_interpreter(root);
     if (basalt::platform::set_working_dir(root) != 0) {
-        basalt::log::error(BASALT_PROGRAM " bench", "cannot enter %s", root.c_str());
+        basalt::log::error(tag.c_str(), "cannot enter %s", root.c_str());
         return 1;
     }
-    std::vector<std::string> args = {sa.python, "-m", "serve.bench", "--engine-bin", exe, "--started-in", here};
+    std::vector<std::string> args = {sa.python, "-m", module, "--engine-bin", exe, "--started-in", here};
     args.insert(args.end(), sa.args.begin(), sa.args.end());
     basalt::platform::exec_replacing(args);
-    basalt::log::error(BASALT_PROGRAM " bench", "cannot run %s: %s", sa.python.c_str(), std::strerror(errno));
+    basalt::log::error(tag.c_str(), "cannot run %s: %s: run `uv sync` in %s, or name an interpreter with --python", sa.python.c_str(),
+                       std::strerror(errno), root.c_str());
     return 1;
 }
 // TEGEL-END

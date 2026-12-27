@@ -69,6 +69,13 @@ class ServeLauncher(unittest.TestCase):
         self.assertEqual(self.out.read_text().splitlines(), ["-m", "serve.bench", "--engine-bin", str(ENGINE), "--started-in", str(self.dir),
                                                              "--model", str(self.dir / "m.basalt"), "--gpu", "0", "--upload"])
 
+    def test_setup_starts_its_module(self):
+        r = subprocess.run([str(ENGINE), "setup", "--models-dir", "m", "--config", "new.json", "--python", str(self.stub)],
+                           capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out.read_text().splitlines(), ["-m", "serve.setup_cli", "--engine-bin", str(ENGINE), "--started-in", str(self.dir),
+                                                             "--models-dir", "m", "--config", str(self.dir / "new.json")])
+
     @unittest.skipUnless(os.name == "posix", "symlinks")
     def test_every_name_starts_the_same_tree(self):
         # bin/tegel, bin/basalt and a link on the PATH: the server gets the program itself, beside its tree
