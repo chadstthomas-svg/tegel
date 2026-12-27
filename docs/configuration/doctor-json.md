@@ -21,6 +21,8 @@ exists. With a model file in the settings, its own folder is the one reported; `
   "driver": {"name": "610.57.04", "cuda": "13.3"},
   "gpus": [{"index": 0, "name": "RTX 5090", "arch": "12.0", "vram_mib": 32607}],
   "usable_gpus": [0],
+  "models": ["qwen4exp", "qwen35"],
+  "expert_types": [["Q8_0", "IQ4_XS"], ["NVFP4"]],
   "cuda": {"cublas": {"found": true, "path": "/usr/local/cuda/lib64/libcublas.so.13", "version": "13.6.0"}},
   "ram": {"total_mib": 124113, "available_mib": 89553},
   "disk": {"path": "/data/models", "free_bytes": 227761209344, "total_bytes": 488420507648},
@@ -34,6 +36,9 @@ exists. With a model file in the settings, its own folder is the one reported; `
 - `gpus` lists the cards the process sees (`CUDA_VISIBLE_DEVICES` applies); `index` is the `nvidia-smi` number and `arch` the
   compute capability. `usable_gpus` are the numbers of the cards
   this program has code for: Tegel's archive for GTX 10 cards does not run on an RTX card, and the other way round.
+- `models` are the architectures this program runs on cards before RTX 40, and `expert_types` the types it reads there in
+  routed experts: the up and down rows of an expert may have two types of the same group, and its gate rows have the up rows' type.
+  `tegel setup` judges a model from Hugging Face by both before it downloads it.
 - `ram.total_mib` is the machine's RAM and `ram.available_mib` what the process can get, both capped by a container's limit on Linux.
 - `checks` has one entry per check, in order. `status` is `ok`, `warn` or `fail`, and `message` is the line `basalt doctor`
   prints (a `warn` as a `warning:` line), with its fix when the status is `fail`.

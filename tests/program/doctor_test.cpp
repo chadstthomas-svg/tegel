@@ -78,6 +78,10 @@ int main() {
         r.kernel_archs = {75, 80};
         r.cards = {c1080, c2070, c3070, b4090};
         check(has(machine_json(r), "\"usable_gpus\":[1,2]"), "json: the cards this program runs on");
+        r.models = {"qwen4exp", "mistral5"};
+        r.expert_types = {{"Q8_0", "IQ4_XS"}, {"NVFP4"}};
+        check(has(machine_json(r), "\"models\":[\"qwen4exp\",\"mistral5\"],\"expert_types\":[[\"Q8_0\",\"IQ4_XS\"],[\"NVFP4\"]]"),
+              "json: the models it runs on them, and their experts' types");
     }
 #endif
     // TEGEL-END

@@ -8,7 +8,9 @@
 // TEGEL-BEGIN: old-GPU profile build code (0 in legacy/modern; 120/121 upstream)
 #include "basalt/core/cuda_cc.hpp"
 #if defined(BASALT_TEGEL_OLDGPU)
+#include "basalt/models/builtin.hpp"
 #include "oldgpu/blocks.hpp"
+#include "oldgpu/row_types.hpp"
 #endif
 // TEGEL-END
 #include "basalt/platform/cublas_library.hpp"
@@ -90,6 +92,9 @@ MachineReport machine_report() {
     // TEGEL-BEGIN: pass kCudaCC (0 in old-GPU profiles, BASALT_CUDA_CC upstream) instead of the undefined old-GPU macro
 #if defined(BASALT_TEGEL_OLDGPU)
     r.kernel_archs = basalt::oldgpu::kernel_archs();
+    basalt::models::register_builtin_models();
+    r.models = basalt::models::models_before_sm80(true);
+    r.expert_types = basalt::oldgpu::expert_type_groups();
 #endif
     r.findings.push_back(check_gpus(r.cards, r.cards_known, basalt::core::kCudaCC, r.kernel_archs));
     // TEGEL-END

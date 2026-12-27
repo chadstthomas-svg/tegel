@@ -38,6 +38,8 @@ struct MachineReport {
     bool cards_known = false;
     std::vector<DoctorCard> cards;
     std::vector<int> kernel_archs;      ///< TEGEL: as check_gpus takes them
+    std::vector<std::string> models;    ///< TEGEL: the architectures it runs on these cards
+    std::vector<std::vector<std::string>> expert_types;   ///< TEGEL: as oldgpu::expert_type_groups gives them
     bool cublas_loaded = false;
     std::string cublas_path, cublas_version;
     unsigned long long ram_total_mib = 0, ram_available_mib = 0;

@@ -157,6 +157,14 @@ std::string machine_json(const MachineReport& r) {
     for (const DoctorCard& c : r.cards)
         if (runs_here(c, r.kernel_archs)) out += (out.back() == '[' ? "" : ",") + std::to_string(c.number);
     out += "]";
+    const auto list = [](const std::vector<std::string>& names) {
+        std::string s;
+        for (const std::string& n : names) s += (s.empty() ? "" : ",") + quote(n);
+        return "[" + s + "]";
+    };
+    out += ",\"models\":" + list(r.models) + ",\"expert_types\":[";
+    for (size_t i = 0; i < r.expert_types.size(); ++i) out += (i ? "," : "") + list(r.expert_types[i]);
+    out += "]";
     // TEGEL-END
     out += ",\"cuda\":{\"cublas\":";
     if (!r.queried) out += "null";
