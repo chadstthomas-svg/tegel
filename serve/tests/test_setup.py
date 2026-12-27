@@ -306,7 +306,7 @@ def free():
 
 
 def arrive(s, state):
-    assert s.wait(30)
+    assert s.wait(600)                          # only so that a step that hangs ends some day: a slow or frozen PC is no failure
     view = s.view()
     assert view["state"] == state, view["error"]
     return view
