@@ -316,6 +316,11 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
 - **Measured:** a read of 512 rows, kernels alone, RTX 2070 SUPER: 722 us with 8-bit rows, 475 us; against FP32 the error is 5.7e-4
   of the rms, 1.3e-2 with 8-bit rows. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md), the only step that brought them
   closer to the reference.
+- **The norm before them:** the kernel that takes the pending write, norms the streams and rounds them had a block for each
+  stream of a row and passed the values through shared memory. In the prompt arithmetic a block now has a row's four streams
+  (1,024 threads, as the read of Basalt's prompt path has, `hc_read_kernel` at Basalt-Ampere 4aaccf2ab; written new) and a thread
+  keeps its eight values in registers. The sums are added in the old order, so the bits are the same, on every card. Measured, RTX
+  3070, 8,192 tokens, synced stages: hyper-connections 0.057 to 0.051 ms a token.
 - **Tried:** the codes exact in FP16 with their scales on the FP32 sums: 553 us, error 4.2e-4. The card's fast exponential in the gate:
   no gain.
 - **Gap:** Flash-Next keeps the integer products until its outputs are measured.
