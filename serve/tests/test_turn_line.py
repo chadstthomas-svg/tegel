@@ -98,7 +98,16 @@ class Line(unittest.TestCase):
         self.line.join("short", chat(3, 4))
         self.line.join("same chat", chat(1, 22))        # 12 blocks to read, but its cache is on the card
         self.line.done()
-        self.assertEqual(order_of(self.line, ["long", "short", "same chat"]), ["same chat", "short", "long"])
+        self.assertEqual(order_of(self.line, ["long", "short", "same chat"]), ["same chat", "long", "short"])   # "long" was passed once
+
+    def test_with_more_passes_the_least_to_read_goes_on_first(self):
+        line = TurnLine(passes=2)
+        line.join("running", chat(1, 10))
+        self.assertTrue(line.take("running", 0))
+        for key, prompt in (("long", chat(2, 30)), ("short", chat(3, 4)), ("same chat", chat(1, 22))):
+            line.join(key, prompt)
+        line.done()
+        self.assertEqual(order_of(line, range(3)), ["same chat", "short", "long"])
 
     def test_what_a_served_chat_shares_is_not_read(self):
         self.busy_with(chat(1, 40))
@@ -240,7 +249,7 @@ class ServedOrder(unittest.TestCase):
         for raw in (False, True):
             with self.subTest(raw=raw):
                 prompts = [chat(1, 6), chat(2, 1), chat(3, 3)]
-                self.assertEqual(self.served(self.service(), prompts, raw), [B, 3 * B, 6 * B])
+                self.assertEqual(self.served(self.service(), prompts, raw), [B, 6 * B, 3 * B])    # the long one is passed once
 
     def test_first_come(self):
         svc = self.service()
@@ -251,7 +260,8 @@ class ServedOrder(unittest.TestCase):
         for raw in (False, True):
             with self.subTest(raw=raw):
                 prompts = [chat(1, 6), chat(2, 1), chat(3, 3)]
-                self.assertEqual(self.served(self.service(), prompts, raw, cancel_at=1), [3 * B, 6 * B])
+                # the cancelled request had the turn before it saw the cancel, which passed the long one once
+                self.assertEqual(self.served(self.service(), prompts, raw, cancel_at=1), [6 * B, 3 * B])
 
     def test_one_client_is_served_as_it_comes(self):
         svc = self.service()

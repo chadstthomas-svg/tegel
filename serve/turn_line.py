@@ -15,7 +15,7 @@ import threading
 import time
 
 ORDERS = ("short-first", "first-come")
-PASSES = 2                  # --turn-passes: later requests that may go before a waiting one, then it is next; 0: arrival order
+PASSES = 1                  # --turn-passes: later requests that may go before a waiting one, then it is next; 0: arrival order
 BOOK_CHATS = 16             # the chats remembered: the engine's slot and its parked conversations
 TOKEN_BLOCK = 1024          # a prompt of token ids is compared in blocks of so many tokens
 TEXT_BLOCK = 4096           # a prompt of text in blocks of so many characters, about as many tokens
