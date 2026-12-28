@@ -55,14 +55,17 @@ blocks hold at most one checkpoint per slot, the server warns at startup. The fi
 is evicted last. Together they can fill the pool and leave no room for even the newest turn.
 Use fewer slots, or raise `--checkpoint-pool-mib` if the pool limit is binding and host RAM permits.
 
-With one slot and no conversation cache (`--conversation-cache-mib 0`, the default), a request on another
+With one slot and no conversation cache (`--conversation-cache-mib 0`), a request on another
 prefix moves the conversation it displaces to RAM, one at a time, if free RAM stays above the larger of
 `--conversation-cache-min-free-mib` (default 2560) and `--ram-reserve-mib`. The conversation's
 next turn resumes from it.
 
-On cards before Blackwell this works for Qwen4-35B-A3B, Qwen3.8-Flash-Next, Inkling 2 Mini, NemoChonk and Nemotron Cascade 3. The other
-models there read a chat again from its start when you come back to it after another one. NemoChonk's experts take most of a PC's RAM:
-if too little is left, the server reads the chat again too, and its log says `parking refused`.
+On cards before Blackwell the conversation cache in RAM is on without the flag, for every model: up to 8 chats
+(`--conversation-cache-slots`) share half of the RAM that is left after the load, and at least the room for one chat of the whole
+context where that much is free. The start line `conversations in RAM` names the size. Each chat that leaves the card for RAM still
+leaves `--conversation-cache-min-free-mib` free, and when other programs need RAM, parked chats leave it, the longest unused first,
+until that much is free again. A chat that finds no room is read again from its start at its next turn; the log then says
+`parking refused` or names the evicted ones. NemoChonk's and Flash-Next's experts take most of a 64 GB PC, so few chats fit there.
 
 A park the RAM tier has no room for sheds parked conversations first, the ones the eviction policy picks, until its own physical-RAM
 check passes; it is refused only when even an empty tier leaves too little free. The same shed serves an idle slot's conversation

@@ -170,8 +170,8 @@ int run_conv_cache_test() {
         }
         const uint64_t gib = 1ull << 30, state = 64ull << 20, ids = 262144 * 4;   // a checkpoint's bytes, a context's tokens
         const auto big = share_ram(48 * gib, 64 * gib, state, 65536, gib), tight = share_ram(4 * gib, 32 * gib, state, 262144, 0);
-        check(big.checkpoints == 12 && big.every == 8192 && big.parked == 8 * gib - 16 * state, "RAM to spare: a checkpoint every 8K tokens, an eighth of the machine in all");
-        check(tight.checkpoints == 8 && tight.every == 49152 && tight.parked == 9 * (state + ids), "little left: a quarter of it, the checkpoints wider apart");
+        check(big.checkpoints == 12 && big.every == 8192 && big.parked == 24 * gib - 16 * state, "RAM to spare: a checkpoint every 8K tokens, half of it for the conversations");
+        check(tight.checkpoints == 8 && tight.every == 49152 && tight.parked == 2 * gib - 12 * state, "little left: the checkpoints wider apart");
         check(share_ram(4 * gib, 32 * gib, state, 262144, 2 * gib).parked == 2 * gib + 9 * (state + ids) && share_ram(gib, 32 * gib, state, 262144, 2 * gib).parked == gib,
               "one conversation of a whole context fits where the RAM is there");
         check(share_ram(0, 32 * gib, state, 65536, gib).parked == 0, "none left: nothing is parked");
