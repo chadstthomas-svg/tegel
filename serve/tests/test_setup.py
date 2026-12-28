@@ -348,9 +348,9 @@ if "--list-flags" in sys.argv:
     print({flags!r})
 elif sys.argv[1] == "doctor":
     print(open({report!r}).read())
-elif sys.argv[1] == "--gpu-plan":
+elif sys.argv[1:3] == ["--serve", "--gpu-plan"]:
     import plans
-    print(json.dumps({{"memory": plans.answer(dict(zip(sys.argv[2::2], sys.argv[3::2])))}}))
+    print(json.dumps({{"memory": plans.answer(dict(zip(sys.argv[3::2], sys.argv[4::2])))}}))
 elif sys.argv[1] == "serve":
     import http.server
     port = json.load(open(sys.argv[3]))["server"]["port"]
