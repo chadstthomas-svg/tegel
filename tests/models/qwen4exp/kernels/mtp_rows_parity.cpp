@@ -17,6 +17,7 @@
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/shape.hpp"
+#include "../../../common/card_below.hpp"
 
 #include <cuda_runtime.h>
 
@@ -646,6 +647,7 @@ int main() {
         std::printf("skip: no CUDA device\n");
         return 77;
     }
+    if (basalt::test::card_below(8, 0, "the MTP layer's window kernels")) return 77;
     cudaStream_t s = nullptr;
     ck(cudaStreamCreate(&s), "stream");
     std::mt19937 rng(1234);
