@@ -412,9 +412,11 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Where:** `route_rows_kernel` in `src/models/qwen4exp/backend_ext_kernels.cu`, `route_left()` in the runtime.
 - **Origin:** that the card routes a prompt's rows is Basalt's (`route_kernel`, `src/models/qwen4exp/prefill/kernels_body_moe.inc`,
   Basalt-Ampere 4aaccf2ab), in FP32 there; written new for the host's bits.
-- **Measured,** 35B-A3B UD-IQ4_XS, 8,192 tokens, cold processes. RTX 2070: experts stage 0.163 to 0.146 ms a token, the read 1,912 to
-  1,978 tok/s (3 arms each). GTX 1080 with a Ryzen 5 2600, together with the two commits before (which gave 0.75 %): 1,040 to 1,108
-  tok/s (+6.5 %, 3 and 4 arms), experts stage 0.263 to 0.216. The slower the CPU, the more: its routing was what the card waited for.
+- **Measured,** 35B-A3B UD-IQ4_XS, cold processes, the same build without and with it, read in tok/s at 8,192 and at 16,000 tokens.
+  RTX 3070 with a Ryzen 5 3600XT: 3,538 to 3,846 (+8.7 %) and 3,369 to 3,670 (+9.0 %). With an RTX 2070 SUPER beside it, layers split: 3,909 to 4,369 and
+  4,191 to 4,471 (+6.7 %). GTX 1080 with a Ryzen 5 2600: 1,102 to 1,140 (+3.5 %) and 1,041 to 1,074 (+3.2 %). RTX 2070 with a
+  Ryzen 7 5800X: 2,156 to 2,160 and 1,961 to 1,980, inside the run-to-run spread of 1 %: no gain there and no loss. Two to four arms each.
+  What decides is what the card waited for: the host's routing of a chunk, against what else the card had to do meanwhile.
 - **A fault it had, and its test:** the first form had a warp shuffle behind `||`; a lane whose own rounding check had failed skipped it,
   and on cards from sm_70 on the others then wait for ever: a prompt stood still about once in a few 10^7 weights (found by the 16-bit
   activations' gate on an RTX 2070). The kernel test now makes one lane decide alone in every row (`lone_lane`), which stops the test at
