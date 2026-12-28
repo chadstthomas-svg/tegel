@@ -589,8 +589,8 @@ queue-timeout.flag = {value = "SECONDS", type = "float", default = 0}
 queue-timeout.help = "the longest a request waits for its model's turn; then it gets a 503 with Retry-After (0 = no limit, the default)"
 queue-timeout.doc = {type = "seconds", default = "off", text = "The longest a request waits for its model's turn; then it gets a 503 with `Retry-After`. [models](models.md#queue-limits)"}
 turn-order.flag = {value = "NAME", choices = ["short-first", "first-come"], default = "short-first"}
-turn-order.help = "who goes next when several requests wait for a one-slot model: short-first (default) lets the chat served last go on, then the request with the least to read, and nobody waits two minutes past its turn; first-come keeps arrival order"
-turn-order.doc = {type = "`short-first` or `first-come`", default = "`short-first`", text = "Who goes next when several requests wait for a one-slot model. [models](models.md#turn-order)"}
+turn-order.help = "who goes next when several requests wait for a one-slot model: short-first (default) lets the chat served last go on, then the request with the least to read, and nobody waits two minutes past its turn; first-come keeps arrival order; with --max-queue or --queue-timeout the requests wait in the router's queue, which is first come"
+turn-order.doc = {type = "`short-first` or `first-come`", default = "`short-first`", text = "Who goes next when several requests wait for a one-slot model. With `max-queue` or `queue-timeout` the order stays first come. [models](models.md#turn-order)"}
 idle-sleep.flag = {value = "SECONDS", type = "float", scope = "entry"}
 idle-sleep.help = "put the model to sleep after this many seconds without requests: its VRAM is freed, its RAM copy, conversations and learned expert placement stay, and the next request wakes it in a few seconds (Linux; the driver suspends the engine's GPU state)"
 idle-sleep.doc = {type = "seconds", default = "off", text = "Sleep after this long idle: VRAM freed, RAM kept, wake in seconds. Linux only. [running](../running.md#sleep---idle-sleep)"}
