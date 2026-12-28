@@ -90,8 +90,8 @@ Drives also write somewhat more inside than they are sent, more so when nearly f
 - Raise `--conversation-cache-disk-min-tokens` so that only long chats, which are slow to read again, are saved.
 - `--conversation-cache-dir` puts them on another drive. A hard disk will do: a chat lies in files of 4,096 tokens each, written and read from
   front to back. Calculated for 150 to 250 MB/s, a chat of 100,000 tokens returns in 4 to 6 s (NemoChonk, fp16 K/V) or 9 to 15 s (Qwen4, fp16), and
-  reading it again takes 25 s or more; not measured on one. On a drive that rotates one thread reads instead of eight
-  (`--conversation-cache-disk-readers`).
+  reading it again takes 25 s or more. On a drive that rotates one thread reads instead of eight (`--conversation-cache-disk-readers`).
+  None of this has been tried on a hard disk yet.
 - Do not let the machine swap: `vmstat 5` shows it in the column `so`. Leave more RAM free, or use a smaller model.
 - At its end the server logs how much it wrote since the start. `sudo smartctl -a /dev/nvme0` shows the drive's own total
   (`Data Units Written`) and `Percentage Used`.
