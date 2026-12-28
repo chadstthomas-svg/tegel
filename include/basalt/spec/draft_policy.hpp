@@ -168,4 +168,30 @@ private:
     int series_misses_ = 0;
 };
 
+/// How wide a copy goes in a session whose windows above the drafter's take a prompt's way (ModelSession::lookup_held): such a
+/// window costs a fixed time and little more with each row, and one that breaks off is read twice, its kept rows again.
+///
+/// A copy that has held for s tokens is taken to hold for W more with the chance s / (s + W). The widths s / 2, s and 2 s are
+/// weighed by the tokens they are expected to commit per millisecond, a break charged with the kept rows' second read, against
+/// the measured rate of the copies in regular windows. The cost of a width is the line through the wide windows measured on
+/// this machine; before two widths are measured it is taken as flat, and the first wide window is tried when the copy has held
+/// for a quarter of the widest. The streak is the reply's own; the times outlive it.
+class HeldCopy {
+public:
+    /// The rows of the next copy window: `regular`, the window the policy chose, or a wider one up to `widest`.
+    int width(int regular, int widest) const;
+    /// After a round: whether its drafts were a copy, its rows `t` (wide above `regular`), the drafts accepted and its time
+    /// (0: not timed).
+    void observe(bool copied, int regular, int t, int accepted, double round_ms);
+    void new_reply() { streak_ = 0; }
+
+    int streak() const { return streak_; }
+    double cost_ms(int rows) const;   // of a wide window that holds; 0 before one was measured
+
+private:
+    int streak_ = 0;                       // copied tokens accepted in a row
+    double tok_ = 0.0, ms_ = 0.0;          // regular copy rounds: decayed sums of their tokens and time
+    double n_ = 0.0, w_ = 0.0, t_ = 0.0, ww_ = 0.0, wt_ = 0.0;   // wide windows that held: decayed sums for the line
+};
+
 }  // namespace basalt::spec

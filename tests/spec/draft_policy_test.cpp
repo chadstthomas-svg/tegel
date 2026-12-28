@@ -40,6 +40,7 @@
 
 using basalt::spec::DraftPolicy;
 using basalt::spec::SuffixDrafter;
+using basalt::spec::HeldCopy;
 using basalt::spec::WideCopy;
 
 namespace {
@@ -571,6 +572,50 @@ int run_wide_copy_test() {
         const float ch[3] = {0.5f, 0.5f, 0.5f};
         check(p.choose_window(ch, 3, 31, 30).t > p.choose_window(ch, 3, 31, 30, true).t, "against stated chances too");
     }
+    std::printf(g_fail ? "FAIL\n" : "PASS\n");
+    return g_fail ? 1 : 0;
+}
+
+int run_held_copy_test() {
+    g_fail = 0;
+    std::printf("held_copy_test\n");
+    constexpr int kRegular = 4, kWidest = 256;
+    const auto wide_ms = [](int rows) { return 170.0 + rows; };   // a wide window: a fixed time and little more with each row
+    // feeds a copy that breaks off after `run` tokens; returns its time, and in `widest` the widest window it took
+    const auto run_of = [&](HeldCopy& h, int run, int& widest) {
+        double ms = 0.0;
+        widest = kRegular;
+        h.observe(false, kRegular, 1, 0, 6.0);
+        for (int left = run; left > 0;) {
+            const int t = h.width(kRegular, kWidest);
+            widest = std::max(widest, t);
+            const int kept = std::min(t, left);
+            const double cost = t > kRegular ? wide_ms(t) + (kept < t ? wide_ms(kept) : 0.0) : 26.0;
+            h.observe(true, kRegular, t, kept == t ? t - 1 : kept - 1, cost);
+            ms += cost;
+            left -= kept;
+        }
+        return ms;
+    };
+    HeldCopy h;
+    int widest = 0;
+    check(h.width(kRegular, kWidest) == kRegular, "no copy yet: the regular window");
+    run_of(h, 40, widest);
+    check(widest == kRegular, "a short copy stays in regular windows");
+    const double first = run_of(h, 600, widest);
+    check(widest > 64 && h.cost_ms(128) > 0.0, "a long copy is tried wide and measured");
+    const double later = run_of(h, 600, widest);
+    check(widest == kWidest && later < 0.6 * 600 / kRegular * 26.0 && later <= first, "a long copy takes the widest window once the line is measured");
+    check(std::abs(h.cost_ms(100) - wide_ms(100)) < 15.0, "the cost of a width is the line through the measured ones");
+    const double brief = run_of(h, 24, widest);
+    check(widest == kRegular && brief <= 6 * 26.0, "a copy of a few tokens is not read as a prompt");
+    h.new_reply();
+    check(h.streak() == 0 && h.width(kRegular, kWidest) == kRegular, "a new reply starts its streak over");
+    HeldCopy slow;   // wide windows that cost twice the regular windows of their tokens never pay
+    for (int i = 0; i < 40; ++i) slow.observe(true, kRegular, kRegular, kRegular - 1, 26.0);
+    for (const int rows : {64, 128}) slow.observe(true, kRegular, rows, rows - 1, rows * 6.5 * 2.0);
+    for (int i = 0; i < 40; ++i) slow.observe(true, kRegular, kRegular, kRegular - 1, 26.0);
+    check(slow.width(kRegular, kWidest) == kRegular, "wide windows slower than regular ones are left");
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
 }
