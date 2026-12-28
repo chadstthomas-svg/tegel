@@ -43,6 +43,7 @@ public:
         int64_t context = 0;
         int chunk = 0;                    ///< rows a forward gives the context at most
         int piece = 0;                    ///< and one call of tap() (0: chunk)
+        int hold = 0;                     ///< rows of forwards no longer than a block that wait for the next draft (0: none waits)
         bool half_cores = false;          ///< every card of the run has FP16 tensor cores
         int device = 0;
         cudaStream_t stream = nullptr;    ///< of the card's work on the model
@@ -62,8 +63,14 @@ public:
     /// Before the first tap on this card, once the cards before it have given theirs (`after`; null: nothing to wait for).
     /// `spare`: room for the forward's rows on this card.
     bool begin(int rows, bool cores, cudaEvent_t after, float* spare, int slot, std::string& err);
-    /// After the last tap: the rows, at positions pos0 on, join the context.
+    /// After the last tap: the rows, at positions pos0 on, join the context. With Setup::hold the rows of a forward no
+    /// longer than a block wait on the card: one pass takes them all before the next draft, or when no more fit. While no
+    /// draft is asked for, a written token then costs a copy of its taps.
     bool commit(int rows, int64_t pos0, bool cores, std::string& err);
+    /// The waiting rows join the context.
+    bool settle(std::string& err);
+    /// The waiting rows at `pos` and after it are another text's.
+    void drop(int64_t pos);
     /// Up to n tokens after `anchor`, the token at `pos`, where the context ends, each with its chance.
     bool draft(int32_t anchor, int64_t pos, int n, int32_t* ids, float* chance, int& made, std::string& err);
     /// The context holds nothing of this conversation before `pos`: rows that were skipped, or another conversation's.
@@ -111,12 +118,20 @@ private:
     std::vector<float*> taps_h_[2];       ///< two forwards' taps on their way between cards
     unsigned crossed_[2] = {};            ///< bit j: tap j lies there
     int first_ = -1;                      ///< the forward's first tap, whose rows start the sum
+    // short forwards' rows that wait
+    struct Held { int at, rows; int64_t pos0; bool cores; };
+    float* held_ = nullptr;               ///< [taps][hold][width]
+    std::vector<Held> waiting_;
+    int held_n_ = 0;                      ///< rows of held_ in use
+    bool holding_ = false;                ///< the forward under way waits
+    float* held(int j) const { return held_ + (static_cast<size_t>(j) * static_cast<size_t>(s_.hold) + static_cast<size_t>(held_n_)) * static_cast<size_t>(width_); }
     // a block's rows
     float *x_ = nullptr, *xn_ = nullptr, *y_ = nullptr, *b_ = nullptr, *dyn_ = nullptr, *q_ = nullptr, *up_ = nullptr;
     float *gate_ = nullptr, *logits_ = nullptr, *sel_ = nullptr;
     void* scratch_ = nullptr;
     gqa::TopPart *top_ = nullptr, *top_h_ = nullptr;
     float *emb_h_ = nullptr, *sel_h_ = nullptr;
+    float* masks_ = nullptr;              ///< the rows after the anchor's, the same in every block
 };
 
 }  // namespace basalt::oldgpu

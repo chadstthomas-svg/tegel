@@ -56,8 +56,8 @@ bool Dflash2::buffers(std::string& err) {
     const size_t V = static_cast<size_t>(s_.head_rows > 0 ? s_.head_rows : vocab_), parts = static_cast<size_t>(gqa::top_parts(static_cast<int64_t>(V)));
     uint8_t* scratch = nullptr;
     if (!mem_.rope(d_.hd, d_.rope_base, s_.context + d_.block, rope_, err) || !mem_.take(sum_, R * E, what, err) ||
-        !mem_.take(tmp_, P * E, what, err) || !mem_.take(k_, std::max(R, B) * kv, what, err) || !mem_.take(v_, std::max(R, B) * kv, what, err) ||
-        !mem_.take(x_, B * E, what, err) || !mem_.take(xn_, B * E, what, err) || !mem_.take(y_, B * E, what, err) || !mem_.take(b_, B * E, what, err) ||
+        !mem_.take(tmp_, P * E, what, err) || (s_.hold > 0 && !mem_.take(held_, fc_.size() * static_cast<size_t>(s_.hold) * E, what, err)) || !mem_.take(k_, std::max(R, B) * kv, what, err) || !mem_.take(v_, std::max(R, B) * kv, what, err) ||
+        !mem_.take(x_, B * E, what, err) || !mem_.take(masks_, (B - 1) * E, what, err) || !mem_.take(xn_, B * E, what, err) || !mem_.take(y_, B * E, what, err) || !mem_.take(b_, B * E, what, err) ||
         !mem_.take(dyn_, B * 4 * E / static_cast<size_t>(d_.conv_group), what, err) || !mem_.take(q_, B * q, what, err) || !mem_.take(gate_, B * std::max(ff, q), what, err) ||
         !mem_.take(up_, B * ff, what, err) || !mem_.take(logits_, B * V, what, err) || !mem_.take(sel_, B * kRank, what, err) ||
         !mem_.take(scratch, gqa::attend_scratch_bytes(d_.block, d_.window + d_.block, d_.n_kv), what, err) || !mem_.take(top_, B * parts, what, err))
@@ -93,7 +93,9 @@ bool Dflash2::open(const Setup& s, std::string& err) {
     cudaMemGetInfo(&before, &all);
     if (!load(err) || !buffers(err) || !dense_.open(mem_.room, err)) return false;
     const std::vector<int32_t> masks(static_cast<size_t>(d_.block - 1), d_.mask_id);   // a block's rows after the anchor's are always these
-    if (!s_.embed(masks.data(), d_.block - 1, emb_h_ + width_, err)) return false;
+    if (!s_.embed(masks.data(), d_.block - 1, emb_h_ + width_, err) ||
+        !good(cudaMemcpy(masks_, emb_h_ + width_, static_cast<size_t>(d_.block - 1) * static_cast<size_t>(width_) * 4, cudaMemcpyHostToDevice), "the drafter's rows", err))
+        return false;
     for (Matrix& m : fc_) dense_.load(m);
     dense_.load(select_);
     for (Layer& l : layers_)
@@ -125,6 +127,9 @@ bool Dflash2::from_host(float* to, const float* host, int rows, std::string& err
 }
 
 bool Dflash2::tap(int j, const float* x, int row0, int rows, bool cores, cudaStream_t from, int slot, std::string& err) try {
+    if (from == nullptr && holding_)
+        return good(cudaMemcpyAsync(held(j) + static_cast<size_t>(row0) * static_cast<size_t>(width_), x, static_cast<size_t>(rows) * static_cast<size_t>(width_) * 4, cudaMemcpyDeviceToDevice, stream_),
+                    "the drafter's rows", err);
     if (from == nullptr) return project(j, x, row0, rows, cores, err);
     crossed_[slot] |= 1u << j;
     const size_t E = static_cast<size_t>(width_);
@@ -135,6 +140,8 @@ bool Dflash2::tap(int j, const float* x, int row0, int rows, bool cores, cudaStr
 }
 
 bool Dflash2::begin(int rows, bool cores, cudaEvent_t after, float* spare, int slot, std::string& err) try {
+    holding_ = rows <= std::min(s_.hold, d_.block);
+    if (held_n_ > 0 && (!holding_ || held_n_ + rows > s_.hold) && !settle(err)) return false;
     first_ = -1;
     if (crossed_[slot] == 0) return true;
     const core::OnDevice on(mem_.device);
@@ -142,8 +149,8 @@ bool Dflash2::begin(int rows, bool cores, cudaEvent_t after, float* spare, int s
     const int piece = s_.piece > 0 ? s_.piece : s_.chunk;
     for (int j = 0; j < s_.crossing; ++j) {
         if ((crossed_[slot] >> j & 1u) == 0) continue;
-        if (!from_host(spare, taps_h_[slot][static_cast<size_t>(j)], rows, err)) return false;
-        for (int r = 0; r < rows; r += piece)
+        if (!from_host(holding_ ? held(j) : spare, taps_h_[slot][static_cast<size_t>(j)], rows, err)) return false;
+        for (int r = 0; r < rows && !holding_; r += piece)
             if (!project(j, spare + static_cast<size_t>(r) * static_cast<size_t>(width_), r, std::min(piece, rows - r), cores, err)) return false;
     }
     crossed_[slot] = 0;
@@ -153,7 +160,36 @@ bool Dflash2::begin(int rows, bool cores, cudaEvent_t after, float* spare, int s
     return false;
 }
 
+bool Dflash2::settle(std::string& err) try {
+    const core::OnDevice on(mem_.device);
+    const std::vector<Held> waiting = std::move(waiting_);
+    waiting_.clear(), held_n_ = 0, holding_ = false;
+    for (size_t i = 0; i < waiting.size();) {   // forwards that follow one another in the text, in one pass
+        size_t e = i + 1;
+        int rows = waiting[i].rows;
+        for (; e < waiting.size() && waiting[e].at == waiting[i].at + rows && waiting[e].pos0 == waiting[i].pos0 + rows && waiting[e].cores == waiting[i].cores; ++e) rows += waiting[e].rows;
+        first_ = -1;
+        for (size_t j = 0; j < fc_.size(); ++j)
+            if (!project(static_cast<int>(j), held_ + (j * static_cast<size_t>(s_.hold) + static_cast<size_t>(waiting[i].at)) * static_cast<size_t>(width_), 0, rows, waiting[i].cores, err)) return false;
+        if (rows > 0 && !commit(rows, waiting[i].pos0, waiting[i].cores, err)) return false;
+        i = e;
+    }
+    return true;
+} catch (const std::exception& e) {
+    err = e.what();
+    return false;
+}
+
+void Dflash2::drop(int64_t pos) {
+    for (Held& h : waiting_) h.rows = static_cast<int>(std::clamp<int64_t>(pos - h.pos0, 0, h.rows));
+}
+
 bool Dflash2::commit(int rows, int64_t pos0, bool cores, std::string& err) try {
+    if (holding_) {
+        waiting_.push_back({held_n_, rows, pos0, cores});
+        held_n_ += rows;
+        return true;
+    }
     const core::OnDevice on(mem_.device);
     add_norm(sum_, nullptr, hidden_norm_, rows, width_, d_.eps, sum_, stream_);
     for (size_t i = 0; i < layers_.size(); ++i) {
@@ -213,7 +249,10 @@ bool Dflash2::draft(int32_t anchor, int64_t pos, int n, int32_t* ids, float* cha
     n = std::min(n, B - 1);
     if (n < 1) return true;
     const int rows = d_.causal ? n + 1 : B;   // a causal block's rows do not go by those after them
-    if (!s_.embed(&anchor, 1, emb_h_, err) || !from_host(x_, emb_h_, rows, err)) return false;
+    if (held_n_ > 0 && !settle(err)) return false;
+    if (!s_.embed(&anchor, 1, emb_h_, err) || !from_host(x_, emb_h_, 1, err) ||
+        !good(cudaMemcpyAsync(x_ + E, masks_, static_cast<size_t>(rows - 1) * E * 4, cudaMemcpyDeviceToDevice, stream_), "a block", err))
+        return false;
     for (const Layer& l : layers_)
         if (!layer(l, pos, rows, err)) return false;
     // row t scores the token after row t - 1's

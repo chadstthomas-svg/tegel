@@ -5258,6 +5258,7 @@ bool OldGpuQwen4Runtime::load_block() {
     b.most = static_cast<int>(std::min<int64_t>(chunk_rows_, shape.window));
     basalt::oldgpu::Dflash2::Setup s;
     s.shape = shape, s.pack = b.pack.tensors(), s.context = o_.max_context, s.chunk = b.most, s.piece = static_cast<int>(std::min<int64_t>(piece_rows_, b.most));
+    s.hold = std::min(s.piece, 8 * shape.block);   // while the policy asks for no drafts, the context is brought up to date once in so many rows
     if (!load_draft_head(*b.file, b.head)) return false;
     s.half_cores = half_cores_, s.device = dev_index_, s.stream = stream_, s.head_rows = b.head.ids.empty() ? head_rows_ : static_cast<int64_t>(b.head.listed) + kContextRows;
     for (const int layer : b.pack.layers()) s.crossing += layer < lo_;
@@ -5336,6 +5337,7 @@ void OldGpuQwen4Runtime::forget_context(int64_t from) {
     b.from = std::max(b.from, b.at - b.drafter.cells());   // later rows took the oldest cells
     b.at = std::min(b.at, std::max<int64_t>(from, 0));
     b.from = std::min(b.from, b.at);
+    b.drafter.drop(b.at);
 }
 
 /// Drops the draft layer's cells from `from` on, and with them those whose places in the ring they took.
