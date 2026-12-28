@@ -234,8 +234,10 @@ experts the card holds.
 Since commit 3c3ee52a6 the drafter rests where it does not gain 3 % over plain rounds, and it is tried again as the chat
 goes on. The same runs on the two cards with five chats (the three above, a second story of 2,088 tokens and a question of
 2,077 with a short answer), drafter against plain, first and second turn: advice 1.153 and 1.198, code 1.371 and 1.449, the
-short answer 1.141 and 1.171, the story 0.984 and 0.992, the second story 0.996 and 0.991. All 30 texts are those of plain
-decode. A resting drafter still costs the experts whose place it took (147 of 3,657 on the second card) and the drafts
+short answer 1.141 and 1.171, the story 0.984 and 0.992, the second story 0.996 and 0.991. On the RTX 2070 SUPER alone: advice
+1.114 and 1.184, code 1.322 and 1.369, the short answer 1.110 and 1.142, the story 0.994 and 0.994, the second story 0.996
+and 0.991. All 30 texts of each are those of
+plain decode. A resting drafter still costs the experts whose place it took (147 of 3,657 on the second card) and the drafts
 that test the text again, up to 2 % in these runs. Two more runs of the same kind had an earlier state of this policy,
 which judged a drafting phase by its last rounds and so kept drafting on a story more often. With lookup on, as a server has it by default, lookup with the
 drafter against lookup alone: advice 1.048 and 1.152, code 1.358 and 1.453, the story 0.984 and 0.998, the second story
