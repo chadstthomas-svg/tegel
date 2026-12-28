@@ -54,6 +54,7 @@ public:
     bool use_lent(bool yes, std::string& err);
     bool helper() const { return s_.helper; }
     int device() const { return s_.device; }
+    int ring() const { return s_.parts; }        ///< the upload ring's parts beside a long chunk
     cudaStream_t stream() const { return s_.stream; }
 
     /// A new layer: the work launched before has run.
