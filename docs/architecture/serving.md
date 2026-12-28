@@ -63,8 +63,8 @@ existing prompt scheduling.
 
 ## Restored conversation buffers
 
-When a single slot switches to a different text conversation with the disk tier off, it can transfer its
-checkpoint buffers to the outgoing RAM image. The save finishes first. The image takes the buffers only
+When a single slot switches to a different text conversation, it can transfer its
+checkpoint buffers to the outgoing image, for the RAM tier or the disk tier's writer. The save finishes first. The image takes the buffers only
 after capture succeeds and returns them if the RAM cache refuses it. The cache charges the same bytes as
 for a copy. The free RAM check adds the new checkpoint entries to the capture cost and excludes the buffers
 already in RAM.

@@ -228,7 +228,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     if (o.conversation_cache_min_tokens > 0 && (int64_t) live.size() < o.conversation_cache_min_tokens) return true;
     if (basalt::core::conversation_keeps_latest_turn(checks, kept)) return true;
     const bool ram_on = conversations->enabled();
-    const bool handoff = bs.size() == 1 && !disk.enabled() && live_imgs.empty() && req_imgs.empty() &&
+    const bool handoff = bs.size() == 1 && live_imgs.empty() && req_imgs.empty() &&
                          can_handoff_checkpoints(checks, kept);
     if (!ram_on && !disk.enabled()) return park_untiered(handoff);
     const auto t0 = ram_on ? Clock::now() : Clock::time_point{};
@@ -284,7 +284,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     const bool tier_refuses = !conversations->holds(estimate, held, warm_credit);
     // RAM does not admit the whole image: what the disk tier takes is written from the session instead, before the
     // RAM tier makes room for an image that will not come
-    if (disk_wants && chosen_park_route(session().streams_cells(), tier_refuses, capture_admit(estimate, floor)) ==
+    if (disk_wants && chosen_park_route(session().streams_cells(), tier_refuses, capture_admit(allocation, floor)) ==
                       basalt::program::serve::ParkRoute::Stream) {
         const auto t0 = Clock::now();
         std::string se;
@@ -372,6 +372,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
         return true;
     }
     if (to_disk) {
+        if (handoff) handoff_checkpoints(checks, image.checkpoints);
         (void) disk.put(std::move(image), disk_queue_cap());
     } else {
         size_t bytes = 0;
