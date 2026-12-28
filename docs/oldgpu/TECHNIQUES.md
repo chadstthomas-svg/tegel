@@ -279,6 +279,11 @@ ends in the chunk, with the sums in the order of the appends one by one, so the 
 on an RTX 3070 spends 0.055 ms a token in attention where it spent 0.065. The idea is Basalt's (its prompt path appends a
 chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are written new. Code: `backend_ext_qsa_select.cu`.
 
+Qwen4's long-chunk attention rounds queries and softmax weights to FP16 once, as Basalt's does. For four days each was
+the sum of two FP16 halves, which matched the FP32 attention to 2e-5 at four products a key where one suffices. With
+one rounding the output is within 5e-3 of its rms, the tail test's KLD moved by -0.0008 +- 0.0005 (better, 72
+conversations), and attention takes 0.044 ms a token of an 8,192-token read on an RTX 3070 where it took 0.055.
+
 ### 15 One read of the weights for a few rows
 - **What:** two to four rows of a draft window, or a short turn, are multiplied in one pass over the weights.
 - **Where:** `src/oldgpu/q8_window.*` for Q8_0, `row_product` for the other types. `Dense` calls both. Qwen4 has its own.

@@ -688,8 +688,8 @@ void test_qsa_attention(int64_t H, int64_t KV, int64_t D, int rows, bool prompt,
         d.stream = bstream();
         run(ops->qsa_prompt_attn(*device, plan, d), "qsa_prompt_attn");
         const auto ga = fetch(da, nq), gg = fetch(dg, nq);
-        compare(name + " attention", ga, want, 2e-5);
-        compare(name + " gated", gg, want_g, 2e-5, &want);   // the gate halves the rms, not the attention's largest error
+        compare(name + " attention", ga, want, prompt && !fp32 ? 1e-2 : 2e-5);   // queries and weights rounded to FP16 once: half of 2^-10 of values up to 4, the rms is 0.3
+        compare(name + " gated", gg, want_g, prompt && !fp32 ? 1e-2 : 2e-5, &want);   // the gate halves the rms, not the attention's largest error
         if (prompt) {
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < 20; ++i) ops->qsa_prompt_attn(*device, plan, d);
