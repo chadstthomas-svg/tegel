@@ -347,8 +347,8 @@ RowExperts::RowExperts(ExpertShape shape, ExpertActivation act, const char* who,
         const DownShape down{l.down_type, shape_.n_in, shape_.n_ff};
         const auto like = std::find_if(forms_.begin(), forms_.end(), [&](const auto& f) { return f != nullptr && f->is(down, l.down_at); });
         // Q4_0 by columns only for a run without tensor cores: with them a long prompt's products are so quick that turning
-        // the experts to rows for them and back cost more of a prompt than the tokens' gain was worth (Nemotron on an
-        // RTX 3070 with an RTX 2070 SUPER: 2,048 tokens read in 782 ms against 734 ms)
+        // the experts to rows for them and back cost more of a prompt than the tokens' gain was worth (on an RTX 3070 with
+        // an RTX 2070 SUPER: 2,048 tokens read in 782 ms against 734 ms)
         const bool turned = l.down_type != kQ4_0 || !half_cores_;
         forms_.push_back(shape_.gated || !turned || !down.has_columns() ? nullptr : like != forms_.end() ? *like : std::make_shared<DownByColumn>(down, l.down_at));
     }
