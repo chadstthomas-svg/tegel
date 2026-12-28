@@ -34,6 +34,9 @@ private:
     bool reset() override;
     int feed_rows() const override { return chunk_; }
     void reading(int64_t tokens) override { long_read_ = tokens > Stage::kFewRows; }
+    void stop_when(std::function<bool()> stop) override {
+        for (Stage* s : stages_) s->stop_when(stop);
+    }
     bool feed(const int32_t* tokens, int n, bool prompt) override;
     bool settle() override { return !second_ || second_->settle(err_); }
     bool logits(int row, std::vector<float>& out) override;

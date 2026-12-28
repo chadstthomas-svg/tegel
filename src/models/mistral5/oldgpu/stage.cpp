@@ -592,6 +592,7 @@ bool Stage::forward(int rows, int64_t pos0, bool prompt, bool cores, std::string
         return r;
     };
     for (const Block& b : blocks_) {
+        if (prompt && !stop_.go_on(stream_, err)) return false;
         if (prompt && b.moe >= 0 && !experts_.read_ahead(b.moe, rows, err)) return false;
         if (b.kind != Kind::Mlp) {
             if (b.moe >= 0) {

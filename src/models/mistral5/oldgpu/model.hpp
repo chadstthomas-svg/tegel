@@ -67,6 +67,9 @@ private:
     bool reset() override;
     int feed_rows() const override { return chunk_; }
     void reading(int64_t tokens) override { reading_ = tokens; }
+    void stop_when(std::function<bool()> stop) override {
+        for (Stage* s : stages_) s->stop_when(stop);
+    }
     bool feed(const int32_t* tokens, int n, bool prompt) override;
     /// feed()'s work; the position stays.
     bool advance(const int32_t* tokens, int n, bool prompt);

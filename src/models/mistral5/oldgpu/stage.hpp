@@ -9,6 +9,7 @@
 #include "models/mistral5/pack.hpp"
 #include "oldgpu/dense.hpp"
 #include "oldgpu/experts.hpp"
+#include "oldgpu/read_stop.hpp"
 #include "oldgpu/routing.hpp"
 #include "oldgpu/row_experts.hpp"
 #include "oldgpu/top_logits.hpp"
@@ -54,6 +55,8 @@ public:
         std::vector<std::pair<int32_t, int32_t>> ranked;   ///< (MoE layer of the model, expert), most used first
     };
     ~Stage();
+    /// See Conversation::stop_when.
+    void stop_when(const std::function<bool()>& stop) { stop_.when(stop); }
     bool open(const Setup& s, std::string& err);
     /// Device bytes open() takes on the stage's card, and on the helper, without the experts it keeps there.
     struct Need {
@@ -192,6 +195,7 @@ private:
     Geometry g_;
     bool counting_ = false;              ///< take() counts and gives nothing (need)
     backend::WeightMemory::Count counted_;
+    basalt::oldgpu::ReadStop stop_;
     cudaStream_t stream_ = nullptr;
     cudaStream_t beside_ = nullptr;      ///< a long chunk's recurrence and its routes on the way to the host
     cudaEvent_t routed_ev_ = nullptr, normed_ev_ = nullptr;

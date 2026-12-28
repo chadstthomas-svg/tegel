@@ -47,6 +47,9 @@ struct WeightPlaces {
     uint64_t trunk_host = 0;     ///< of the other weights, what no card holds; a lookup table is not among them
 };
 
+/// The error of a read that stop_when()'s question ended.
+inline constexpr const char* kReadStopped = "the read was stopped";
+
 /// Every call makes the devices it uses current itself. A call that returns false leaves its reason in error().
 class Conversation {
 public:
@@ -69,6 +72,9 @@ public:
     /// Those tokens, for a runtime that fetches what a feed() needs before it comes. They stay where they are until the next
     /// call, which names none when the read has ended, also early.
     virtual void coming(std::span<const int32_t> tokens) { (void) tokens; }
+    /// Until the next call, which names none: a prompt's feed() may ask `stop` between its layers, from any of its threads. When
+    /// that says yes, feed() or the settle() after it fails with the error kReadStopped, and the state is somewhere inside the chunk.
+    virtual void stop_when(std::function<bool()> stop) { (void) stop; }
     /// Runs `n` tokens from position() on, which moves past them. `prompt`: they are read, not decoded.
     virtual bool feed(const int32_t* tokens, int n, bool prompt) = 0;
     /// Waits for prompt tokens still being read behind feed().

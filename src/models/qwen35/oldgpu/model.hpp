@@ -30,6 +30,9 @@ private:
     int feed_rows() const override { return chunk_; }
     int checkpoint_rows() const override { return kLongChunk; }
     void reading(int64_t tokens) override { how_ = tokens > basalt::oldgpu::attention::kFewRows ? Stage::Rows::long_prompt : Stage::Rows::prompt; }
+    void stop_when(std::function<bool()> stop) override {
+        for (const auto& s : stages_) s->stop_when(stop);
+    }
     bool feed(const int32_t* tokens, int n, bool prompt) override;
     bool settle() override { return !split() || behind_.settle(err_); }
     bool logits(int row, std::vector<float>& out) override;

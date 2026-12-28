@@ -23,7 +23,14 @@ public:
     Session(Conversation& c, std::string kv) : c_(c), kv_(std::move(kv)) {}
 
     Result prefill_chunk(const PrefillRequest& r) override {
-        const Result read = read_chunk(r);
+        if (r.stop) c_.stop_when(r.stop);
+        Result read = read_chunk(r);
+        if (!read.ok() && c_.error() == kReadStopped && r.stop && r.stop()) {   // as at a chunk's end, only that the state is lost: the caller sees its own stop
+            (void) c_.settle();
+            lost_ = true;
+            read = {};
+        }
+        if (r.stop) c_.stop_when(nullptr);
         c_.coming({});
         aside_at_[0] = aside_at_[1] = -1;   // whichever way the read ended, its copies are not checkpoints of the next one
         return read;
@@ -187,6 +194,7 @@ public:
     }
     Result running_restored(int64_t pos, const uint8_t*) override {
         c_.restored(pos);
+        lost_ = false;
         return {};
     }
     Result set_history(const int32_t* tokens, int64_t n) override {
@@ -459,10 +467,11 @@ private:
             return {Status::Refused, "the request runs past the context of " + std::to_string(c_.max_context()) + " tokens"};
         rows_.clear();
         const int64_t at = c_.position();
-        if (pos == at) return {};
+        if (lost_ && pos != 0) return {Status::Error, "the state was lost when a read was stopped, and no checkpoint has been restored"};
+        if (pos == at && !lost_) return {};
         if (pos > window_from_ && pos < at)   // the last window's tokens past it were dropped
             return c_.keep(pos) ? Result{} : Result{Status::Error, c_.error()};
-        if (pos == 0) return c_.reset() ? Result{} : Result{Status::Error, c_.error()};
+        if (pos == 0) return lost_ = false, c_.reset() ? Result{} : Result{Status::Error, c_.error()};
         return {Status::Error, "the request starts at position " + std::to_string(pos) + " but the state is at " + std::to_string(at)};
     }
 
@@ -492,6 +501,7 @@ private:
     bool only_lowers_ = false;               // if it raises none
     std::vector<std::vector<float>> rows_;   // the last window's logits, each empty until asked for
     int64_t window_from_ = 0;                // where the last window starts
+    bool lost_ = false;                      // a read was stopped inside a chunk: its position says nothing about the state
     std::vector<int32_t> history_;           // of every row of the window
     int history_len_ = 0;
     int32_t anchor_ = -1;                    // what draft_end() drafts from

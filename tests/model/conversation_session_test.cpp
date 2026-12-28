@@ -639,6 +639,65 @@ private:
     int64_t copy_ = -1, ready_ = -1, slots_[2] = {-1, -1};
 };
 
+/// Layers in a chunk, each of which moves its state; it asks between them.
+class Layers final : public Counting {
+public:
+    static constexpr int kLayers = 10;
+    void stop_when(std::function<bool()> stop) override { stop_ = std::move(stop); }
+    bool feed(const int32_t* t, int n, bool prompt) override {
+        for (int l = 0; l < kLayers; ++l) {
+            if (prompt && stop_ && stop_()) return why = kReadStopped, false;
+            state += n;
+        }
+        return Counting::feed(t, n, prompt);
+    }
+    bool reset() override { return state = 0, Counting::reset(); }
+    void restored(int64_t at) override { state = at * kLayers, Counting::restored(at); }
+    const std::string& error() const override { return why; }
+    int64_t state = 0;
+    std::string why;
+
+private:
+    std::function<bool()> stop_;
+};
+
+/// A read that is stopped inside a chunk ends as one stopped at its end, and nothing goes on from the state it left.
+static void stopped_reads() {
+    const std::vector<int32_t> tokens(30, 1);
+    for (const int from : {0, 6}) {
+        for (const int after : {0, 1, 7, 15}) {   // questions answered with no
+            Layers c;
+            const auto s = make_conversation_session(c, "none");
+            PrefillRequest r;
+            r.tokens = tokens.data(), r.n_tokens = from;
+            check(from == 0 || s->prefill_chunk(r).ok(), "a read before it");
+            int asked = 0;
+            r.pos = from, r.n_tokens = 24;
+            r.stop = [&] { return asked++ >= after; };
+            check(s->prefill_chunk(r).ok(), "a stopped read is no fault");
+            const bool inside = after != 0;   // the first question comes before the chunk; at the second no layer has run, which the session cannot know
+            check((c.state != c.position() * Layers::kLayers) == (after > 1), "it ended between two layers, or before its first chunk");
+            r.stop = nullptr;
+            r.n_tokens = 6;
+            if (inside && from > 0) {
+                const auto why = s->prefill_chunk(r);
+                check(why.status == Status::Error && why.message.find("no checkpoint") != std::string::npos, "nothing goes on from there");
+                check(s->running_restored(from, nullptr).ok(), "its checkpoint comes back");
+            }
+            check(s->prefill_chunk(r).ok() && c.position() == from + 6 && c.state == c.position() * Layers::kLayers, "and the next read has the right state");
+        }
+    }
+    Layers c;
+    const auto s = make_conversation_session(c, "none");
+    PrefillRequest r;
+    r.tokens = tokens.data(), r.n_tokens = 6;
+    c.why = kReadStopped;   // of an earlier read
+    r.kept = [](int64_t) { return false; };
+    r.keep = {3};
+    r.stop = [] { return false; };
+    check(!s->prefill_chunk(r).ok(), "a fault of a read nobody stopped stays one");
+}
+
 /// Checkpoints inside a prompt read: at the ends of the chunks that reach their positions, in order, with the state there.
 static void checkpoints() {
     Aside c;
@@ -756,6 +815,7 @@ static void refused_memory() {
 
 int main() {
     refusals();
+    stopped_reads();
     short_lists();
     Counting c;
     const auto s = make_conversation_session(c, "none");
