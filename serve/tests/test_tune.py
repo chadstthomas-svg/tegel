@@ -308,15 +308,16 @@ def test_a_start_is_timed_with_the_text_of_the_use(tmp_path, monkeypatch):
     found = tune.Tune("tegel", tmp_path / "c.json", "mix", 300, {}, 131072).measure(entry)
     assert (found["read"], found["write"]) == (3.0, 3.0) and list(tmp_path.iterdir()) == []
     assert given["models"] == [{"model": "m.basalt", "mtp": "d.basalt"}] and given["words"][2:] == ["--totals-file", "none"]
-    asked = asked[3:]                                           # the first start of all read the texts once before
+    assert [n for _, n in asked[:4]] == [16, 106, 106, 106]      # the first start of all answers them once before
+    asked = asked[4:]
     kept = asked[0][0]
     assert all(chat[:1] == kept and len(chat) == 3 for chat, _ in asked[1:]) and [n for _, n in asked] == [16, 106, 106, 106]
     asked = []
     tune.Tune("tegel", tmp_path / "c.json", "stories", 300, {}, 131072).measure(entry)
-    assert "lighthouse" in asked[2][0][0]["content"] and [n for _, n in asked] == [1, 16, 256] and asked[0][0] != asked[2][0]
+    assert "lighthouse" in asked[3][0][0]["content"] and [n for _, n in asked] == [16, 256, 16, 256] and asked[1][0] != asked[3][0]
     asked = []
     tune.Tune("tegel", tmp_path / "c.json", "code", 300, {}, 131072, full=True).measure(entry, "N-gram table")
-    assert [n for _, n in asked] == [1, 1, 16, 480]             # other text first
+    assert [n for _, n in asked] == [1, 16, 480, 16, 480]         # other text first
 
 
 @pytest.mark.parametrize("context, full, kept, new", [(131072, False, 16000, 4000), (131072, True, 60000, 12000), (32768, True, 16000, 4000),

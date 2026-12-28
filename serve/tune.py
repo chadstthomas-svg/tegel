@@ -306,13 +306,13 @@ class Tune:
                     state = {**state_of(server.base), "drafter": (entry.get("mtp"), entry.get("spec"))}
                     if title == "N-gram table":
                         request(server.base, other_text(), 1)
-                    if not self.count:                      # the first start of all finds the n-gram rows of the texts read already, as the others do
-                        for chat in chats[1:]:
-                            request(server.base, [user("Read this.\n\n" + chat[-1]["content"])], 1)
-                    first = request(server.base, chats[0], 16)
-                    if not self.count:
-                        each = WRITE_S / (len(chats) - 1) * first["written"] / first["write"]
+                    if not self.count:                      # the first start of all: the n-gram rows of the texts are read then, as the others find them
+                        hello = request(server.base, [user("Say hello.")], 16)
+                        each = WRITE_S / (len(chats) - 1) * hello["written"] / hello["write"]
                         self.count = WRITE_FULL if self.full else int(max(WRITE_MIN, min(WRITE, each)))
+                        for chat in chats[1:]:
+                            request(server.base, [user("Read this.\n\n" + chat[-1]["content"])], self.count)
+                    request(server.base, chats[0], 16)
                     turns = [request(server.base, chat, self.count) for chat in chats[1:]]
             finally:
                 trial.unlink(missing_ok=True)
