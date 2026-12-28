@@ -317,9 +317,9 @@ class Setup:
         if state in (CHOOSE, FAILED) and self.report.get("usable_gpus"):
             out["models"] = self._rows()
             out["link"] = words.LINK
-            out["basis"] = words.basis(table.CONTEXT)
+            out["basis"] = words.basis(table.CONTEXT, len(table.usable_cards(self.report)))
             out["found"] = self.found[0]["model"] if self.found else None
-            out["names"] = {"here": words.HERE, "short": words.SHORT, "not_here": words.NOT_HERE}
+            out["names"] = {"here": words.HERE, "poor": words.POOR, "not_here": words.NOT_HERE}
             out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in [*self._partials(), *self._orphans()]]
         if self.model:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
@@ -666,7 +666,10 @@ class Setup:
                     row["verdict"] += f". {words.HERE}"
                 out.append(row | {"about": entries[0]["about"], "page": f"{fetching.HUB}/{source['repo']}",
                                                               "licence_text": words.licence(source.get("licence")), "installed": False})
-        rank = (table.GOOD, table.SLOW, table.SHORT, table.NO)
+        rank = (table.GOOD, table.SLOW, table.POOR, table.NO)
+        good = next((r for r in [*out, *here] if r["fit"] == table.GOOD), None)
+        for s in (s for r in [*here, *out] for s in r["sizes"] if good and s["ask"]):
+            s["ask"] += words.better(good["name"])
         return [*sorted(here, key=lambda m: rank.index(m["fit"])), *sorted(out, key=lambda m: len(rank) if m["id"] == found else rank.index(m["fit"]))]
 
     def _row(self, name: str, entries: list[dict], packs: dict[str, dict]) -> dict:
@@ -682,7 +685,7 @@ class Setup:
     def _size(self, model: dict, fit: dict, installed: bool) -> dict:
         row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model["quant"], model["source"]["repo"]),
                "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": installed,
-               "ask": words.short(model["name"], fit) if fit["fit"] == table.SHORT else "",
+               "ask": words.against(model["name"], fit) if fit["fit"] == table.POOR else "",
                "estimate": bool(model.get("estimate")), "drafter": "drafter" in model,
                "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
         return {**row, "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}

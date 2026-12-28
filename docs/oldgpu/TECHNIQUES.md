@@ -480,7 +480,7 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   every token, over the link. Code: `src/models/qwen4exp/oldgpu_history.*`, `--kv-resident`. GTX 1080 with 120,000 tokens in use: 39.9 to 42.3 tok/s,
   but 45.4 to 44.3 at 4,000. Same bits.
 - **K/V in INT8:** half the room. It changes the output and needs a KL comparison. Inkling: `src/models/inkling2/oldgpu/cells.cuh`, the kernels
-  take the format as a template argument ([INKLING2.md](INKLING2.md#kv)).
+  take the format as a template argument. It costs that model accuracy measurably, so FP16 stays its default ([INKLING2.md](INKLING2.md#kv)).
 
 ### 21 Park chats in RAM
 - **What:** another chat comes, and the first one's K/V and state wait in RAM. Its next turn reads only the new text.

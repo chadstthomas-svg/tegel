@@ -19,7 +19,7 @@ STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "confirm
 OWN = "Set the values yourself"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
         "button": "Look at it"}
-HERE, SHORT, NOT_HERE, NO = "On this PC", "Not recommended on this PC", "Does not fit this PC", "Does not fit: "     # the headings of the models
+HERE, POOR, NOT_HERE, NO = "On this PC", "Not recommended on this PC", "Does not fit this PC", "Does not fit: "     # the headings of the models
 DRIVES = {"nvme": "NVMe SSD", "sata": "SATA SSD", "hard": "Hard disk", "usb": "USB drive", "other": "Drive of a kind that Tegel cannot tell"}
 USES = {"code": "Coding", "chat": "Chat", "stories": "Writing stories", "mix": "A mix"}
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
@@ -75,11 +75,12 @@ def memory(n: float, up: bool = False) -> str:
     return f"{n:.1f} GB" if n < 9.95 else f"{n:.0f} GB"
 
 
-def takes(f: dict) -> str:
-    """What a size takes on this PC; `f` is setup_models.fit's answer. Nothing where it cannot run: the verdict has the number."""
+def takes(f: dict, cards: bool = False) -> str:
+    """What a size takes on this PC; `f` is setup_models.fit's answer. Nothing where it cannot run: the verdict has the number.
+    `cards`: says that the VRAM is that of both cards."""
     if f["fit"] == "no":
         return ""
-    return f"{memory(f['total'])} VRAM and RAM without the chat" if "total" in f else f"{memory(f['vram'])} VRAM, {memory(f['ram'])} RAM"
+    return f"{memory(f['total'])} VRAM and RAM without the chat" if "total" in f else f"{memory(f['vram'])} VRAM{' over both cards' if cards else ''}, {memory(f['ram'])} RAM"
 
 
 def drafter(source: dict | None) -> dict:
@@ -123,7 +124,7 @@ def preset(p: dict) -> str:
         text = (f"Also up to {tokens(p['settings']['max-context'])} tokens" + (", with the chat in RAM" if p["fit"]["history"] else "")
                 + (f". Keeps 1 GB of {card} card free and u" if p["spare"] else ". U") + "nloads the model after 10 minutes without a question")
         return text + rest(p)
-    text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'])}" + (", with the chat in RAM" if p["fit"]["history"] else "")
+    text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'], len(p['fit']['cards']) > 1 and p['id'] == 'recommended')}" + (", with the chat in RAM" if p["fit"]["history"] else "")
     return text + rest(p)
 
 
@@ -140,14 +141,28 @@ def refused(answer: dict) -> str:
     return f"This does not fit: {answer['why']}. {longest}"
 
 
-def basis(context: int) -> str:
-    return f"VRAM and RAM are those for a chat of up to {tokens(context)} tokens."
+def basis(context: int, cards: int) -> str:
+    return f"VRAM and RAM are those for a chat of up to {tokens(context)} tokens." + (" VRAM is that of both cards together." if cards > 1 else "")
 
 
-def short(name: str, f: dict) -> str:
-    """What to know before a model is taken that runs only with shorter chats."""
-    return (f"{name} runs on this PC only with chats of up to {tokens(f['context'])} tokens. The instructions and tools of a coding agent alone can fill "
-            f"much of that. Setup sets this limit.")
+def against(name: str, f: dict) -> str:
+    """What to know before a model is taken that runs only with shorter chats or very slowly."""
+    out, wrote = [], measured(f)
+    if f["verdict"] == "short":
+        out.append(f"{name} runs on this PC only with chats of up to {tokens(f['context'])} tokens. The instructions and tools of a coding agent alone "
+                   "can fill much of that. Setup sets this limit.")
+    if "crawl" in (f["verdict"], f.get("slower")):
+        out.append(f"{name} does not fit in VRAM: {memory(f['over'])} of it run from RAM, and it writes very slowly{wrote and ', ' + wrote}.")
+    return " ".join(out)
+
+
+def measured(f: dict) -> str:
+    s = f.get("speed")
+    return f"about {s['write']:.0f} tok/s, measured on {s['on']}" if s else ""
+
+
+def better(name: str) -> str:
+    return f" {name} fits this PC."
 
 
 def verdict(f: dict) -> str:
@@ -166,6 +181,7 @@ def how_it_fits(f: dict) -> str:
         "ssd": f"Slower: {over} are read from the SSD",
         "bare": f"Slower: a full chat leaves no room for experts on the card{'s' if len(f['cards']) > 1 else ''}, so the CPU computes them",
         "mlp": f"Slower: {over} run from RAM",
+        "crawl": f"Very slow here{measured(f) and ': ' + measured(f)}",
         "vram": f"{NO}needs {memory(f.get('vram', 0), up=True)} VRAM {chat}, {memory(f['vram_free'])} of {cards} are usable",
         "ram": f"{NO}needs {memory(f.get('ram', 0), up=True)} RAM {chat}, {memory(f['ram_free'])} are free",
         "disk": f"{NO}needs {gb(f['disk'])} of disk, {gb(f['disk_free'] or 0)} are free"}[f["verdict"]]

@@ -18,7 +18,7 @@ from pathlib import Path
 from serve import ROOT, doctor, setup_text as words
 from serve.util.console import RESET, color_on, palette
 
-FITS = {"good": "ok", "slow": "warn", "short": "warn", "no": "warn"}     # the colour of a verdict
+FITS = {"good": "ok", "slow": "warn", "poor": "warn", "no": "warn"}     # the colour of a verdict
 BAR = 24
 
 
@@ -124,12 +124,12 @@ def item(i: int, *parts: str | tuple[str, str]) -> None:
 
 def choose_model(view: dict) -> dict | None:
     """The chosen size of a model; None: it comes from a link."""
-    can, short, cannot = ([m for m in view["models"] if (m["fit"] if m["fit"] in ("short", "no") else "") == how] for how in ("", "short", "no"))
+    can, poor, cannot = ([m for m in view["models"] if (m["fit"] if m["fit"] in ("poor", "no") else "") == how] for how in ("", "poor", "no"))
     here = sum(m["installed"] for m in can)
 
     def model(i: int, m: dict) -> None:
         item(i, (m["name"], "label"), ("  " + m["about"], "secondary"))
-        say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n" if m not in short[-1:] else "", indent=5)
+        say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n" if m not in poor[-1:] else "", indent=5)
     head(view["heading"])
     say((view["basis"], "secondary"), "\n")
     for i, m in enumerate(can, 1):
@@ -137,9 +137,9 @@ def choose_model(view: dict) -> dict | None:
             say((view["names"]["here"] if i == 1 else "To download", "label"), "\n")
         model(i, m)
     item(len(can) + 1, (view["link"]["title"], "label"))
-    if short:
-        head(view["names"]["short"], "label")
-        for i, m in enumerate(short, len(can) + 2):
+    if poor:
+        head(view["names"]["poor"], "label")
+        for i, m in enumerate(poor, len(can) + 2):
             model(i, m)
     if cannot:
         head(view["names"]["not_here"], "label")
@@ -148,7 +148,7 @@ def choose_model(view: dict) -> dict | None:
     for left in view["leftovers"]:
         say("\n", ("Note: ", "warn"), left)
     print()
-    rows = [*can, None, *short]                                 # None: the link
+    rows = [*can, None, *poor]                                 # None: the link
     chosen = rows[number("Model", len(rows), next((i for i, m in enumerate(rows) if m and m["id"] == view["found"]), 0))]
     if chosen is None:
         return None

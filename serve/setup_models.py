@@ -15,15 +15,16 @@ from serve import ROOT
 PATH = ROOT / "data" / "setup-models.toml"
 GIB, MIB = 1 << 30, 1 << 20
 FAMILIES = {"6.0", "6.1", "7.5", "8.0", "8.6"}      # doctor's `arch` of the cards Tegel has kernels for
-# How a size fits this PC. `slow` runs, with a part of it outside the memory it should lie in; `short` runs only with shorter chats than
-# CONTEXT, which is offered and never recommended.
-GOOD, SLOW, SHORT, NO = "good", "slow", "short", "no"
+# How a size fits this PC. `slow` runs, with a part of it outside the memory it should lie in; `poor` runs only with shorter chats than
+# CONTEXT or very slowly, and is offered with advice against it.
+GOOD, SLOW, POOR, NO = "good", "slow", "poor", "no"
 SHORT_TITLE = "The longest chat that fits"
 DRIVER = 600 * MIB                          # of each card, taken by the driver and a desktop
 PROGRAM = 4 * GIB                           # free RAM beside what a model holds: 2 GiB the program takes, 2 it leaves free (--ram-reserve-mib)
 PINNED = 1 + 1 / 36                         # the driver's list of page-locked RAM (pin_tracking_bytes)
 MAPPED = 1 / 512                            # the card's table of it (pin_mapping_bytes)
 NEAR = 0.05                                 # with less than this part of the memory left, setup's sum is not certain
+MOST = 1 / 3                                # of a dense model: with more of it in RAM it writes very slowly
 BARE = 0.02                                 # a card that holds less of the experts than this holds none that matter
 CONTEXT, LONGER = 128 << 10, 256 << 10      # the tokens a chat can have: what every choice is judged by and offers, and the longer choice
 CONTEXT_MIN = 2048                          # what a person can type
@@ -70,7 +71,7 @@ def preselected(sizes: list[tuple[dict, dict]]) -> tuple[dict | None, bool]:
     good = [m for m, f in sizes if f["fit"] == GOOD]
     if small := [m for m in good if bits(m["quant"]) <= CLASS]:
         return max(small, key=lambda m: bits(m["quant"])), True         # the first of the highest class
-    return next(iter(good), None) or next((m for how in (SLOW, SHORT) for m, f in sizes if f["fit"] == how), None), False
+    return next(iter(good), None) or next((m for how in (SLOW, POOR) for m, f in sizes if f["fit"] == how), None), False
 
 
 def runs(model: dict, report: dict) -> bool:
@@ -148,7 +149,7 @@ def placed(model: dict, cards: list[dict], context: int, spare: int = 0) -> tupl
 
 def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None = None, context: int = 0, keep: int = 0) -> dict:
     """fits() of the recommended context, or of `context`. Where the recommended one does not fit, but a shorter one does: that of the longest
-    that does, as SHORT, with the `wanted` context and with what is `slower` at it (a verdict, or None)."""
+    that does, as POOR, with the `wanted` context and with what is `slower` at it (a verdict, or None)."""
     def at(tokens):
         return fits(model, report, disk_needed, disk_free, tokens, keep)
     out = at(context or context_of(model))
@@ -159,7 +160,11 @@ def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None =
     if not fitting:
         return out
     f = at(steps[fitting - 1])
-    return {**f, "fit": SHORT, "verdict": "short", "wanted": out["context"], "slower": f["verdict"] if f["fit"] == SLOW else None}
+    return shortened(f, out["context"])
+
+
+def shortened(f: dict, wanted: int) -> dict:
+    return {**f, "fit": POOR, "verdict": "short", "near": False, "wanted": wanted, "slower": f["verdict"] if f["fit"] != GOOD else None}
 
 
 def fits(model: dict, report: dict, disk_needed: int, disk_free: int | None, context: int, keep: int) -> dict:
@@ -201,7 +206,16 @@ def fits(model: dict, report: dict, disk_needed: int, disk_free: int | None, con
         return answer(SLOW, "bare") if spare < BARE * held["experts"] else answer(GOOD, "fits")
     if outside and short > 0:
         return answer(NO, "ram")
-    return answer(SLOW, "mlp", over=outside, vram=need - outside) if outside else answer(GOOD, "fits")
+    if outside:
+        most = outside > MOST * held["card"]
+        return answer(POOR if most else SLOW, "crawl" if most else "mlp", over=outside, vram=need - outside, speed=speed(model, cards))
+    return answer(GOOD, "fits")
+
+
+def speed(model: dict, cards: list[dict]) -> dict | None:
+    """What the size was measured to write on cards like these: an entry of its `speed`."""
+    return next((s for s in model.get("speed", []) if s["cards"] == len(cards) and cards[0]["arch"] in s["arch"]
+                 and s["vram-gib"] == round((cards[0].get("vram_mib") or 0) / 1024)), None)
 
 
 def presets(model: dict, report: dict) -> list[dict]:
@@ -212,8 +226,8 @@ def presets(model: dict, report: dict) -> list[dict]:
     if len(cards) > 1:
         base["gpu-mode"] = model["two-cards"]
     base["max-context"] = context
-    out = [{"id": "recommended", "title": SHORT_TITLE if first["fit"] == SHORT else "Recommended", "settings": base, "fit": first}]
-    if first["fit"] != SHORT and model.get("context", 0) >= LONGER and ((longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"])
+    out = [{"id": "recommended", "title": SHORT_TITLE if first["verdict"] == "short" else "Recommended", "settings": base, "fit": first}]
+    if first["verdict"] != "short" and model.get("context", 0) >= LONGER and ((longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"])
                                                        or longer["verdict"] == "bare"):
         out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": LONGER}, "fit": longer})
     roomy = fit(model, report, context=context, keep=GIB)
@@ -236,8 +250,7 @@ def confirmed(model: dict, report: dict, offered: list[dict], answers: dict[str,
         elif a:
             if (context := a["context"] // STEP * STEP) < SHORTEST:
                 return []
-            f = fit(model, report, context=context)
-            f |= {"fit": SHORT, "verdict": "short", "near": False, "wanted": p["fit"].get("wanted", p["fit"]["context"]), "slower": f["verdict"] if f["fit"] == SLOW else None}
+            f = shortened(fit(model, report, context=context), p["fit"].get("wanted", p["fit"]["context"]))
             p = {**p, "title": SHORT_TITLE, "settings": {**p["settings"], "max-context": context}, "fit": f, "busy": a["busy"]}
         out.append(p)
     return out
