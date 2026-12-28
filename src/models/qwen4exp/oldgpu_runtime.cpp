@@ -3034,6 +3034,7 @@ bool OldGpuQwen4Runtime::run_stage(int rows, int64_t pos0, bool prompt) {
     if (!ok) {   // a stopped read, too: its copies from this card's host buffers end before the next chunk fills them
         (void) cudaStreamSynchronize(stream_);
         cold_.clear(), cpu_misses_.clear();
+        aside_next_ = false;   // a later window keeps its state before in the same place
         return false;
     }
     if (window_open_) std::swap(d_gdn_state_all_, d_gdn_state_before_);

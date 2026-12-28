@@ -26,9 +26,8 @@ public:
         if (r.stop) c_.stop_when(r.stop);
         Result read = read_chunk(r);
         if (!read.ok() && c_.error() == kReadStopped && r.stop && r.stop()) {   // as at a chunk's end, only that the state is lost: the caller sees its own stop
-            (void) c_.settle();
             lost_ = true;
-            read = {};
+            read = c_.settle() || c_.error() == kReadStopped ? Result{} : Result{Status::Error, c_.error()};   // a card's own fault stays one
         }
         if (r.stop) c_.stop_when(nullptr);
         c_.coming({});
@@ -187,6 +186,7 @@ public:
                 c_.aside_state(i, s);
                 return {};
             }
+        if (save && lost_) return {Status::Error, kLost};
         if (save && pos != c_.position())
             return {Status::Refused, "the state is at position " + std::to_string(c_.position()) + ", not " + std::to_string(pos)};
         c_.running_state(s);
@@ -467,7 +467,7 @@ private:
             return {Status::Refused, "the request runs past the context of " + std::to_string(c_.max_context()) + " tokens"};
         rows_.clear();
         const int64_t at = c_.position();
-        if (lost_ && pos != 0) return {Status::Error, "the state was lost when a read was stopped, and no checkpoint has been restored"};
+        if (lost_ && pos != 0) return {Status::Error, kLost};
         if (pos == at && !lost_) return {};
         if (pos > window_from_ && pos < at)   // the last window's tokens past it were dropped
             return c_.keep(pos) ? Result{} : Result{Status::Error, c_.error()};
@@ -501,6 +501,7 @@ private:
     bool only_lowers_ = false;               // if it raises none
     std::vector<std::vector<float>> rows_;   // the last window's logits, each empty until asked for
     int64_t window_from_ = 0;                // where the last window starts
+    static constexpr const char* kLost = "the state was lost when a read was stopped, and no checkpoint has been restored";
     bool lost_ = false;                      // a read was stopped inside a chunk: its position says nothing about the state
     std::vector<int32_t> history_;           // of every row of the window
     int history_len_ = 0;

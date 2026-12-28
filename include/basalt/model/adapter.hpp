@@ -174,7 +174,7 @@ struct PrefillImageSpan {
 struct PrefillCallbacks {
     std::function<void(int)> progress;   ///< called at the end of each chunk
     std::function<void(int)> live;       ///< an estimate from a driver thread inside a chunk
-    std::function<bool()> stop;          ///< true ends the read at a chunk's end
+    std::function<bool()> stop;          ///< true ends the read, at a chunk's end or inside one; from then on it stays true until the call returns
 };
 
 struct PrefillRequest : PrefillCallbacks {

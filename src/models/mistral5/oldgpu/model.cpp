@@ -329,7 +329,7 @@ bool Model::feed(const int32_t* tokens, int n, bool prompt) {
         aside_next_ = -1;
         // the second card may still be at an earlier chunk, and a checkpoint that comes back next must not meet its writes
         std::string dropped;
-        if (second_) (void) second_->settle(dropped);
+        if (second_ && !second_->settle(dropped) && err_ == model::kReadStopped) err_ = dropped;   // a fault there outweighs the stop here
         return false;
     }
     pos_ += n;

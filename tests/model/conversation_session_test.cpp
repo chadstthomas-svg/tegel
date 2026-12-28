@@ -671,11 +671,13 @@ public:
         }
         return Counting::feed(t, n, prompt);
     }
+    bool settle() override { return broken ? (broken = false, why = "the second card", false) : Counting::settle(); }
     bool reset() override { return state = 0, Counting::reset(); }
     void restored(int64_t at) override { state = at * kLayers, Counting::restored(at); }
     const std::string& error() const override { return why; }
     int64_t state = 0;
     std::string why;
+    bool broken = false;   // the next settle() finds a fault of another card
 
 private:
     std::function<bool()> stop_;
@@ -702,10 +704,23 @@ static void stopped_reads() {
             if (inside && from > 0) {
                 const auto why = s->prefill_chunk(r);
                 check(why.status == Status::Error && why.message.find("no checkpoint") != std::string::npos, "nothing goes on from there");
+                basalt::core::RunningState st;
+                check(!s->running_state(c.position(), true, st).ok() && s->running_state(c.position(), false, st).ok(), "and nothing is kept of it");
                 check(s->running_restored(from, nullptr).ok(), "its checkpoint comes back");
             }
             check(s->prefill_chunk(r).ok() && c.position() == from + 6 && c.state == c.position() * Layers::kLayers, "and the next read has the right state");
         }
+    }
+    {
+        Layers two;
+        two.broken = true;
+        const auto t = make_conversation_session(two, "none");
+        int asked = 0;
+        PrefillRequest q;
+        q.tokens = tokens.data(), q.n_tokens = 24;
+        q.stop = [&] { return asked++ >= 7; };
+        const auto read = t->prefill_chunk(q);
+        check(read.status == Status::Error && read.message == "the second card", "a fault found while a read stops stays one");
     }
     Layers c;
     const auto s = make_conversation_session(c, "none");
