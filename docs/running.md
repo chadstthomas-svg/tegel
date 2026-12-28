@@ -66,7 +66,8 @@ context where that much is free. The start line `conversations in RAM` names the
 leaves `--conversation-cache-min-free-mib` free, and when other programs need RAM, parked chats leave it, the longest unused first,
 until that much is free again. At most half of the RAM that can be spared is page-locked for them; the system may swap out the rest of a
 parked chat before the server acts, and that chat then comes back more slowly. A chat that finds no room is read again from its start at its next turn; the log then says
-`parking refused` or names the evicted ones. What chats begin with alike, a system prompt with its tools, is stored once
+`parking refused` or names the evicted ones. A long chat that is read again can go on with slightly other words than one that was resumed: its
+prompt is read in other parts, and the sums inside them round differently. What chats begin with alike, a system prompt with its tools, is stored once
 (`--prompt-cache-root`); put what changes, such as the date, at the end of a system prompt. The log line `chat:` says for each request how much was
 reused, and from where. A short parked chat keeps fewer of its checkpoints, so that they take no more RAM than its K/V: after an edit
 far back in it more is read again. NemoChonk's and Flash-Next's experts take most of a 64 GB PC, so few chats fit there.
