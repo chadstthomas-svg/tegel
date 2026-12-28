@@ -29,6 +29,7 @@ private:
     bool reset() override;
     int feed_rows() const override { return chunk_; }
     int checkpoint_rows() const override { return kLongChunk; }
+    static_assert(basalt::oldgpu::attention::kFewRows == model::Conversation::kExactRows, "exact and rounded part where the kernels do");
     void reading(int64_t, bool rounded) override { how_ = rounded ? Stage::Rows::long_prompt : Stage::Rows::prompt; }
     void stop_when(std::function<bool()> stop) override {
         for (const auto& s : stages_) s->stop_when(stop);

@@ -548,7 +548,8 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   could move with the place of a cut, and both are fixed by the prompt alone now. (a) The arithmetic: up to 64 tokens exact, longer rounded.
   It goes by the piece of the prompt (the system prompt, the rest up to the turn's end, the tokens after that; `PromptPieces`), not by what is left
   of it to read, and the session tells the runtime (`Conversation::reading(tokens, rounded)`). A read is divided between the first two only
-  where one of them is short. (b) Blocks: Qwen4 and Flash-Next compute neighbouring rows of a long prompt together (the recurrence 16 on FP16
+  where one of them is short. The tokens after the turn's checkpoint stay a piece of their own: a reply that is asked again reads only those,
+  and must come out as the first time. (b) Blocks: Qwen4 and Flash-Next compute neighbouring rows of a long prompt together (the recurrence 16 on FP16
   tensor cores, the attention 8 on every card), counted from where a read begins. The runtime says so (`Conversation::block_rows()`, from the
   kernels' own constants), and a start ends at a multiple of it: at most 15 tokens are read again. The other models' kernels give a row the
   same bits wherever a prompt is divided, which their kernel tests check. `shared_start_bits_test` sends whole requests to a model whose rows

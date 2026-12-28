@@ -626,6 +626,7 @@ private:
     static constexpr int64_t kPieceRows = shape::kPieceRows;    // rows the dense stages take at a time, which bounds their scratch
     static_assert(kPieceRows % backend_ext::cuda::kPromptBlockRows == 0, "a chunk ends where its kernels' blocks do");
     static constexpr int kCpuRows = backend_ext::kFewRows;           // feeds up to this may leave experts to the CPU
+    static_assert(kCpuRows == kExactRows, "exact and rounded part where the kernels do");
     int64_t reading_ = 0;      // tokens the feeds read together
     bool rounded_ = false;     // in a long prompt's arithmetic
     int64_t read_from_ = 0;    // the position of the first of them, -1 before they start
