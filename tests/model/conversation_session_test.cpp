@@ -417,6 +417,8 @@ static void parking() {
     auto other = kv;
     other[0].head_dim = 2;
     check(!t->restore_cells(other, 5).ok(), "another layout is refused");
+    other = kv, other[0].format = 1;
+    check(!t->restore_cells(other, 5).ok(), "and so are cells of another format");
     other = kv;
     other.pop_back();
     check(!t->restore_cells(other, 5).ok(), "and so is another number of layers");
