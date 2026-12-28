@@ -14,6 +14,7 @@
 #include "models/qwen4exp/backend_ext_internal.hpp"
 #include "models/qwen4exp/backend_ext_math.cuh"
 #include "models/qwen4exp/backend_ext_prompt.hpp"
+#include "models/qwen4exp/host_routing.hpp"
 #include "oldgpu/row_experts.hpp"
 #include "../../oldgpu/random_blocks.hpp"
 #include "reference_kernels.hpp"
@@ -1805,6 +1806,56 @@ void test_row_best() {
 }
 
 /// Experts, shared expert, routed sum and write.  Every expert serves a different set of the tokens.
+/// The card's routes are the host's, bit for bit, in every row it does not leave to the host, and it leaves few.
+void test_route_rows() {
+    for (const auto& [n_expert, top_k] : {std::pair{256, 8}, std::pair{512, 16}, std::pair{256, 1}, std::pair{512, 32}}) {
+        const int rows = 6000;
+        std::vector<float> logits = randn(static_cast<size_t>(rows) * n_expert, 3.0f);
+        const auto at = [&](int r, int e) -> float& { return logits[static_cast<size_t>(r) * n_expert + e]; };
+        for (int r = 0; r < rows; r += 7) at(r, (r * 5 + 3) % n_expert) = at(r, r % n_expert);              // equal scores
+        for (int r = 1; r < rows; r += 11)                                                                    // a wide span: some p tiny
+            for (int e = 0; e < n_expert; ++e) at(r, e) *= 40.0f;
+        for (int r = 2; r < rows; r += 13)                                                                    // all nearly equal
+            for (int e = 0; e < n_expert; ++e) at(r, e) = 1.0f + 1e-7f * static_cast<float>((e * 37 + r) % 5);
+        for (int e = 0; e < n_expert; ++e) at(3, e) = -2.5f;                                                   // all equal
+        at(5, 9) = std::numeric_limits<float>::infinity();
+        at(6, 1) = std::numeric_limits<float>::quiet_NaN();
+        for (const bool renorm : {true, false}) {
+            const size_t slots = static_cast<size_t>(rows) * top_k;
+            std::vector<int32_t> ids(slots, -7);
+            std::vector<float> w(slots, -7.0f);
+            int32_t* d_ids = dev(ids);
+            float* d_w = dev(w);
+            const std::string name = "route_rows " + std::to_string(n_expert) + " top " + std::to_string(top_k) + (renorm ? " renorm" : "");
+            run(ops->route_rows(*device, {dev(logits), d_ids, d_w, rows, n_expert, top_k, renorm, bstream()}), name.c_str());
+            cu(cudaMemcpy(ids.data(), d_ids, slots * sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
+            w = fetch(d_w, slots);
+            int left = 0, differ = 0;
+            for (int r = 0; r < rows; ++r) {
+                std::string why;
+                const size_t o = static_cast<size_t>(r) * top_k;
+                std::vector<int32_t> id(static_cast<size_t>(top_k));
+                std::vector<float> ww(static_cast<size_t>(top_k));
+                const bool finite = models::qwen4exp::router_topk_rows(logits.data() + static_cast<size_t>(r) * n_expert, 0, 1, n_expert, top_k, renorm, id, ww, why);
+                if (ids[o] == ext::kRouteOnHost) {
+                    ++left;
+                    continue;
+                }
+                differ += static_cast<int>(!finite || std::memcmp(&ids[o], id.data(), id.size() * 4) != 0 || std::memcmp(&w[o], ww.data(), ww.size() * 4) != 0);
+            }
+            check(differ == 0, name + ": the host's ids and weights (" + std::to_string(differ) + " rows differ)");
+            check(ids[5 * static_cast<size_t>(top_k)] == ext::kRouteOnHost && ids[6 * static_cast<size_t>(top_k)] == ext::kRouteOnHost, name + ": a row that is not finite is the host's");
+            // left to the host: the rows of equal or nearly equal scores, and those whose least chance is tiny
+            check(left >= 2 && left <= rows / 7 + rows / 11 + rows / 13 + 16, name + ": few rows left to the host (" + std::to_string(left) + ")");
+        }
+    }
+    std::vector<float> one(64 * 4);
+    std::vector<int32_t> ids(4 * 8);
+    std::vector<float> w(4 * 8);
+    check(ops->route_rows(*device, {dev(one), dev(ids), dev(w), 4, 64, 8, true, bstream()}).status == backend::Status::NotImplemented,
+          "route_rows refuses experts its warps do not hold");
+}
+
 void test_row_moe(QuantFormat gate_up, QuantFormat ex_down) {
     const std::string types = std::string(" ") + backend::quant_format_name(gate_up) + "/" + backend::quant_format_name(ex_down);
     const int N = 2048, F = 512, hc = 4, K = 8;
@@ -2043,6 +2094,7 @@ int main(int argc, char** argv) {
     test_row_hc({QuantFormat::BF16, QuantFormat::BF16, QuantFormat::BF16}, false);
     for (const bool round : {false, true}) test_row_hc({QuantFormat::Q8_0, QuantFormat::Q6_K, QuantFormat::Q8_0}, round);
     test_row_hc_read();
+    test_route_rows();
     for (const QuantFormat few : {QuantFormat::BF16, QuantFormat::Q8_0}) test_row_gdn(few);
     test_row_keep();
     test_row_best();

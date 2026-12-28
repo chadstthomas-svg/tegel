@@ -4,6 +4,7 @@
 # working-set lock of a host region (CPU only).
 add_executable(platform_memory_test
   tests/platform/memory_test.cpp
+  tests/platform/memory_commit_test.cpp
   tests/platform/memory_thp_test.cpp)
 target_link_libraries(platform_memory_test PRIVATE core ${_gpu_runtime_target})
 basalt_embed_manifest(platform_memory_test)
@@ -12,6 +13,11 @@ basalt_cpu_test(NAME platform_memory_test COMMAND platform_memory_test)
 add_executable(gpu_mem_info_test tests/core/gpu_mem_info_test.cpp)
 target_link_libraries(gpu_mem_info_test PRIVATE core ${_gpu_runtime_target})
 basalt_cpu_test(NAME gpu_mem_info_test COMMAND gpu_mem_info_test)
+
+# masked and biased redraws use disjoint Philox counters (CPU only).
+add_executable(redraw_counter_test tests/core/redraw_counter_test.cpp)
+target_link_libraries(redraw_counter_test PRIVATE core ${_gpu_runtime_target})
+basalt_cpu_test(NAME redraw_counter_test COMMAND redraw_counter_test)
 
 # A path carried as UTF-8 reaching the OS intact: the seam in both directions, and a path past 260 chars
 # (longPathAware). The program also runs itself as a child with a non-ASCII name as one argument, which is how a
