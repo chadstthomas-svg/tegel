@@ -79,8 +79,9 @@ QLC drives can have much less: look yours up. Calculated, not measured, from the
 | 100 first saves of 82K tokens | 250 GB | about 6.6 years |
 | Agents at work all day: three or four chats of 50K to 200K tokens in turn, more than RAM holds | 220 to 235 GB | 7 years |
 
-The last line is a forecast for Qwen4: the requests of two logged days replayed on these rules, with fp16 K/V and 12 to 17 GB for parked
-chats. NemoChonk's K/V is smaller: 93 to 96 GB, 17 years. With room in RAM for the chats in use most of it is not written.
+The last line is a forecast for Qwen4: one log of two days, in which several agents shared one slot, replayed on these rules, with fp16 K/V and 12 to 17 GB for parked
+chats. NemoChonk's K/V is smaller: 93 to 96 GB, 17 years. With room in RAM for the chats in use most of it is not written, and a single chat
+writes far less: the first lines.
 
 Drives also write somewhat more inside than they are sent, more so when nearly full.
 
