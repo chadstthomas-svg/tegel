@@ -184,11 +184,13 @@ public:
             }
         if (save && pos != c_.position())
             return {Status::Refused, "the state is at position " + std::to_string(c_.position()) + ", not " + std::to_string(pos)};
+        if (save && !c_.saving()) return {Status::Error, c_.error()};
         c_.running_state(s);
         return {};
     }
-    Result running_restored(int64_t pos, const uint8_t*) override {
+    Result running_restored(int64_t pos, const uint8_t* head) override {
         c_.restored(pos);
+        if (head != nullptr) c_.restored_head(head);
         return {};
     }
     Result set_history(const int32_t* tokens, int64_t n) override {
