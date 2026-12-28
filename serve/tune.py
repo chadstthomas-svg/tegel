@@ -396,10 +396,6 @@ def forget_table(pack: Path) -> None:
         os.close(fd)
 
 
-def quiet(_text: str) -> None:
-    pass
-
-
 def decide(runs: tuple[list[dict], list[dict]]) -> dict:
     """The choice to keep: the other one than the present only if both of its runs are shorter than both of the present one, by more than
     the runs of one choice differ and by LEAST. `gain`: the part of the time that it saves."""
