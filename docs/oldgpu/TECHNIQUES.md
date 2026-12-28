@@ -40,6 +40,7 @@ The last two are dense: they have no experts.
 | [31 Hyper-connection products on tensor cores](#31-hyper-connection-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [32 BF16 products on tensor cores](#32-bf16-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
+| [34 An estimate before the output matrix](#34-an-estimate-before-the-output-matrix) (option) | yes | COULD | - | - | - | COULD | - |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
 | [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | yes | **COULD** | yes | - | - |
 | [20 K/V in RAM](#20-kv-in-ram-and-in-int8) | yes | yes (f) | **COULD** | - | - | - | - |
@@ -485,6 +486,40 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
 - **Grammars and tool calls:** the server draws without the mask and checks the token. Only a refused token is drawn again, from all logits with the
   mask (1.2 ms): 38 times in 126,307 windows of our test logs. A mask on the card, or a longer list, is not worth its code.
 - **Nemotron** has it since b8df38217. On one card it alone changes little: RTX 3070 600 tokens at 98.6 to 100.0 tok/s, GTX 1080 58.2 to 58.4.
+
+### 34 An estimate before the output matrix
+- **What:** `--head-shortlist [MARGIN]`, off by default: **it changes output**, for it may miss a token. The output matrix is read once a token, whole.
+  In Q6_K the high 2 bits of the weights lie apart from the rest. A first pass over them and the scales, with the activations in 8 bits, estimates
+  every token's score. Only tokens within MARGIN logits (alone: 4) of the 64th best estimate then get their score, with the bits the whole product
+  gives it. No copy of the matrix is kept.
+- **All scores** are computed as before when a request needs them: top-p or min-p without top-k, more than 32 likely tokens, a bias or penalty that can raise
+  a token, log probabilities. After such a draw the next one starts with the whole matrix.
+- **Where:** `src/oldgpu/head_shortlist.*` for any Q6_K matrix in whole blocks; Qwen4's `run_head()` and `score_all()`. Qwen4-35B-A3B has it. In Q8_0 a
+  weight's bits lie in one byte, so a first pass in place would read as much as the product: Inkling 2 and Nemotron Cascade 3 would gain nothing.
+- **What it misses**, Qwen4-35B-A3B, 17,408 output rows of 136 conversations of 800 to 32,000 tokens (RTX A4000): with a margin of 4 none of the 20 likeliest tokens,
+  in any row. All 20 were in the list from a margin of 2.0 on, and the likeliest token at 0.01 already. In 1,200 rows of the model's own texts one of the 20 needed
+  2.2. That is no proof: a rate of one row in 5,800 could still show nothing here.
+- **Top-k above 20:** a request with a top-k of up to 32 uses the list too, but places 21 to 32 were not checked. Above 32 the whole matrix is used.
+- **Kernels**, 1 row / 4 rows: RTX 3070 1,012 / 1,299 us whole, 589 / 706 us with a margin of 4;
+  RTX 2070 SUPER 1,050 / 1,528 and 744 / 1,084 us,
+  GTX 1080 1,980 / 3,227 and 1,377 / 2,122 us. The codes lie in shared memory and four blocks of a row are read at once (27): with neither, a
+  GTX 1080 took 2,000 / 3,463 us, longer than the whole product. The RTX cards do not care.
+- **In a chat:** RTX 3070 alone with CPU experts, Qwen4-35B-A3B UD-IQ4_XS, `--max-context 131072`, lookup and block drafter on, greedy, prompts of 2,100 to 2,900
+  tokens, tok/s, mean of two runs each in the order whole, short, short, whole:
+
+  | Text | Tokens | Whole | `--head-shortlist` |
+  |---|---:|---:|---:|
+  | Chat | 256 | 98.2 | 102.9 |
+  | Code with thinking | 256 | 114.3 | 117.4 |
+  | Agent, C++ | 53 | 109.8 | 112.1 |
+  | Agent, debugging | 78 | 101.7 | 102.5 |
+
+  The two chat runs with the whole matrix gave 95.5 and 100.8, those with the list 102.7 and 103.0: a part of the chat's 4.8 % is the slow first run, so expect 2 to 3 %.
+  GTX 1080 (PCIe x8), `--max-context 32768`, the same drafter, 400 tokens, the same order: code 42.7 and 44.2, a document 54.2 and 55.8; sampled
+  45.0 and 46.4, 55.2 and 57.9 (with more drafts kept by chance).
+  No token differed in any of these runs, nor in six texts of up to 1,200 tokens on the RTX 3070, half of them sampled: 8,310 tokens in all.
+- **A guaranteed result is slower:** with the high 4 bits and a bound on what the rest can add, 23 to 43 % of the tokens still needed their score: 1,510 us on the RTX 3070.
+- **Origin:** Basalt's two-stage head for newer cards (`src/kernels/cuda/q6k_vhead.cu`, Jesus Gulfo, 3545989dc), which keeps a 2-bit copy and uses the same margin. The idea is taken, the code is new.
 
 ### 18 Routes written straight to host memory
 The router's kernel writes its choice into page-locked memory, and no copy waits in the queue. A small gain: Qwen4 on a GTX 1080 0.8 to 1.5 %
