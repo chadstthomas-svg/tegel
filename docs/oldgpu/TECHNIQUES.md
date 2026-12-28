@@ -40,6 +40,7 @@ The last two are dense: they have no experts.
 | [31 Hyper-connection products on tensor cores](#31-hyper-connection-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [32 BF16 products on tensor cores](#32-bf16-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
+| [34 An estimate before the output matrix](#34-an-estimate-before-the-output-matrix) (option) | yes | COULD | - | - | - | COULD | - |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
 | [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | yes | - | - |
 | [20 K/V in RAM](#20-kv-in-ram-and-in-int8) | yes | yes (f) | **COULD** | - | - | - | - |
@@ -358,6 +359,32 @@ chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are wri
 - **Where:** `src/oldgpu/top_logits.*`; the model implements `likeliest()` and `shortlist()`.
 - **Measured:** Qwen4 on a GTX 1080, sampled: 34.5 to 39.1 tok/s, with a faster routing step in the same change (b585fd4a2). Same picks.
 - **Nemotron** has it since b8df38217. On one card it alone changes little: RTX 3070 600 tokens at 98.6 to 100.0 tok/s, GTX 1080 58.2 to 58.4.
+
+### 34 An estimate before the output matrix
+- **What:** `--head-shortlist [MARGIN]`, off by default: **it changes output**, for it may miss a token. The output matrix is read once a token, whole.
+  In Q6_K the high 2 bits of the weights lie apart from the rest. A first pass over them and the scales, with the activations in 8 bits, estimates
+  every token's score. Only tokens within MARGIN logits (alone: 4) of the 64th best estimate then get their score, with the bits the whole product
+  gives it. No copy of the matrix is kept.
+- **All scores** are computed as before when a request needs them: top-p or min-p without top-k, more than 32 likely tokens, a bias or penalty that can raise
+  a token, log probabilities. After such a draw the next one starts with the whole matrix.
+- **Where:** `src/oldgpu/head_shortlist.*` for any Q6_K matrix in whole blocks; Qwen4's `run_head()` and `score_all()`. Qwen4-35B-A3B has it. In Q8_0 a
+  weight's bits lie in one byte, so a first pass in place would read as much as the product: Inkling 2 and Nemotron Cascade 3 would gain nothing.
+- **Measured** on 1,200 of the model's own output rows (three texts), Qwen4-35B-A3B: the best token was always among the 64 highest estimates, by 1.5 logits
+  or more; the 20 best lay 2.2 below the 64th at most. Kernels, 1 row / 4 rows: RTX 3070 1,012 / 1,299 us whole, 589 / 706 us with a margin of 4;
+  RTX 2070 SUPER 1,050 / 1,528 and 744 / 1,084 us.
+- **In a chat:** RTX 3070 alone with CPU experts, Qwen4-35B-A3B UD-IQ4_XS, `--max-context 131072`, lookup and block drafter on, greedy, prompts of 2,100 to 2,900
+  tokens, tok/s, mean of two runs each in the order whole, short, short, whole:
+
+  | Text | Tokens | Whole | `--head-shortlist` |
+  |---|---:|---:|---:|
+  | Chat | 256 | 98.2 | 102.9 |
+  | Code with thinking | 256 | 114.3 | 117.4 |
+  | Agent, C++ | 53 | 109.8 | 112.1 |
+  | Agent, debugging | 78 | 101.7 | 102.5 |
+
+  None of the 643 tokens differed. The first chat run with the whole matrix was slow (95.5, the second 100.8), so expect 2 to 3 %.
+- **A guaranteed result is slower:** with the high 4 bits and a bound on what the rest can add, 23 to 43 % of the tokens still needed their score: 1,510 us on the RTX 3070.
+- **Origin:** Basalt's two-stage head for newer cards (`src/kernels/cuda/q6k_vhead.cu`, Jesus Gulfo, 3545989dc), which keeps a 2-bit copy and uses the same margin. The idea is taken, the code is new.
 
 ### 18 Routes written straight to host memory
 The router's kernel writes its choice into page-locked memory, and no copy waits in the queue. A small gain: Qwen4 on a GTX 1080 0.8 to 1.5 %
