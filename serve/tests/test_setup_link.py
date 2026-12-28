@@ -206,7 +206,7 @@ def test_the_arguments_come_from_the_family():
     qwen4, small = of("qwen4exp", 2048, 41), of("qwen35", 2560, 13)
     assert qwen4["convert"] == ["--compat-bf16", "--no-vision", "--name", "M"] and qwen4["context"] == 262144
     assert qwen4["takes"] == table.load()[0]["takes"] and "drafter" not in small
-    assert small["takes"] == {"context-kib": pytest.approx(6.6), "card-mib": 435, "lent-mib": 0}        # half as wide, a fifth of the layers
+    assert small["takes"] == {"context-kib": pytest.approx(6.8), "card-mib": 550, "lent-mib": 0}        # half as wide, a fifth of the layers
     assert qwen4["drafter"] == table.load()[0]["drafter"] and "drafter" not in of("qwen4exp", 1024, 41)     # it is made for one width
     assert [table.context_of(of("qwen35", 2560, 13, n)) for n in (40960, 1 << 20, None, 0, "x", True, -5)] == [40960] + [131072] * 6
     assert "drafter" not in of("muse-glimmer", 6656, 52) and linked.family({"general.architecture": "new"}, table.load()) is None

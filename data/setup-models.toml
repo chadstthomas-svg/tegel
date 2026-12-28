@@ -156,7 +156,7 @@ gguf = ["nemotron_h_moe", 2688, 52]
 repo = "Jpluethe/Nemotron-Labs-Cascade-3-30B-A3B-GGUF"
 revision = "9f05e941b64ea074ffef4bc4db71739ec5228a4d"
 licence = "openmdw-1.1"
-takes = { context-kib = 6.1, card-mib = 2020, lent-mib = 0 }
+takes = { context-kib = 6.1, card-mib = 1120, lent-mib = 893 }
 convert = ["--name", "Nemotron Cascade 3"]
 two-cards = "split"
 context = 1048576
@@ -179,7 +179,7 @@ arch = "inkling2"
 gguf = ["inkling2_loop", 2304, 24]
 repo = "ggml-org/Inkling-2-Mini-GGUF"
 revision = "0bdc580634ceac4c4d921f452777bf44228de9af"
-takes = { context-kib = 47, card-mib = 2300, lent-mib = 0 }
+takes = { context-kib = 34, card-mib = 1230, lent-mib = 1000 }
 convert = ["--workers", "4"]
 two-cards = "auto"
 context = 1048576
@@ -203,7 +203,7 @@ gguf = ["qwen35", 5120, 65]
 repo = "unsloth/Qwen3.8-27B-GGUF"
 revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
 licence = "apache-2.0"
-takes = { context-kib = 66, card-mib = 870, lent-mib = 0 }
+takes = { context-kib = 68, card-mib = 1100, lent-mib = 0 }
 drafter = { on = {}, off = { spec = 0 } }
 convert = ["--preserve-dense-quants", "--compat-bf16"]
 two-cards = "split"

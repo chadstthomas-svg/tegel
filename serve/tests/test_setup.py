@@ -109,7 +109,7 @@ def test_what_fits_and_what_does_not():
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "15 GB VRAM, 14 GB RAM", "Slower: 7.4 GB run from RAM")
     assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
     assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
-    assert fit("inkling2/IQ4_NL", report(R3070))[0] == table.NO and fit("qwen38-27b/UD-IQ3_XXS", report(R3070))[0] == table.NO
+    assert [fit("inkling2/IQ4_NL", report(c))[0] for c in (R3070, G1660)] == [table.GOOD, table.NO] and fit("qwen38-27b/UD-IQ3_XXS", report(R3070))[0] == table.NO
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", f"Does not fit: needs 15 GB RAM {chat}, 6.0 GB are free")
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
 
