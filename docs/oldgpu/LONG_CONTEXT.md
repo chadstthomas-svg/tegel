@@ -49,9 +49,10 @@ so the output has the same bits as with the K/V in VRAM.
 - **`--kv-resident N`** does it with N cells of a layer on the card (at least 20,480). N equal to `--max-context` keeps all in VRAM.
   It pays in long chats: a GTX 1080 (`--max-context 131072`) writes 42.3 tokens a second with 120,000 tokens in use instead of 39.9, but
   44.3 instead of 45.4 with 4,000; the two are even at about 65,000 (calculated from these).
-  With 6 GB of VRAM every prompt is read in 50 to 65 % of the time, and short chats are written about 5 % slower: without it the room left at 131,072 tokens is so small that a prompt is read 512 tokens at a time
-  instead of 8,192. `tegel setup` therefore writes it there. GTX 1080 with 2 GB of its VRAM held by another program, Qwen4 UD-IQ4_XS, no drafter,
-  128 written of which 112 are timed, A B B A, two runs each with the same text, commit 0a6818cd5:
+  With 6 GB of VRAM every prompt is read in 50 to 60 % of the time, and short chats are written about 5 % slower. Without it the room left at
+  131,072 tokens is so small that prompts are read 512 tokens at a time instead of 8,192. `tegel setup` therefore writes it there. GTX 1080
+  with 2 GB of its VRAM held by another program, Qwen4 UD-IQ4_XS, no drafter, 128 tokens written of which 112 are timed, A B B A, two runs
+  each with the same text, commit 0a6818cd5:
 
   | Prompt, tokens | Read with it, seconds | Without it | Written with it, tok/s | Without it |
   |---|---|---|---|---|
