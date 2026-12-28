@@ -69,8 +69,9 @@ parked chat before the server acts, and that chat then comes back more slowly. A
 `parking refused` or names the evicted ones. A long chat that is read again can go on with slightly other words than one that was resumed: read
 again, its last turn is part of one long read, which rounds its sums; resumed, a turn of up to 64 tokens is computed exactly. What chats begin with alike, a system prompt with its tools, is stored once
 (`--prompt-cache-root`); put what changes, such as the date, at the end of a system prompt. The log line `chat:` says for each request how much was
-reused, and from where. A short parked chat keeps fewer of its checkpoints, so that they take no more RAM than its K/V: after an edit
-far back in it more is read again. NemoChonk's and Flash-Next's experts take most of a 64 GB PC, so few chats fit there.
+reused, and from where. A parked chat keeps fewer of its checkpoints, until they take no more RAM than its K/V: after an edit
+far back in it more is read again. Its first one and its last two stay, so a short chat can still be mostly checkpoints: with Inkling, whose
+checkpoints take 244 MiB, one of 1,500 tokens takes 1 GiB. NemoChonk's and Flash-Next's experts take most of a 64 GB PC, so few chats fit there.
 
 A park the RAM tier has no room for sheds parked conversations first, the ones the eviction policy picks, until its own physical-RAM
 check passes; it is refused only when even an empty tier leaves too little free. The same shed serves an idle slot's conversation
@@ -403,7 +404,8 @@ Nothing is written to disk on the way. The engine empties the cache between requ
 runs to its end first (between two batch windows when slots decode): the call waits for it. A conversation that left the cache is
 read again by the turn that would have resumed it. What the cache does not hold stays: a slot's own conversation, kept in VRAM for its
 next turn, and the checkpoints of the live conversation. Files of other settings in the same `--conversation-cache-dir` stay too.
-Servers of one model may share the folder: each resumes what the others stored there.
+Servers of one model may share the folder: each resumes what the others stored there, as long as their K/V has the same format and, for
+Qwen4 on an older card, they run the same block drafter (`--mtp`) or all run without one: its context is a part of a stored chat.
 On cards before Blackwell, chats stored before commit 65d0a12e7 (28 December 2026) are read again once: their files do not say how the K/V is
 laid out, so no server takes them. They count for the budget until newer ones push them out, or until you delete the folder.
 `409` says the model is not loaded or asleep, or has no cache; `503` that the engine cannot be asked and `504` that it did not answer in

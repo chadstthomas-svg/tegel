@@ -12,8 +12,8 @@ int SessionRuntime::init_before_input() {
     // one policy for the solo windows and one for the batch windows, whose rounds cost differently; --reproducible
     // prices the windows by the prior shape alone, so the picks follow the drafts' outcomes
     const double off_card = session().off_card_expert_share();
-    policy.emplace(session().max_lookup_window(), 0.03, session().timed_windows() && !o.reproducible, off_card, session().draft_gain());
-    bpolicy.emplace(session().max_lookup_window(), 0.03, session().timed_windows() && !o.reproducible, off_card, session().draft_gain());
+    policy.emplace(session().policy_window(), 0.03, session().timed_windows() && !o.reproducible, off_card, session().draft_gain());
+    bpolicy.emplace(session().policy_window(), 0.03, session().timed_windows() && !o.reproducible, off_card, session().draft_gain());
     if (lookup_on()) sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
     if (o.batch > 0) {
         bs.resize((size_t) o.batch);
@@ -127,7 +127,7 @@ void SessionRuntime::share_host_ram() {
     const auto share = basalt::program::conv_cache::share_ram(
         usable > in_file ? usable - in_file : 0,
         ram.capacity(basalt::platform::total_physical_memory()).available, state, o.max_context,
-        session().cells_bytes(o.max_context), o.prompt_cache_given ? o.prompt_cache : -1, locked > 0 ? (int64_t) locked - 1 : 0);
+        session().cells_bytes(o.max_context), o.prompt_cache_given ? o.prompt_cache : -1, locked > 0 ? (int64_t) locked - 1 : 0, o.batch);
     check_every = o.prompt_cache_every_given ? o.prompt_cache_every : share.every;
     o.prompt_cache = share.checkpoints;
     if (!o.conversation_cache_mib_given && session().streams_cells()) o.conversation_cache_mib = (int64_t) ((share.parked + (1u << 20) - 1) >> 20);
