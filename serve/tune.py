@@ -164,7 +164,7 @@ def drafting(model: dict, entry: dict, _report: dict, folder: Path, state) -> Ch
         return "the model has no drafter"
     names = {(True, True): "the drafter and repeats from the chat", (True, False): "the drafter alone",
              (False, True): "repeats from the chat alone", (False, False): "none"}
-    ways = [(True, looks), *([(True, False), (False, "spec" not in off)] if looks else [(False, False)])] if drafter else [(False, True), (False, False)]
+    ways = [(True, looks), *([(False, "spec" not in off), (True, False)] if looks else [(False, False)])] if drafter else [(False, True), (False, False)]
     ways = list(dict.fromkeys(ways))
     if state is None:
         return Choices("", [], ", or ".join(names[w] for w in ways))
@@ -306,6 +306,9 @@ class Tune:
                     state = {**state_of(server.base), "drafter": (entry.get("mtp"), entry.get("spec"))}
                     if title == "N-gram table":
                         request(server.base, other_text(), 1)
+                    if not self.count:                      # the first start of all finds the n-gram rows of the texts read already, as the others do
+                        for chat in chats[1:]:
+                            request(server.base, [user("Read this.\n\n" + chat[-1]["content"])], 1)
                     first = request(server.base, chats[0], 16)
                     if not self.count:
                         each = WRITE_S / (len(chats) - 1) * first["written"] / first["write"]

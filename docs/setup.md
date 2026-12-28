@@ -65,9 +65,8 @@ rows unless RAM has kept them, so RAM beyond the shown number still helps.
 
 A drafter is a small extra model that proposes the next words. The model checks each of them, so its answers stay the same and only the speed
 changes. What setup shows was measured with the same prompts with and without it. It is recommended for the uses that got faster, and off for
-those that did not. For Qwen4-35B-A3B it is a file of its own, [DFlash 2 by RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
-(Apache 2.0): setup downloads 0.8 GB, makes a file of 0.4 GB from it and sets it as `mtp`. It takes about 0.2 GB of the card. Muse Glimmer
-and Qwen3.8-27B have theirs in the model's file, and `spec` turns it on or off.
+those that did not. For Qwen4-35B-A3B it is a file of its own. Setup names its repository and licence, downloads 0.8 GB, makes a file of 0.4 GB
+from it and sets it as `mtp`. It takes about 0.2 GB of the card. Muse Glimmer and Qwen3.8-27B have theirs in the model's file, and `spec` turns it on or off.
 
 ## Tune
 

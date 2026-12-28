@@ -98,10 +98,10 @@ def test_drafter_and_lookup_are_tried_alone_and_together(tmp_path):
     on = {"model": QWEN["pack"], "mtp": drafter}
     (tmp_path / drafter).write_bytes(b"")
     both, alone = {"lookup": 3}, {"lookup": 0}
-    assert tried(QWEN, on, tmp_path, G1080, state=both)["Drafting"] == ["the drafter alone", "repeats from the chat alone"]
+    assert tried(QWEN, on, tmp_path, G1080, state=both)["Drafting"] == ["repeats from the chat alone", "the drafter alone"]
     assert tried(QWEN, on, tmp_path, G1080, state=alone)["Drafting"] == ["the drafter and repeats from the chat", "repeats from the chat alone"]
     choice = tune.drafting(QWEN, on, {}, tmp_path, both)
-    assert [entry for _, entry in choice.others] == [{**on, "suffix-draft": 0}, {"model": QWEN["pack"], "suffix-draft": 3}]
+    assert [entry for _, entry in choice.others] == [{"model": QWEN["pack"], "suffix-draft": 3}, {**on, "suffix-draft": 0}]
     (tmp_path / drafter).unlink()
     assert tried(QWEN, {"model": QWEN["pack"]}, tmp_path, G1080, state=both)["Drafting"] == ["none"]
     assert tried(MUSE, {"model": MUSE["pack"]}, tmp_path, R3070, state=alone)["Drafting"] == ["none"]
@@ -149,7 +149,7 @@ def test_the_faster_settings_are_written_and_can_be_undone(pc, capsys):
     assert pc.tried == [
         "0,1 drafter lookup", "0 drafter lookup",                                   # one card cannot win any more after one start
         "1,0 drafter lookup",                                                       # against the start that is known
-        "0,1 drafter", "0,1 lookup", "0,1 lookup", "0,1 drafter lookup",
+        "0,1 lookup", "0,1 lookup", "0,1 drafter lookup", "0,1 drafter",
         "0,1 cut 22,26 lookup", "0,1 cut 22,26 lookup", "0,1 lookup",               # it wins, so one step more that way
         "0,1 cut 24,24 lookup", "0,1 cut 24,24 lookup", "0,1 cut 22,26 lookup"]
     shown = " ".join(capsys.readouterr().out.split())
@@ -298,6 +298,7 @@ def test_a_start_is_timed_with_the_text_of_the_use(tmp_path, monkeypatch):
             pass
 
     def request(_base, chat, count):
+        nonlocal asked
         asked.append((chat, count))
         return {"read": 1.0, "write": 1.0, "prompt": 9, "kept": 0, "written": min(count, 16)}
     monkeypatch.setattr(bench, "OwnServer", Server)
@@ -307,14 +308,15 @@ def test_a_start_is_timed_with_the_text_of_the_use(tmp_path, monkeypatch):
     found = tune.Tune("tegel", tmp_path / "c.json", "mix", 300, {}, 131072).measure(entry)
     assert (found["read"], found["write"]) == (3.0, 3.0) and list(tmp_path.iterdir()) == []
     assert given["models"] == [{"model": "m.basalt", "mtp": "d.basalt"}] and given["words"][2:] == ["--totals-file", "none"]
+    asked = asked[3:]                                           # the first start of all read the texts once before
     kept = asked[0][0]
     assert all(chat[:1] == kept and len(chat) == 3 for chat, _ in asked[1:]) and [n for _, n in asked] == [16, 106, 106, 106]
-    asked.clear()
+    asked = []
     tune.Tune("tegel", tmp_path / "c.json", "stories", 300, {}, 131072).measure(entry)
-    assert "lighthouse" in asked[1][0][0]["content"] and len(asked) == 2 and asked[1][1] == 256
-    asked.clear()
+    assert "lighthouse" in asked[2][0][0]["content"] and [n for _, n in asked] == [1, 16, 256] and asked[0][0] != asked[2][0]
+    asked = []
     tune.Tune("tegel", tmp_path / "c.json", "code", 300, {}, 131072, full=True).measure(entry, "N-gram table")
-    assert [n for _, n in asked] == [1, 16, 480]                # other text first
+    assert [n for _, n in asked] == [1, 1, 16, 480]             # other text first
 
 
 @pytest.mark.parametrize("context, full, kept, new", [(131072, False, 16000, 4000), (131072, True, 60000, 12000), (32768, True, 16000, 4000),
