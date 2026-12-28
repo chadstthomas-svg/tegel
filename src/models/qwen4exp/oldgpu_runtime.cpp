@@ -616,7 +616,9 @@ private:
     int64_t long_rows_ = 1;    // what one takes of a prompt core::longer_chunks_pay() for
     core::LayerCut cut_;       // the split, with a chunk's times at kSplitChunkRows
     bool long_feed() const { return core::longer_chunks_pay(cut_, reading_, usual_rows_, long_rows_, kPieceRows); }
-    int64_t piece_rows_ = 1;
+    int64_t piece_rows_ = 1;        // rows the dense stages take at a time in a chunk with its own buffers
+    int64_t long_piece_rows_ = 1;   // the same in a chunk with borrowed buffers, which hold the stages' buffers too
+    int64_t piece_now_ = 1;         // of the buffers in use
     int64_t cap_ = 0;
     int64_t max_blocks_ = 0;
     int64_t select_rows_ = 1;    // rows whose blocks are picked at a time
@@ -638,13 +640,24 @@ private:
 
     // Device buffers
     // What a chunk needs by its rows.  Chunks of up to piece_rows_ have their own; a longer one borrows the last places of
-    // the expert tier, which take experts again when a short chunk follows.
+    // the expert tier, which take experts again when a short chunk follows.  The borrowed places hold what the stages take
+    // by the piece too, for longer pieces; the own ones of those are allocated one by one (own_).
     struct ChunkBuffers {
         float *R = nullptr, *mixed = nullptr, *block_out = nullptr, *card_slots = nullptr, *inject = nullptr, *inject2 = nullptr, *router_logits = nullptr;
         uint8_t* stream = nullptr;
         int parts = 0;
+        // what the stages take by the piece
+        int64_t piece = 0, select_rows = 0;
+        float *ple_emb = nullptr, *hc_lo = nullptr, *hc_rs = nullptr;
+        float *q_full = nullptr, *qcur = nullptr, *kcur = nullptr, *vcur = nullptr, *attn = nullptr, *attn_gated = nullptr, *q_idx = nullptr, *idx_raw = nullptr;
+        int32_t* ids = nullptr;
+        uint8_t* scratch = nullptr;
+        uint64_t scratch_bytes = 0;
         uint64_t bytes = 0;
     };
+    ChunkBuffers own_;   // the piece's part of a chunk's own buffers
+    /// The stages' scratch for pieces of `piece` rows, and the rows whose blocks are picked at a time with it.
+    uint64_t piece_scratch(int64_t piece, int64_t& select_rows) const;
     ChunkBuffers chunk_buffers(uint8_t* at, int64_t rows, int parts) const;
     void use_buffers(const ChunkBuffers& b);
     bool ready_buffers(int rows, int64_t pos0);
@@ -2165,13 +2178,61 @@ OldGpuQwen4Runtime::ChunkBuffers OldGpuQwen4Runtime::chunk_buffers(uint8_t* at, 
     floats(b.router_logits, rows * gm_.n_expert);
     b.parts = parts;
     part(b.stream, static_cast<int64_t>(static_cast<uint64_t>(parts * kStreamBlobs) * stream_blob_ + core::ExpertCache::kReadPast));
+    if (rows <= piece_rows_) {   // with the stages' own buffers
+        b.piece = own_.piece, b.select_rows = own_.select_rows;
+        b.ple_emb = own_.ple_emb, b.hc_lo = own_.hc_lo, b.hc_rs = own_.hc_rs;
+        b.q_full = own_.q_full, b.qcur = own_.qcur, b.kcur = own_.kcur, b.vcur = own_.vcur, b.attn = own_.attn, b.attn_gated = own_.attn_gated;
+        b.q_idx = own_.q_idx, b.idx_raw = own_.idx_raw, b.ids = own_.ids;
+        b.scratch = own_.scratch, b.scratch_bytes = own_.scratch_bytes;
+        return b;
+    }
+    const int64_t P = b.piece = std::min(rows, long_piece_rows_);
+    if (has_ple_) floats(b.ple_emb, P * gm_.n_embd);
+    floats(b.hc_lo, P * gm_.hc_lr);
+    floats(b.hc_rs, P * gm_.hc);
+    if (n_qsa_ > 0) {
+        floats(b.q_full, P * gm_.n_head * 2 * gm_.head_dim);
+        floats(b.qcur, P * gm_.n_head * gm_.head_dim);
+        floats(b.kcur, P * gm_.n_head_kv * gm_.head_dim);
+        floats(b.vcur, P * gm_.n_head_kv * gm_.head_dim);
+        floats(b.attn, P * gm_.n_head * gm_.head_dim);
+        floats(b.attn_gated, P * gm_.n_head * gm_.head_dim);
+        floats(b.q_idx, P * gm_.idx_q_heads * gm_.idx_key_dim);
+        floats(b.idx_raw, P * gm_.idx_key_dim);
+        part(b.ids, P * cap_ * static_cast<int64_t>(sizeof(int32_t)));
+    }
+    b.scratch_bytes = piece_scratch(P, b.select_rows);
+    part(b.scratch, static_cast<int64_t>(b.scratch_bytes));
     return b;
+}
+
+uint64_t OldGpuQwen4Runtime::piece_scratch(int64_t piece, int64_t& select_rows) const {
+    uint64_t scratch = backend_ext::gdn_scratch_bytes(piece, gm_.ssm_conv_channels, gm_.ssm_v_heads, gm_.ssm_state_size);
+    scratch = std::max(scratch, backend_ext::hc_scratch_bytes(piece, gm_.hc, gm_.n_embd));
+    if (has_ple_) scratch = std::max(scratch, backend_ext::ple_scratch_bytes(piece, gm_.hc, gm_.n_embd));
+    scratch = std::max(scratch, backend_ext::shared_expert_scratch_bytes(piece, gm_.shared_ff > 0 ? gm_.shared_ff : gm_.n_ff));
+    scratch = std::max(scratch, backend_ext::prompt_experts_scratch_bytes(kItemsPerCall, gm_.n_ff));
+    scratch = std::max<uint64_t>(scratch, kRowTokens * basalt::oldgpu::kTopScratch * sizeof(float));
+    select_rows = piece;
+    if (n_qsa_ > 0) {
+        for (const LayerRuntime& L : layers_)
+            if (L.is_qsa) scratch = std::max(scratch, backend_ext::qsa_attn_scratch_bytes(piece, L.qsa_attn_plan.shape, cap_));
+        // in a long context the block scores of a whole piece would be the largest part
+        select_rows = std::clamp<int64_t>(static_cast<int64_t>(scratch / backend_ext::qsa_select_scratch_bytes(1, max_blocks_)), std::min<int64_t>(kCpuRows, piece), piece);
+        scratch = std::max(scratch, backend_ext::qsa_select_scratch_bytes(select_rows, max_blocks_));
+    }
+    return std::max<uint64_t>((scratch + 255ull) & ~255ull, 256);
 }
 
 void OldGpuQwen4Runtime::use_buffers(const ChunkBuffers& b) {
     d_R_ = b.R, d_mixed_ = b.mixed, d_block_out_ = b.block_out, d_card_slots_ = b.card_slots;
     d_hc_inject_ = b.inject, d_hc_inject2_ = b.inject2, d_router_logits_ = b.router_logits;
     d_stream_buf_ = b.stream, stream_parts_ = b.parts;
+    piece_now_ = b.piece, select_rows_ = b.select_rows;
+    d_ple_emb_ = b.ple_emb, d_hc_lo_ = b.hc_lo, d_hc_rs_ = b.hc_rs;
+    d_q_full_ = b.q_full, d_qcur_ = b.qcur, d_kcur_ = b.kcur, d_vcur_ = b.vcur, d_attn_ = b.attn, d_attn_gated_ = b.attn_gated;
+    d_q_idx_ = b.q_idx, d_idx_raw_ = b.idx_raw, d_ids_ = b.ids;
+    d_scratch_ = b.scratch, scratch_bytes_ = b.scratch_bytes;
     chunk_bytes_ = b.bytes;
 }
 
@@ -2270,6 +2331,7 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
     const bool split = lo_ > 0 || hi_ < gm_.n_layers;
     chunk_rows_ = std::min((split ? split_rows_ : kChunkRows) + kPieceRows, std::max<int64_t>(1, o_.max_context));
     piece_rows_ = std::min(kPieceRows, chunk_rows_);
+    long_piece_rows_ = std::min(shape::kLongPieceRows, chunk_rows_);
     cap_ = std::min<int64_t>(o_.max_context, gm_.idx_top_k + gm_.idx_block - 1);
     max_blocks_ = static_cast<int64_t>(o_.max_context / gm_.idx_block) + 2;
     if (cap_ <= 0 || max_blocks_ <= 0) {
@@ -2277,6 +2339,8 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
         return false;
     }
     const size_t R = static_cast<size_t>(chunk_rows_), P = static_cast<size_t>(piece_rows_);
+    own_ = {};
+    own_.piece = piece_rows_;
     const size_t C = std::min<size_t>(R, kCpuRows);
     const size_t N = static_cast<size_t>(gm_.n_embd);
     const size_t D = static_cast<size_t>(gm_.hc) * N;
@@ -2297,7 +2361,7 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
     if (!d_sum_rows_ || !d_sum_bounds_ || !d_item_rows_ || !d_bounds_ || !d_matrices_) return false;
     if (chunk_rows_ > kCpuRows && ext_.prompt_products != nullptr) {
         backend_ext::PromptProductsArgs pa;
-        pa.rows = piece_rows_;
+        pa.rows = long_piece_rows_;
         pa.items = kItemsPerCall;
         pa.cols = std::max<int64_t>({gm_.n_embd, gm_.n_ff, gm_.shared_ff, gm_.n_head * gm_.head_dim, gm_.ssm_value_dim});
         for (const WeightPlan* w : resolved_plans_) pa.matrices.emplace_back(stored_format(*w), w->rows);
@@ -2325,8 +2389,8 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
         !d_route_src_ || !d_items_)
         return false;
     if (has_ple_) {
-        d_ple_emb_ = alloc_dev<float>(P * N, "PLE emb");
-        if (!d_ple_emb_) return false;
+        own_.ple_emb = alloc_dev<float>(P * N, "PLE emb");
+        if (!own_.ple_emb) return false;
         ple_hist_dev_ = alloc_dev<float>(D * static_cast<size_t>(ple_history_rows_), "PLE history");
         if (!ple_hist_dev_) return false;
         if (keeps_before_) {
@@ -2339,14 +2403,13 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
             return false;
         }
     }
-    d_hc_lo_ = alloc_dev<float>(P * static_cast<size_t>(gm_.hc_lr), "hc lo");
-    d_hc_rs_ = alloc_dev<float>(P * static_cast<size_t>(gm_.hc), "hc rs");
+    own_.hc_lo = alloc_dev<float>(P * static_cast<size_t>(gm_.hc_lr), "hc lo");
+    own_.hc_rs = alloc_dev<float>(P * static_cast<size_t>(gm_.hc), "hc rs");
     d_head_mixed_ = alloc_dev<float>(kRowTokens * N, "head mixed");
     d_logits_ = alloc_dev<float>(kRowTokens * static_cast<size_t>(std::max<int64_t>(head_rows_, 1)), "logits");
     d_best_ = alloc_dev<backend_ext::RowBest>(kRowTokens, "likeliest tokens");
     d_top_ = alloc_dev<TopLogit>(kRowTokens * top_room(kMostTop), "highest logits");
-    if (!d_hc_lo_ || !d_hc_rs_ || !d_head_mixed_ ||
-        !d_logits_ || !d_best_ || !d_top_)
+    if (!own_.hc_lo || !own_.hc_rs || !d_head_mixed_ || !d_logits_ || !d_best_ || !d_top_)
         return false;
 
     if (n_qsa_ > 0) {
@@ -2355,43 +2418,26 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
         const size_t HD = static_cast<size_t>(gm_.head_dim);
         const size_t IQH = static_cast<size_t>(gm_.idx_q_heads);
         const size_t ID = static_cast<size_t>(gm_.idx_key_dim);
-        d_q_full_ = alloc_dev<float>(P * NH * 2 * HD, "q_full");
-        d_qcur_ = alloc_dev<float>(P * NH * HD, "qcur");
-        d_kcur_ = alloc_dev<float>(P * NKV * HD, "kcur");
-        d_vcur_ = alloc_dev<float>(P * NKV * HD, "vcur");
-        d_attn_ = alloc_dev<float>(P * NH * HD, "attn");
-        d_attn_gated_ = alloc_dev<float>(P * NH * HD, "attn_gated");
-        d_q_idx_ = alloc_dev<float>(P * IQH * ID, "q_idx");
-        d_idx_raw_ = alloc_dev<float>(P * ID, "idx_raw");
-        d_ids_ = alloc_dev<int32_t>(P * static_cast<size_t>(cap_), "QSA ids");
+        own_.q_full = alloc_dev<float>(P * NH * 2 * HD, "q_full");
+        own_.qcur = alloc_dev<float>(P * NH * HD, "qcur");
+        own_.kcur = alloc_dev<float>(P * NKV * HD, "kcur");
+        own_.vcur = alloc_dev<float>(P * NKV * HD, "vcur");
+        own_.attn = alloc_dev<float>(P * NH * HD, "attn");
+        own_.attn_gated = alloc_dev<float>(P * NH * HD, "attn_gated");
+        own_.q_idx = alloc_dev<float>(P * IQH * ID, "q_idx");
+        own_.idx_raw = alloc_dev<float>(P * ID, "idx_raw");
+        own_.ids = alloc_dev<int32_t>(P * static_cast<size_t>(cap_), "QSA ids");
         d_steps_ = alloc_dev<int32_t>(R * static_cast<size_t>(basalt::models::qwen4exp::backend_ext::kQsaStepCount),
                                       "QSA steps");
         d_pos_input_ = alloc_dev<int32_t>(R, "pos input");
         d_pos_k_ = alloc_dev<int32_t>(R * NKV, "pos k");
         d_pos_q_ = alloc_dev<int32_t>(R * NH, "pos q");
         d_pos_idx_ = alloc_dev<int32_t>(R * IQH, "pos idx");
-        if (!d_q_full_ || !d_qcur_ || !d_kcur_ || !d_vcur_ || !d_attn_ || !d_attn_gated_ || !d_q_idx_ ||
-            !d_idx_raw_ || !d_ids_ || !d_steps_ || !d_pos_input_ || !d_pos_k_ || !d_pos_q_ || !d_pos_idx_)
+        if (!own_.q_full || !own_.qcur || !own_.kcur || !own_.vcur || !own_.attn || !own_.attn_gated || !own_.q_idx || !own_.idx_raw || !own_.ids ||
+            !d_steps_ || !d_pos_input_ || !d_pos_k_ || !d_pos_q_ || !d_pos_idx_)
             return false;
     }
 
-    uint64_t scratch = backend_ext::gdn_scratch_bytes(piece_rows_, gm_.ssm_conv_channels, gm_.ssm_v_heads,
-                                                      gm_.ssm_state_size);
-    scratch = std::max(scratch, backend_ext::hc_scratch_bytes(piece_rows_, gm_.hc, gm_.n_embd));
-    if (has_ple_) {
-        scratch = std::max(scratch, backend_ext::ple_scratch_bytes(piece_rows_, gm_.hc, gm_.n_embd));
-    }
-    const int64_t sff = gm_.shared_ff > 0 ? gm_.shared_ff : gm_.n_ff;
-    scratch = std::max(scratch, backend_ext::shared_expert_scratch_bytes(piece_rows_, sff));
-    scratch = std::max(scratch, backend_ext::prompt_experts_scratch_bytes(kItemsPerCall, gm_.n_ff));
-    scratch = std::max<uint64_t>(scratch, kRowTokens * basalt::oldgpu::kTopScratch * sizeof(float));
-    if (n_qsa_ > 0) {
-        for (const LayerRuntime& L : layers_)
-            if (L.is_qsa) scratch = std::max(scratch, backend_ext::qsa_attn_scratch_bytes(piece_rows_, L.qsa_attn_plan.shape, cap_));
-        // in a long context the block scores of a whole piece would be the largest part
-        select_rows_ = std::clamp<int64_t>(static_cast<int64_t>(scratch / backend_ext::qsa_select_scratch_bytes(1, max_blocks_)), std::min<int64_t>(kCpuRows, piece_rows_), piece_rows_);
-        scratch = std::max(scratch, backend_ext::qsa_select_scratch_bytes(select_rows_, max_blocks_));
-    }
     for (int64_t l = lo_; l < hi_; ++l)
         stream_blob_ = std::max(stream_blob_, expert_place(l));
     d_own_ = alloc_dev_raw<uint8_t>(chunk_buffers(nullptr, piece_rows_, kOwnParts).bytes, "chunk buffers");
@@ -2413,10 +2459,11 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
         err_ = std::string("expert upload stream: ") + cuda_text(made);
         return false;
     }
-    scratch_bytes_ = (scratch + 255ull) & ~255ull;
-    if (scratch_bytes_ < 256) scratch_bytes_ = 256;
-    d_scratch_ = alloc_dev_raw<uint8_t>(static_cast<size_t>(scratch_bytes_), "extension scratch");
-    return d_scratch_ != nullptr;
+    own_.scratch_bytes = piece_scratch(piece_rows_, own_.select_rows);
+    own_.scratch = alloc_dev_raw<uint8_t>(static_cast<size_t>(own_.scratch_bytes), "extension scratch");
+    if (own_.scratch == nullptr) return false;
+    use_buffers(chunk_buffers(d_own_, piece_rows_, kOwnParts));
+    return true;
 }
 
 /// The pinned tables, for chunks of the rows the cards agreed on.
@@ -2721,8 +2768,10 @@ bool OldGpuQwen4Runtime::fill_expert_tier() {
     }
     places_ = tier_.valid() ? places_in(tier_.mapped_bytes()) : 0;
     const int64_t least = tier_.valid() ? tier_.bytes_of(places_in(tier_.mapped_bytes() - static_cast<int64_t>(later))) : 0;   // at the full context
-    while (chunk_rows_ > piece_rows_ && static_cast<int64_t>(chunk_buffers(nullptr, chunk_rows_, stream_parts(chunk_rows_)).bytes) > least)
-        chunk_rows_ = (chunk_rows_ - 1) / kPieceRows * kPieceRows;
+    const auto too_large = [&] { return chunk_rows_ > piece_rows_ && static_cast<int64_t>(chunk_buffers(nullptr, chunk_rows_, stream_parts(chunk_rows_)).bytes) > least; };
+    // a small tier keeps the chunk's rows and gives up the longer pieces first
+    while (long_piece_rows_ > piece_rows_ && too_large()) long_piece_rows_ = std::max(piece_rows_, long_piece_rows_ / 2);
+    while (too_large()) chunk_rows_ = (chunk_rows_ - 1) / kPieceRows * kPieceRows;
     int slow = 0;
     for (int64_t l = lo_; l < hi_; ++l) {
         const ExpertLayoutRow& ex = expert_layers_[static_cast<size_t>(l)];
@@ -3200,9 +3249,9 @@ bool OldGpuQwen4Runtime::run_layer(int li, int rows, bool prompt) {
 
     if (rows >= kReadAheadRows && !read_ahead(li, rows)) return false;
     // the attention half, a piece of the chunk at a time
-    for (int64_t r0 = 0; r0 < rows; r0 += piece_rows_) {
+    for (int64_t r0 = 0; r0 < rows; r0 += piece_now_) {
         if (!read_on()) return false;
-        const int n = static_cast<int>(std::min(piece_rows_, rows - r0));
+        const int n = static_cast<int>(std::min(piece_now_, rows - r0));
         // PLE updates the residual stack in place before its layer's HC read
         if (has_ple_ && li == gm_.ple_layer) {
             if (r0 == 0) {
@@ -4536,11 +4585,11 @@ bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
     const int top_k = static_cast<int>(gm_.n_expert_used);
 
     // router logits on GPU; mixed rows and logits read back for host routing + CPU experts
-    for (int64_t r0 = 0; r0 < rows; r0 += piece_rows_) {
+    for (int64_t r0 = 0; r0 < rows; r0 += piece_now_) {
         backend_ext::LinearArgs la;
         la.x = d_mixed_ + r0 * N;
         la.out = d_router_logits_ + r0 * n_expert;
-        la.rows = static_cast<int>(std::min(piece_rows_, rows - r0));
+        la.rows = static_cast<int>(std::min(piece_now_, rows - r0));
         la.scratch = scratch;
         la.stream = stream;
         if (!check_result(ext_.linear(device_, L.router, la), "router linear")) return false;
@@ -4555,11 +4604,11 @@ bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
     if (!mark(kStageRouter)) return false;
     // the card has the shared expert to run while the host routes; a long chunk's sums start from it
     float* const shared = cpu_rows ? d_shared_out_ : d_block_out_;
-    for (int64_t r0 = 0; r0 < rows; r0 += piece_rows_) {
+    for (int64_t r0 = 0; r0 < rows; r0 += piece_now_) {
         backend_ext::SharedExpertGatedArgs sa;
         sa.x = d_mixed_ + r0 * N;
         sa.out = shared + r0 * N;
-        sa.rows = static_cast<int>(std::min(piece_rows_, rows - r0));
+        sa.rows = static_cast<int>(std::min(piece_now_, rows - r0));
         sa.scratch = scratch;
         sa.stream = stream;
         if (!check_result(ext_.shared_expert_gated(device_, L.shared, sa), "shared_expert_gated")) return false;
