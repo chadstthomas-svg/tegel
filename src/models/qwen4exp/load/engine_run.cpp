@@ -313,8 +313,9 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             if (basalt::platform::HostMemory hm; table_ram > 0 && basalt::platform::host_available_memory(hm)) {   // refused before any page of it is taken
                 const uint64_t reserve = basalt::platform::ram_reserve(), usable = basalt::platform::ram_usable(hm, reserve, true);
                 if (usable < table_ram + popts.history_ram_bytes)
-                    return fatal_start_error("--ple-io ram: the n-gram table takes " + gib_text(table_ram) + (popts.history_ram_bytes > 0 ? " of RAM beside " + gib_text(popts.history_ram_bytes) + " of conversations" : " of RAM") +
-                                             ", and " + gib_text(usable) + " is free with the " + gib_text(reserve) + " of --ram-reserve-mib kept; without --ple-io ram the table stays on the drive");
+                    return fatal_start_error("--ple-io ram: the n-gram table takes " + gib_text(table_ram) + " GiB of RAM" +
+                                             (popts.history_ram_bytes > 0 ? " beside " + gib_text(popts.history_ram_bytes) + " GiB of conversations" : "") + ", and " + gib_text(usable) +
+                                             " GiB is free with the " + gib_text(reserve) + " GiB of --ram-reserve-mib kept; without --ple-io ram the table stays on the drive");
             }
             const oldgpu::RamRoom ram = oldgpu::ram_for_experts(o, gm, survey.experts_bytes, popts.history_ram_bytes + table_ram);
             popts.ram_known = ram.known;
