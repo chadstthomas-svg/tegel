@@ -209,6 +209,7 @@ struct CommonOptions {
     /// its copy off the card until its files are written).  A conversation whose image is larger is not written that
     /// way: a park the RAM tier cannot hold may instead be written from the session (--conversation-cache-park-mode).
     int64_t conversation_cache_disk_queue_mib = model::flag_default::conversation_cache_disk_queue_mib;
+    int64_t conversation_cache_disk_readers = model::flag_default::conversation_cache_disk_readers;   ///< 0: one on a rotating drive, else 8
     /// --serve: which parked conversation leaves the RAM cache first when it is under pressure: Lru (the default,
     /// the oldest) or Value (the one expected to save the least prefill per MiB of RAM it keeps, weighted by how
     /// often it was reused and how long it has sat idle since)

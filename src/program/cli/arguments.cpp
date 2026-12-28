@@ -227,6 +227,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::conversation_cache_min_free_mib: o.conversation_cache_min_free_mib = v.number; break;
     case Flag::conversation_cache_disk_mib: o.conversation_cache_disk_mib = v.number; break;
     case Flag::conversation_cache_disk_queue_mib: o.conversation_cache_disk_queue_mib = v.number; break;
+    case Flag::conversation_cache_disk_readers: o.conversation_cache_disk_readers = v.number; break;
     case Flag::conversation_cache_min_tokens: o.conversation_cache_min_tokens = (int) v.number; break;
     case Flag::conversation_idle_seconds: o.conversation_idle_seconds = (int) v.number; break;
     case Flag::conversation_cache_disk_min_tokens: o.conversation_cache_disk_min_tokens = (int) v.number; break;

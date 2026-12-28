@@ -106,6 +106,8 @@
 "                       tokens (default: the model's floor, 8192 for most); RAM parking is unchanged\n"
 "  --conversation-cache-disk-mib N  --serve: park conversations on disk, at most N MiB, and read them back\n"
 "                       when a prompt starts with one, also after a restart (default 0 = off)\n"
+"  --conversation-cache-disk-readers N  --serve: read a conversation back from disk with N threads (default 0 =\n"
+"                       one on a rotating drive, else 8)\n"
 "  --conversation-cache-disk-queue-mib N  --serve: at most N MiB of RAM for queued conversation writes\n"
 "                       (default 4096). Direct writes from a session bypass the queue\n"
 "                       (a parked conversation the RAM tier cannot hold is written that way: --conversation-cache-park-mode)\n"
