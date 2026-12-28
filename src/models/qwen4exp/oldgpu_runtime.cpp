@@ -7,6 +7,9 @@
 // where the VRAM tier holds them and through OpTable::cpu(CpuExpertOps) over the mapped `experts` section otherwise, the PLE n-gram rows are gathered from the mapped
 // `gguf` section on the host, and the final head logits are sampled on the host (greedy baseline + simple sampling).
 //
+// A short prompt part read through the rows' path (feed): the idea is Basalt's, which reads such a part through its decode
+// windows (Basalt-Ampere 4aaccf2ab, MIT); the code is this runtime's own.
+//
 // Layout sources for the pack sections, tensor names and Qwen4 semantics:
 //   * include/basalt/models/qwen4exp/backend_ext.hpp (ops contracts + QSA/GDN/HC/PLE/shared layouts),
 //   * src/models/qwen4exp/load/{engine_run,model,weights,layer_plan}.cpp,
