@@ -8,6 +8,7 @@
 #include "basalt/core/spin_wait.hpp"
 #include "oldgpu/attend.hpp"
 #include "oldgpu/chunk_buffers.hpp"
+#include "oldgpu/growing_kv.hpp"
 #include "oldgpu/routing.hpp"
 
 #include <algorithm>
@@ -190,9 +191,9 @@ bool Stage::buffers(std::string& err) {
         else runs_.emplace_back(static_cast<int>(i), static_cast<int>(i) + 1);
     }
     state_bytes_ = (full + window) * conv * 4 + window * ring * kv * 4;
-    uint16_t* cells = nullptr;
-    if (!take(state_, state_bytes_, "the conversation's state", err) || !take(cells, full * static_cast<size_t>(s_.context) * kv * 2, "the KV cache", err)) return false;
-    kv_bytes_ = window * ring * kv * 4 + full * static_cast<uint64_t>(s_.context) * kv * 4;
+    if (!take(state_, state_bytes_, "the conversation's state", err)) return false;
+    rings_bytes_ = window * ring * kv * 4;
+    kv_positions_ = s_.context + basalt::oldgpu::kKvPast;
     slots_.resize(g_.visits.size());
     uint8_t* state = state_;
     const auto place = [&](const Visit& v) {
@@ -201,15 +202,25 @@ bool Stage::buffers(std::string& err) {
         s.k_conv = c, s.v_conv = c + kv * (kTaps - 1), s.out_conv = s.v_conv + kv * (kTaps - 1), s.ffn_conv = s.out_conv + E * (kTaps - 1);
         state += conv * 4;
         const bool swa = g_.swa[static_cast<size_t>(v.layer)];
-        const size_t n = (swa ? ring : static_cast<size_t>(s_.context)) * kv;
-        s.k = swa ? reinterpret_cast<uint16_t*>(state) : cells, s.v = s.k + n;
-        if (swa) state += 2 * n * sizeof(uint16_t);
-        else cells += 2 * n;
-        s.ring = swa ? static_cast<int>(ring) : 0;
+        if (!swa) {
+            for (uint16_t** c : {&s.k, &s.v})
+                if ((*c = static_cast<uint16_t*>(kv_.add(kv * sizeof(uint16_t), kv_positions_, err))) == nullptr) return false;
+            return true;
+        }
+        s.k = reinterpret_cast<uint16_t*>(state), s.v = s.k + ring * kv, s.ring = static_cast<int>(ring);
+        state += 2 * ring * kv * sizeof(uint16_t);
+        return true;
     };
     for (int l = s_.first; l < s_.last; ++l)   // by layer, a core layer's passes together: see running_state()
         for (const Visit& v : g_.visits)
-            if (v.layer == l) place(v);
+            if (v.layer == l && !place(v)) return false;
+    if (!kv_.empty()) {
+        kv_pool_.pool.set_budget(UINT64_MAX);
+        std::string none;
+        bool refused = false;
+        (void) kv_pool_.open_reservoir(none);   // without virtual memory the caches are whole from the start
+        if (!kv_.back(std::min(basalt::oldgpu::kKvStep, kv_positions_), kv_pool_, stream_, refused, err)) return false;
+    }
     const char* what = "the chunk's buffers";
     const size_t H = s_.helper >= 0 ? R : std::min(R, static_cast<size_t>(kFewRows));   // rows with experts off the card
     for (int i = 0; i < 4; ++i)
@@ -301,19 +312,35 @@ bool Stage::open(const Setup& s, std::string& err) {
     RoutedExperts::Setup e;
     e.later_bytes = state_bytes_;   // the server's own copy of the state, which a checkpoint leaves by
     if (!experts_setup(e, err)) return false;
-    // lending takes rows of the stage's own beside a long chunk's: a card without room for both keeps the chunk's alone.
-    // The count leaves out what the driver rounds each of the tier's allocations up to.
-    constexpr uint64_t kRounding = 8 * backend::WeightMemory::kPage;
+    if (!kv_.empty()) e.kv = &kv_, e.kv_pool = &kv_pool_, e.kv_positions = kv_positions_;
+    // Beside the K/V of the whole context the stage needs rows of its own for a piece, and a long chunk's in places the
+    // experts lend. The most rows that fit; the count leaves out what the driver rounds each of the tier's allocations up to.
+    constexpr uint64_t kRounding = 16 * backend::WeightMemory::kPage;
     size_t room = 0, all = 0;
     if (!good(cudaMemGetInfo(&room, &all), "free memory", err)) return false;
-    RoutedExperts::Setup lending = e;
-    lending.own_rows = kPiece, lending.lent_bytes = chunk_rows(nullptr, s.chunk).bytes;
-    lends_ = s.chunk > kPiece && chunk_rows(nullptr, kPiece).bytes + backend::WeightMemory::kBlock + RoutedExperts::bytes(lending, 0) + e.later_bytes + kRounding +
-                                         s.keep_free <= room;
-    const int own = lends_ ? kPiece : s.chunk;
+    const int own = std::min(kPiece, s_.chunk);
+    const auto needs = [&](int rows) {
+        e.max_rows = rows, e.own_rows = own, e.lent_bytes = rows > own ? chunk_rows(nullptr, rows).bytes : 0, e.full_chunks = s.context > rows;
+        return chunk_rows(nullptr, own).bytes + backend::WeightMemory::kBlock + RoutedExperts::bytes(e, 0) + e.later_bytes + kv_.growth(kv_positions_) + kRounding + s.keep_free;
+    };
+    while (s_.chunk > own && needs(s_.chunk) > room) s_.chunk = (s_.chunk - 1) / kPiece * kPiece;
+    if (const uint64_t need = needs(s_.chunk); need > room) {
+        const uint64_t past = need - room, grown = kv_.growth(kv_positions_), cell = std::max<uint64_t>(1, kv_.position_bytes());
+        const int64_t fits = grown > past ? static_cast<int64_t>((grown - past) / cell / basalt::oldgpu::kKvStep) * basalt::oldgpu::kKvStep : 0;
+        return err = "card " + std::to_string(s.device) + " lacks " + std::to_string((past + (1u << 20) - 1) >> 20) + " MiB for the K/V of " + std::to_string(s.context) + " tokens (" +
+                     std::to_string(most_kv_bytes() >> 20) + " MiB)" + (fits > 0 ? ": --max-context " + std::to_string(fits) + " fits" : ""), false;
+    }
+    lends_ = s_.chunk > own;
     if (!take(own_rows_, chunk_rows(nullptr, own).bytes, "the chunk's buffers", err)) return false;
     use_rows(chunk_rows(own_rows_, own));
-    return experts_.open(lends_ ? lending : e, err) && reset(err) && experts_.fill(s.keep_free, err) && experts_.hold(err);
+    return experts_.open(e, err) && reset(err) && experts_.fill(s.keep_free, err) && experts_.hold(err);
+}
+
+bool Stage::hold_kv(int64_t positions, bool give_back, bool& refused, std::string& err) {
+    const core::OnDevice on(s_.device);
+    if (experts_.hold_kv(positions, give_back, refused, err)) return true;
+    if (refused) err = "the K/V could not grow to " + std::to_string(positions) + " tokens on CUDA" + std::to_string(s_.device) + ": " + err;
+    return false;
 }
 
 bool Stage::reset(std::string& err) {

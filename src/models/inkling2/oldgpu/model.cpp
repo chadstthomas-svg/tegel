@@ -175,14 +175,16 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         first_ = std::make_unique<Stage>();
         if (!first_->open(first, err_)) return false;
         stages_ = {first_.get()};
+        chunk_ = first_->chunk();
         if (way != Way::Split) return true;
         Stage::Setup later = s;
         later.first = cut, later.part = 1, later.link[0] = links[1];
         later.device = cards[1].device, later.other = cards[0].device;
         second_ = std::make_unique<basalt::oldgpu::SecondStage<Stage>>();
-        const size_t most = static_cast<size_t>(std::max(first_rows(chunk_, true), chunk_ - first_rows(chunk_, true)));
+        const size_t most = static_cast<size_t>(std::max(first_rows(s.chunk, true), s.chunk - first_rows(s.chunk, true)));
         if (!second_->open(later, static_cast<size_t>(Stage::most_across(g, cut)) * most * static_cast<size_t>(g.n_embd), err_)) return false;
         stages_.push_back(&second_->stage);
+        chunk_ = std::min(first_->chunk(), second_->stage.chunk());
         if (first_->runs() != second_->stage.runs()) return err_ = "the cut leaves the cards unequal turns", false;
         return true;
     };
@@ -203,6 +205,12 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         basalt::log::info("basalt inkling2", "card %d: %sexperts: %lld of %lld in VRAM (%.2f GiB), %.2f GiB held in RAM, context %lld, fp16 KV %.2f GiB", t->device(), layers.c_str(),
                           static_cast<long long>(experts.slots()), static_cast<long long>(experts.total()), static_cast<double>(experts.bytes()) / kGiB,
                           static_cast<double>(experts.held_bytes()) / kGiB, static_cast<long long>(context_), static_cast<double>(t->kv_bytes()) / kGiB);
+        if (t->most_kv_bytes() > t->kv_bytes())
+            basalt::log::info("basalt inkling2", "card %d: the K/V grows with the chat, %.2f GiB at %lld tokens, where %lld experts stay", t->device(),
+                              static_cast<double>(t->most_kv_bytes()) / kGiB, static_cast<long long>(context_), static_cast<long long>(experts.steady()));
+        if (t->chunk() < s.chunk)
+            basalt::log::info("basalt inkling2", "card %d: a prompt is read %d tokens at a time, not %d, beside the K/V of %lld tokens", t->device(), t->chunk(), s.chunk,
+                              static_cast<long long>(context_));
     }
     if (way == Way::Helper)
         for (const auto& side : first_->experts().sides())
@@ -220,7 +228,7 @@ model::Result Model::attach(const model::LoadRequest&, std::vector<std::unique_p
 bool Model::reset() {
     std::string dropped;   // a failed prompt's state goes with it
     if (second_) (void) second_->settle(dropped);
-    pos_ = 0;
+    pos_ = read_to_ = 0;
     for (Stage* s : stages_)
         if (!s->reset(err_)) return false;
     return true;
@@ -231,8 +239,20 @@ int Model::first_rows(int n, bool prompt) const {
     return std::min(n, (n / 2 + Stage::kPiece - 1) / Stage::kPiece * Stage::kPiece);
 }
 
+bool Model::hold_kv(int64_t positions, bool give_back) {
+    refused_ = false;
+    for (Stage* s : stages_) {
+        if (!s->moves_kv(positions, give_back)) continue;
+        if (!settle() || !s->hold_kv(positions, give_back, refused_, err_)) return false;   // a card before it may keep the cells it has grown
+    }
+    return true;
+}
+
 bool Model::feed(const int32_t* tokens, int n, bool prompt) {
     if (n < 1 || n > chunk_ || pos_ + n > context_) return err_ = "a feed outside the chunk or the context", false;
+    if (!prompt) read_to_ = 0;
+    written_ = prompt ? 0 : written_ + n;
+    if (!hold_kv(std::max(pos_ + n, read_to_), written_ >= kLongAnswer)) return false;
     Part parts[kParts];
     parts[0].rows = first_rows(n, prompt), parts[1] = {nullptr, parts[0].rows, n - parts[0].rows};
     const int n_parts = parts[1].rows > 0 ? 2 : 1;
