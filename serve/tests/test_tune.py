@@ -7,6 +7,7 @@ import pytest
 
 from serve import bench, setup_models as table, tune
 from serve.tests.test_setup import ENGINE, G1080, R2070, R3070, posix, report
+from serve.util import vram
 
 QWEN, NEMO, MUSE = (next(m for m in table.load() if m["id"].startswith(name)) for name in ("qwen4/UD-IQ4_XS", "nemochonk", "muse"))
 CORES = {"cores": 6, "performance_cores": 6, "l3_cores": [3, 3], "expert_threads": 6}
@@ -16,6 +17,7 @@ CORES = {"cores": 6, "performance_cores": 6, "l3_cores": [3, 3], "expert_threads
 def pc(tmp_path, monkeypatch):
     """A settings file with Qwen4 and its drafter on two cards. `times` maps an entry and the number of the start to seconds of a turn."""
     from serve.config import ENGINE_FLAGS
+    monkeypatch.setattr(vram, "processes", lambda index: [])
     (tmp_path / "report").write_text(json.dumps(report(R3070, R2070, free=20) | {"cpu": CORES}))       # no room for the table in RAM
     engine = tmp_path / "tegel"
     engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))
@@ -326,3 +328,68 @@ def test_a_follow_up_has_the_shape_of_work_on_code(context, full, kept, new):
     first, turn = tune.text_of("code", context, full)
     sizes = [len(chat[-1]["content"]) / tune.CHARS for chat in (first, turn)]
     assert sizes == pytest.approx([kept, new], abs=60) and turn[0] == first[0] and turn[-1]["content"][:400] not in first[0]["content"]
+
+
+@posix
+def test_a_choice_whose_server_fails_in_a_question_loses(pc, capsys):
+    def seconds(entry, _n):
+        if "," not in entry["gpu"]:
+            raise tune.TuneError("the server did not answer a question: gone")
+        return 10 - (entry["gpu"] == "1,0")                 # the setting after it is still measured, and changed
+    pc.times(seconds)
+    assert pc.tune("--for", "coding") == 0
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "Cards: RTX 3070 alone: its server failed in a question" in shown and "First card: now RTX 2070 SUPER" in shown
+    assert json.loads(pc.path.read_text())["models"][0]["gpu"] == "1,0"
+
+
+@posix
+def test_the_present_choice_that_fails_later_keeps_its_place(pc, capsys):
+    def seconds(entry, n):
+        if n == 4:                                          # its second start, after two faster ones of the other choice
+            raise bench.BenchError("no")
+        return 10 if "," in entry["gpu"] else 9
+    pc.times(seconds)
+    assert pc.tune("--for", "coding") == 0
+    assert "RTX 3070 alone: not decided, since the present choice did not work again" in " ".join(capsys.readouterr().out.split())
+    assert "," in json.loads(pc.path.read_text())["models"][0]["gpu"]
+
+
+@posix
+@pytest.mark.parametrize("held, whole, said", [([(7, 6 << 30)], 0, "6.0 GB of the RTX 2070 SUPER by a server"), ([(7, None)], 5 << 30, "5.0 GB of the RTX 2070 SUPER"),
+                                               ([(7, None)], 1 << 30, ""), ([(7, 200 << 20)], 5 << 30, "")])
+def test_cards_that_another_program_uses_stop_it_before_a_start(pc, monkeypatch, capsys, held, whole, said):
+    monkeypatch.setattr(vram, "processes", lambda index: held if index == 1 else [])
+    monkeypatch.setattr(vram, "used", lambda index: whole)
+    monkeypatch.setattr(vram, "command", lambda pid: "a server")
+    pc.times(lambda *_: 10)
+    before = pc.path.read_bytes()
+    assert pc.tune("--for", "coding") == bool(said) and bool(pc.tried) != bool(said)
+    if said:
+        assert f"The cards are in use: {said}. " in capsys.readouterr().err and pc.path.read_bytes() == before
+
+
+def test_a_card_that_nothing_is_measured_on_may_be_in_use(pc, monkeypatch):
+    monkeypatch.setattr(vram, "processes", lambda index: [(7, 6 << 30)] if index == 5 else [])
+    tuning = tune.Tuning(pc.engine_bin, pc.path)
+    tuning.report["gpus"].append({**G1080, "index": 5})
+    tuning.free_cards()
+
+
+@posix
+def test_a_load_has_a_time_limit_by_the_size_of_the_file(tmp_path):
+    model, config = tmp_path / "m.basalt", tmp_path / "c.json"
+    with open(model, "wb") as f:
+        f.truncate(30 * 10**9)
+    config.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt"}]}))
+    assert bench.model_bytes(["--config", str(config)]) == bench.model_bytes(["--model", str(model)]) == 30 * 10**9
+    assert bench.model_bytes([]) == bench.model_bytes(["--model", str(tmp_path / "none")]) == bench.UNKNOWN
+    assert bench.OwnServer("x", ["--model", str(model)], tmp_path / "log").limit == pytest.approx(600 + 1000)
+    engine = tmp_path / "tegel"
+    engine.write_text("#!/bin/sh\necho reading the model\nexec sleep 60\n")
+    engine.chmod(0o755)
+    server = bench.OwnServer(str(engine), ["--config", str(config)], tmp_path / "log", lambda _text: None)
+    server.limit = 0.5
+    with pytest.raises(bench.BenchError, match="(?s)was not loaded after 0 minutes, so the server was stopped.*reading the model"):
+        server.__enter__()
+    assert server.proc.poll() is not None
