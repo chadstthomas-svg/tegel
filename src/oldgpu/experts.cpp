@@ -184,8 +184,9 @@ bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
             if (apart[i]) {
                 if ((at = set_apart(side.device(), static_cast<uint64_t>(need), err)) == nullptr) return false;
             } else {
-                int32_t p = end - 1;
-                while (side.card.cache().bytes_of(end) - side.card.cache().bytes_of(p) < need) --p;
+                int32_t p = end;
+                while (p > 0 && side.card.cache().bytes_of(end) - side.card.cache().bytes_of(p) < need) --p;
+                if (side.card.cache().bytes_of(end) - side.card.cache().bytes_of(p) < need) return err = "a long prompt's buffers have too few experts' places on card " + std::to_string(side.device()), false;
                 at = side.card.place(p), side.lent_from = side.first + p, side.lent_to = side.first + end;
             }
             at += kLentGap;
