@@ -54,6 +54,7 @@ The last two are dense: they have no experts.
 | [27 Ask for several cache cells before the first is used](#27-ask-for-several-cache-cells-before-the-first-is-used) | yes | yes | tried | yes | yes | yes | tried (i) |
 | [28 A block keeps its weights while many rows pass](#28-a-block-keeps-its-weights-while-many-rows-pass) | (j) | (j) | (j) | (j) | yes | (j) | (j) |
 | [29 Fixed places in a RAM too small for all experts](#29-fixed-places-in-a-ram-too-small-for-all-experts) | yes | yes | (k) | (k) | (k) | - | - |
+| [35 Small tables on the card, not in host memory](#35-small-tables-on-the-card-not-in-host-memory) | yes | yes | yes | yes | yes | - | - |
 
 - (a) Not in chunks of over 2,048 rows on one card: see the limits of 2.
 - (b) Windows of up to 64 rows. From 8 or 9 rows the CPU was too slow on the two machines measured, and the window crosses the link whole.
@@ -465,6 +466,28 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   at 6,000, same bits; the drafter's layers (4 query heads a key head) get slower, 0.563 to 0.623 ms, and must keep the old loop. In
   a model run there a prompt was read 2 to 3 % faster, no more than two runs can differ by: not merged (see "Tried, no gain").
 - **How to find it** on a card without counters: time the kernel alone with the reads moved, bits frozen by a hash of the old kernel's outputs.
+- **Addresses and the bias table, Inkling 2 (855325e68):** the same kernel computed every cell's address as a 64-bit product, ten instructions on
+  sm_61, which has no 32-bit multiplier, and its relative bias read 16 table values from the card's memory for every row and key, each lane of a
+  warp another row of the table. A tile's cells now lie a stride apart from its first, a key is read four values at a time, and the table's rows
+  for a tile's distances are staged in shared memory. From the SASS: about 4,600 to 2,200 instructions a thread and tile of 32 keys, of which 830
+  are the multiply-adds. Kernel alone, 512 rows, GTX 1080: a window layer 8.6-10.0 to 4.6 ms, a full layer over 8,000 keys 40.0 to 29.5 ms, over
+  32,000 keys 145 to 113 ms; RTX 3070 3.3-3.7 to 2.0, 16.8-18.9 to 13.3 and 61.4 to 50.8 ms. Same bits over FP16 and int8 cells, both frozen
+  in `inkling2_oldgpu_parity`.
+
+### 35 Small tables on the card, not in host memory
+- **What:** the tables a product's kernels index with (row numbers, bounds, expert pointers, flags) are written by the host for every launch.
+  Read where they lie, in page-locked host memory, every block that asks for an entry waits for the link. A kernel copies the launch's tables to
+  the card first, and the products read the copy. A plain copy would queue behind the experts on their way up; the kernel runs in its place in
+  the stream.
+- **When:** every launch of a long chunk's rounded expert products; Inkling's sum of a row's pairs.
+- **Where:** `oldgpu::fetch` in `src/oldgpu/rows.cu`, `tables_card_` in `src/oldgpu/row_experts.cpp` (Inkling 2, NemoChonk, Nemotron),
+  `off_` in Inkling's `Stage::moe`. Qwen4 and Flash-Next have had it as `fetch_table` in their runtime.
+- **Measured,** GTX 1080 (PCIe 3.0 x8): rounding 2,560 rows of 2,304 values by row numbers takes 0.130 ms with the numbers on the card and
+  1.36 ms with them in host memory; the sum of 4,096 rows' pairs 5.0 against 5.5 ms. On an RTX 2070 SUPER with an idle link the same rounding
+  takes 0.088 against 0.113 ms. Inkling 2 Mini with this and 27's change above: a cold prompt of 8,190 tokens 24.6 to 15.4 s on the GTX 1080,
+  same logits. Not measured by itself in a model run, and not yet timed for NemoChonk and Nemotron.
+- **How to find it:** in a kernel trace a small kernel whose time does not fit its bytes (here 873 us to round a few thousand rows, about 20 GB/s
+  on a card with 320). Time it alone with its index arrays in host memory and on the card.
 
 ### 28 A block keeps its weights while many rows pass
 - **What:** a small FP32 product that a chunk repeats for every row (Inkling's controllers: 2,304 outputs of rank 64, four of them a looped
