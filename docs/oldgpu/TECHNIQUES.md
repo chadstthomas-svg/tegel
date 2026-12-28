@@ -356,7 +356,7 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's may differ from them in the last bits.
   So the kernel settles a row only where that cannot change a float: the scale of the softmax and each chosen weight are rounded for both ends
   of the error and must agree, and no other expert may be close to the last one chosen. A row it does not settle (one in 1,850 in a 969-token chat, measured; mostly a ninth expert near the eighth, inferred) it
-  marks, and the host routes that one from its logits. When more than one row in 64 is marked the host takes all logits in one copy. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
+  marks, and the host routes that one from its logits. The kernel puts a marked row's logits behind the routes (room for one row in 64), so they come in the routes' copy and the host copies nothing more; beyond that room it takes all logits in one copy. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
 - **When:** feeds in the prompt arithmetic, 256 or 512 experts, every card. Parts of up to 64 tokens and writing keep the host's routing.
 - **Where:** `route_rows_kernel` in `src/models/qwen4exp/backend_ext_kernels.cu`, `route_left()` in the runtime.
 - **Origin:** that the card routes a prompt's rows is Basalt's (`route_kernel`, `src/models/qwen4exp/prefill/kernels_body_moe.inc`,

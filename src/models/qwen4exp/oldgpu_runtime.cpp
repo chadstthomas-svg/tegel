@@ -928,6 +928,10 @@ private:
     bool run_layer(int li, int rows, bool prompt);
     bool run_qsa_layer(LayerRuntime& L, int64_t r0, int rows, int64_t chunk, bool prompt);
     bool append_index(LayerRuntime& L, const float* raw, int64_t r0, int rows);
+    /// A routed chunk's rows left to the host that come with their logits: a row in 2,000 of real text is left, room for one in 64.
+    static int64_t spill_rows(int64_t rows) { return std::max<int64_t>(16, rows / 64); }
+    /// What the host takes of a chunk the card routed, in floats: ids, weights, the spill's count, its rows, their logits.
+    int64_t routes_floats(int64_t rows) const { return rows * 2 * gm_.n_expert_used + 1 + spill_rows(rows) * (1 + gm_.n_expert); }
     bool route_left(int rows, std::vector<int32_t>& ids, std::vector<float>& weights);
     bool run_moe_layer(LayerRuntime& L, int rows, bool prompt);
 
@@ -2211,7 +2215,7 @@ OldGpuQwen4Runtime::ChunkBuffers OldGpuQwen4Runtime::chunk_buffers(uint8_t* at, 
     floats(b.card_slots, std::min<int64_t>(rows * gm_.n_expert_used, kItemsPerSum) * gm_.n_embd);
     floats(b.inject, rows * gm_.hc);
     floats(b.inject2, rows * gm_.hc);
-    floats(b.router_logits, rows * (gm_.n_expert + 2 * gm_.n_expert_used));   // behind the logits a row's routes: ids, weights
+    floats(b.router_logits, rows * gm_.n_expert + routes_floats(rows));   // behind the logits what the host takes of a routed chunk
     b.parts = parts;
     part(b.stream, static_cast<int64_t>(static_cast<uint64_t>(parts * kStreamBlobs) * stream_blob_ + core::ExpertCache::kReadPast));
     if (rows <= piece_rows_) {   // with the stages' own buffers
@@ -2526,7 +2530,7 @@ bool OldGpuQwen4Runtime::allocate_host_tables() {
     h_route_w_ = alloc_host<float>(R * K, "pinned routing weights");
     h_route_src_ = alloc_host<int32_t>(R * K, "pinned routing sources");
     h_items_ = alloc_host<backend::mx::Item>(R * K, "pinned expert items");
-    h_router_logits_ = alloc_host<float>(R * static_cast<size_t>(gm_.n_expert), "pinned router logits");
+    h_router_logits_ = alloc_host<float>(R * static_cast<size_t>(gm_.n_expert) + static_cast<size_t>(routes_floats(chunk_rows_)), "pinned router logits");   // and routes, as on the card
     h_logits_ = alloc_host<float>(kRowTokens * static_cast<size_t>(n_vocab_), "pinned logits");
     h_best_ = alloc_host<backend_ext::RowBest>(kRowTokens, "pinned likeliest tokens");
     h_top_ = alloc_host<TopLogit>(kRowTokens * top_room(kMostTop), "pinned highest logits");
@@ -4619,30 +4623,19 @@ bool OldGpuQwen4Runtime::launch_calls(LayerRuntime& L, int rows, const CardItems
     return !add || sum == c.sums.size() || add_up();   // every expert of the layer may have been the helper's
 }
 
-/// The rows the card left to the host are routed from their logits: about one in 2,000 of real text.
+/// The rows the card left to the host are routed from their logits, which came with the routes: about one row in 2,000 of real text.
 bool OldGpuQwen4Runtime::route_left(int rows, std::vector<int32_t>& ids, std::vector<float>& weights) {
     const int n_expert = static_cast<int>(gm_.n_expert), top_k = static_cast<int>(gm_.n_expert_used);
-    int left = 0;
-    for (int r = 0; r < rows; ++r) left += static_cast<int>(ids[static_cast<size_t>(r) * top_k] == backend_ext::kRouteOnHost);
+    const int32_t* const spill = reinterpret_cast<const int32_t*>(h_router_logits_ + static_cast<int64_t>(rows) * n_expert + static_cast<int64_t>(rows) * 2 * top_k);
+    const int left = spill[0], held = static_cast<int>(spill_rows(rows));
     routes_ += rows, routes_left_ += left;
     if (left == 0) return true;
-    // many of them: all logits in one copy, which the routes on the host no longer need room beside
-    const bool all = left > rows / 64;
-    if (all && !copy_d2h_sync(h_router_logits_, d_router_logits_, static_cast<size_t>(rows) * static_cast<size_t>(n_expert) * sizeof(float), "router logits D2H"))
-        return false;
-    std::vector<float> one(all ? 0 : static_cast<size_t>(n_expert));
     std::vector<int32_t> id(static_cast<size_t>(top_k));
     std::vector<float> w(static_cast<size_t>(top_k));
-    for (int r = 0; r < rows; ++r) {
-        if (ids[static_cast<size_t>(r) * top_k] != backend_ext::kRouteOnHost) continue;
-        const float* logits = h_router_logits_ + static_cast<int64_t>(r) * n_expert;
-        if (!all) {
-            if (const cudaError_t e = cudaMemcpy(one.data(), d_router_logits_ + static_cast<int64_t>(r) * n_expert, one.size() * sizeof(float), cudaMemcpyDeviceToHost);
-                e != cudaSuccess) {
-                err_ = std::string("router logits: ") + cuda_text(e);
-                return false;
-            }
-            logits = one.data();
+    const auto route = [&](int r, const float* logits) {
+        if (r < 0 || r >= rows || ids[static_cast<size_t>(r) * top_k] != backend_ext::kRouteOnHost) {
+            err_ = "internal: the card's routes name a row it did not leave to the host";
+            return false;
         }
         if (!router_topk_rows(logits, 0, 1, n_expert, top_k, gm_.norm_topk, id, w, err_)) {
             err_ += " (row " + std::to_string(r) + " of the chunk)";
@@ -4650,7 +4643,23 @@ bool OldGpuQwen4Runtime::route_left(int rows, std::vector<int32_t>& ids, std::ve
         }
         std::copy(id.begin(), id.end(), ids.begin() + static_cast<std::ptrdiff_t>(r) * top_k);
         std::copy(w.begin(), w.end(), weights.begin() + static_cast<std::ptrdiff_t>(r) * top_k);
+        return true;
+    };
+    if (left <= held) {
+        const float* const logits = reinterpret_cast<const float*>(spill + 1 + held);
+        for (int s = 0; s < left; ++s)
+            if (!route(spill[1 + s], logits + static_cast<int64_t>(s) * n_expert)) return false;
+        for (int r = 0; r < rows; ++r)
+            if (ids[static_cast<size_t>(r) * top_k] == backend_ext::kRouteOnHost) {
+                err_ = "internal: a row the card left to the host came without its logits";
+                return false;
+            }
+        return true;
     }
+    // more than came with the routes: all logits in one copy
+    if (!copy_d2h_sync(h_router_logits_, d_router_logits_, static_cast<size_t>(rows) * static_cast<size_t>(n_expert) * sizeof(float), "router logits D2H")) return false;
+    for (int r = 0; r < rows; ++r)
+        if (ids[static_cast<size_t>(r) * top_k] == backend_ext::kRouteOnHost && !route(r, h_router_logits_ + static_cast<int64_t>(r) * n_expert)) return false;
     return true;
 }
 
@@ -4685,14 +4694,22 @@ bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
         ra.n_expert = static_cast<int>(n_expert);
         ra.top_k = top_k;
         ra.renorm = gm_.norm_topk;
+        ra.spill.count = reinterpret_cast<int32_t*>(d_routes + 2 * n_slots);
+        ra.spill.row = ra.spill.count + 1;
+        ra.spill.rows = static_cast<int>(spill_rows(rows));
+        ra.spill.logits = d_routes + 2 * n_slots + 1 + ra.spill.rows;
         ra.stream = stream;
+        if (const cudaError_t e = cudaMemsetAsync(ra.spill.count, 0, sizeof(int32_t), stream_); e != cudaSuccess) {
+            err_ = std::string("routes: ") + cuda_text(e);
+            return false;
+        }
         const backend::Result routed = ext_.route_rows(device_, ra);
         card_routes = card_routes_ = routed.status != backend::Status::NotImplemented;
         if (card_routes && !check_result(routed, "route_rows")) return false;
     }
     if ((cpu_rows && !copy_d2h_async(h_mixed_, d_mixed_, static_cast<size_t>(rows) * static_cast<size_t>(N) * sizeof(float),
                                      "mixed D2H")) ||
-        !(card_routes ? copy_d2h_async(h_router_logits_, d_routes, 2 * n_slots * sizeof(float), "routes D2H")
+        !(card_routes ? copy_d2h_async(h_router_logits_ + rows * n_expert, d_routes, static_cast<size_t>(routes_floats(rows)) * sizeof(float), "routes D2H")
                       : copy_d2h_async(h_router_logits_, d_router_logits_, static_cast<size_t>(rows) * static_cast<size_t>(n_expert) * sizeof(float),
                                        "router logits D2H")))
         return false;
@@ -4723,9 +4740,10 @@ bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
     std::vector<int32_t> ids;
     std::vector<float> weights;
     if (card_routes) {
-        const int32_t* const routed = reinterpret_cast<const int32_t*>(h_router_logits_);
+        const float* const routes = h_router_logits_ + rows * n_expert;
+        const int32_t* const routed = reinterpret_cast<const int32_t*>(routes);
         ids.assign(routed, routed + n_slots);
-        weights.assign(h_router_logits_ + n_slots, h_router_logits_ + 2 * n_slots);
+        weights.assign(routes + n_slots, routes + 2 * n_slots);
         if (!route_left(rows, ids, weights)) return false;
     } else if (!router_topk_host(h_router_logits_, rows, static_cast<int>(n_expert), top_k, gm_.norm_topk, ids, weights, err_)) {
         return false;
