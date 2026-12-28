@@ -218,6 +218,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
     s.device = req.gpus.cards.empty() ? 0 : req.gpus.cards.front().device;
     s.last = static_cast<int>(g.blocks.size());
     s.context = context_;
+    s.fp8_kv = req.kv == "fp8";
     s.window = window_ = std::clamp(req.spec, 1, kWindow);
     // every chunk brings up most of the experts off the card, so a long prompt goes in fewer; a short context keeps the room
     const int chunk = static_cast<int>(std::min<int64_t>(context_ > kLongChunk ? kLongChunk : kChunk, context_));
@@ -296,9 +297,9 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         stages_.push_back(&second_->stage);
     }
     for (const Stage* t : stages_)
-        basalt::log::info("basalt mistral5", "card %d: %d blocks, experts: %lld of %lld in VRAM (%.2f GiB), %.2f GiB held in RAM, context %lld, fp16 KV %.2f GiB, %lld of the experts' places lent to prompt chunks over %d tokens",
+        basalt::log::info("basalt mistral5", "card %d: %d blocks, experts: %lld of %lld in VRAM (%.2f GiB), %.2f GiB held in RAM, context %lld, %s KV %.2f GiB, %lld of the experts' places lent to prompt chunks over %d tokens",
                           t->device(), t->blocks(), static_cast<long long>(t->experts().slots()), static_cast<long long>(t->experts().total()),
-                          static_cast<double>(t->experts().bytes()) / kGiB, static_cast<double>(t->experts().held_bytes()) / kGiB, static_cast<long long>(context_), static_cast<double>(t->kv_bytes()) / kGiB,
+                          static_cast<double>(t->experts().bytes()) / kGiB, static_cast<double>(t->experts().held_bytes()) / kGiB, static_cast<long long>(context_), t->fp8_kv() ? "fp8" : "fp16", static_cast<double>(t->kv_bytes()) / kGiB,
                           static_cast<long long>(t->experts().lendable()), Stage::kPiece);
     if (helper)
         for (const auto& side : first_->experts().sides())
@@ -309,7 +310,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
 
 model::Result Model::attach(const model::LoadRequest&, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (stages_.empty()) return {model::Status::Error, "mistral5: the model is not planned"};
-    sessions.push_back(model::make_conversation_session(*this, "fp16"));
+    sessions.push_back(model::make_conversation_session(*this, first_->fp8_kv() ? "fp8" : "fp16"));
     return {};
 }
 
@@ -403,7 +404,7 @@ std::vector<model::ConversationCells> Model::cells(int64_t positions) const {
     for (const Stage* s : stages_)
         for (int l = 0; l < s->n_caches(); ++l) {
             const Cache c = s->cache(l);
-            all.push_back(basalt::oldgpu::cells_of(s->device(), positions, 2, kSdsaHeadDim, {{c.kv, kKvRowBytes}, {c.idx, kIdxRowBytes}}));
+            all.push_back(basalt::oldgpu::cells_of(s->device(), positions, 2, kSdsaHeadDim, {{c.kv, kv_row_bytes(c.fp8)}, {c.idx, kIdxRowBytes}}));
         }
     return all;
 }

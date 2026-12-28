@@ -44,6 +44,7 @@ public:
         int helper = -1;                   ///< a card that computes routed experts for this one
         int first = 0, last = 0;           ///< blocks [first, last)
         int64_t context = 0;
+        bool fp8_kv = false;               ///< the K/V in the release's FP8 rows, else FP16
         int chunk = 0;                     ///< rows a prompt chunk has at most
         int window = 1;                    ///< rows a decoded forward has at most; keep() drops all but the first
         uint64_t keep_free = 0;
@@ -94,10 +95,11 @@ public:
     int device() const { return s_.device; }
     int blocks() const { return s_.last - s_.first; }
     uint64_t kv_bytes() const { return kv_bytes_; }
+    bool fp8_kv() const { return s_.fp8_kv; }
     /// A sparse-attention layer's cache, 0 to n_caches() - 1.
     Cache cache(int layer) const {
         const size_t rows = static_cast<size_t>(layer) * static_cast<size_t>(s_.context);
-        return {kv_ + rows * 2 * kSdsaHeadDim, idx_ + rows * kIdxRowBytes};
+        return {kv_ + rows * kv_row_bytes(s_.fp8_kv), idx_ + rows * kIdxRowBytes, s_.fp8_kv};
     }
     int n_caches() const { return n_sdsa_; }
     const RoutedExperts& experts() const { return experts_; }
@@ -213,7 +215,7 @@ private:
     // the conversation
     float* gdp_state_ = nullptr;
     StateLayout state_at_;
-    uint16_t* kv_ = nullptr;
+    uint8_t* kv_ = nullptr;
     uint8_t* idx_ = nullptr;
     uint64_t kv_bytes_ = 0;
     // a decoded window: the state before it and, by mixer, the window's rows of what its recurrence read (keep)

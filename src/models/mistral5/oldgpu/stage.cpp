@@ -272,7 +272,7 @@ bool Stage::buffers(std::string& err) {
     if (counting_) counted_.add(dense_room_.bytes());
     state_at_ = state_layout(d);
     const bool state = take(gdp_state_, static_cast<size_t>(n_gdp_) * state_at_.block(), "the recurrent state", err) &&
-                       take(kv_, static_cast<size_t>(n_sdsa_) * ctx * 2 * kSdsaHeadDim, "the KV cache", err) &&
+                       take(kv_, static_cast<size_t>(n_sdsa_) * ctx * kv_row_bytes(s_.fp8_kv), "the KV cache", err) &&
                        take(idx_, static_cast<size_t>(n_sdsa_) * ctx * kIdxRowBytes, "the indexer's keys", err);
     if (!state) return false;
     if (s_.window > 1) {
@@ -290,7 +290,7 @@ bool Stage::buffers(std::string& err) {
         else if (backend::WeightMemory::instance().alloc(&v, bytes) == cudaSuccess) owned_.push_back(v), aside_ = static_cast<uint8_t*>(v);
         else (void) cudaGetLastError();
     }
-    kv_bytes_ = static_cast<uint64_t>(n_sdsa_) * ctx * (kKvRowBytes + kIdxRowBytes);
+    kv_bytes_ = static_cast<uint64_t>(n_sdsa_) * ctx * (kv_row_bytes(s_.fp8_kv) + kIdxRowBytes);
     // the attention's rows: enough scores for one row over the whole context
     score_cap_ = std::max<int64_t>(s_.context, int64_t{4} << 20);
     const int own = s_.lends ? kPiece : s_.chunk;
