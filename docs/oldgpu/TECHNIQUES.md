@@ -619,6 +619,13 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   tokens wait on the card and join its context in one pass before the next draft (`Dflash2::Setup::hold`), so a resting drafter costs the experts
   it displaced and little else. RTX 3070 with RTX 2070 SUPER, as above but five chats (3c3ee52a6): the story from 0.944 and 0.991 of plain to 0.984
   and 0.992, a second story 0.996 and 0.991, code 1.371 and 1.449 (was 1.364 and 1.439), chat 1.153 and 1.198 (was 1.125 and 1.214).
+- **A chat keeps its drafter's context.** A block drafter reads the last 2,048 positions from keys and values of its own. They were not a part of
+  the state a chat is parked, stored or taken back with, so a chat that came back was drafted from its newest rows alone. Counted on a GTX 1080
+  with fixed window prices and without lookup, the second turn of seven written chats, 200 tokens each: 492 windows when the chat stayed on the
+  card, 576 when another chat came between (2ba38d989). With the context in the state 496 (c21531a27); in windows that start at the same token every stated chance is then the
+  same, and the four windows are the policy's, which had learned from the other chat. A checkpoint copied inside a long prompt holds no context: the next
+  chunk's rows take its cells. The ring is 256 cells longer than the window, not a chunk longer, so a state grows by 11 MiB and the card
+  holds 9 MiB less (calculated). A chat on disk belongs to the drafter it was written with (`Conversation::state_form()`).
 - **A new token's head row comes from the card.** The drafter's listed head takes in the row of every token that enters the context. Read from the
   pack, it waits for the drive where RAM is short (a prompt of 2,104 tokens: 5.8 s instead of 2.3 on a PC with 31 GB), and as a copy it waits behind
   the experts on their way. The output matrix on the card has the same row: one launch copies it.
