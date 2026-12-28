@@ -661,6 +661,16 @@ the ones it copies, not for a whole chunk: a system short of RAM drops pages bef
 ### 26 Page-locked memory, huge pages
 The link is fast only from page-locked RAM: `src/oldgpu/ram_experts.*` for experts, `HostMlps` for MLPs. No huge pages there: locking can take ten
 times as long, and reading is hardly faster. Parked chats do use them.
+The driver takes a page fault for each page it locks, on one thread, and that is most of a lock's time. So at the start threads fault the pages in just
+ahead of it (`core::PagesAhead`): Linux 5.14 and later. Qwen4-35B-A3B, start of the program until ready, without and with it (1771b06e3, averages of two
+starts, on the GTX 1080 with little free RAM of seven):
+
+| Cards, context | Pack | Without | With |
+|---|---|---|---|
+| RTX 3070 with an RTX 2070 SUPER, 262,144 | in the page cache | 17.1 s | 13.7 s |
+| the same | read from the drive | 16.4 s | 15.8 s |
+| GTX 1080, 36,864, until the first token | read from the drive | 24.9 s | 23.3 s |
+| the same, RAM nearly full | read from the drive | 24.3 s | 23.7 s |
 AVX-512: technique 2 uses it where the CPU has it, for every type it covers, with the same bits (5eeccecb8, 49764483a). No model run has measured
 it. The CPU's experts in 3 use AVX2 at most.
 
