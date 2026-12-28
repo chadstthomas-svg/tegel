@@ -42,11 +42,13 @@
 #include "models/qwen4exp/oldgpu_session.hpp"
 #include "oldgpu/card_clock.hpp"
 #include "oldgpu/card_rates.hpp"
+#include "oldgpu/cell_copies.hpp"
 #include "oldgpu/dflash2.hpp"
 #include "oldgpu/host_share.hpp"
 #include "oldgpu/miss_share.hpp"
 #include "oldgpu/pack_form.hpp"
 #include "oldgpu/parts.hpp"
+#include "oldgpu/read_stop.hpp"
 #include "oldgpu/row_experts.hpp"
 #include "oldgpu/top_logits.hpp"
 #include "basalt/spec/draft_policy.hpp"
@@ -234,6 +236,7 @@ public:
     int64_t position() const override { return position_; }
     bool reset() override;
     int feed_rows() const override { return static_cast<int>(plan_.rows > 0 ? plan_.rows : usual_rows_); }
+    int block_rows() const override { return backend_ext::cuda::kPromptBlockRows; }
     int next_rows(int64_t left) const override;
     void reading(int64_t tokens) override { reading_ = tokens, read_from_ = -1, plan_ = plan_chunks(tokens); }
     void coming(std::span<const int32_t> tokens) override;
@@ -241,6 +244,9 @@ public:
     bool refused() const override { return refused_; }
     bool feed(const int32_t* tokens, int n, bool prompt) override;
     bool settle() override;
+    void stop_when(std::function<bool()> stop) override {
+        for (OldGpuQwen4Runtime* r = this; r != nullptr; r = r->next_.get()) r->stop_.when(stop);
+    }
     int window_rows() const override { return windows_ ? std::min(o_.spec, kRowTokens) : 1; }
     bool keep(int64_t position) override;
     bool drafts() const override { return !o_.mtp.empty(); }
@@ -265,6 +271,7 @@ public:
         return (file_.reads().unbuffered() ? 0 : experts_in_file_) + (next_ != nullptr ? next_->weights_in_file() : 0);
     }
     bool copy_cells(int device, void* to, const void* from, size_t bytes, bool to_host) override;
+    bool move_cells(std::span<const model::CellPiece> pieces, bool to_host) override;
     model::ModelSession::ExpertCounts expert_counts() const override;
     std::vector<model::ModelSession::CardExperts> card_experts() const override;
     double off_card_expert_share() const override;
@@ -619,6 +626,7 @@ private:
     static constexpr int64_t kChunkRows = shape::kChunkRows;
     static constexpr int64_t kSplitChunkRows = shape::kSplitChunkRows;
     static constexpr int64_t kPieceRows = shape::kPieceRows;    // rows the dense stages take at a time, which bounds their scratch
+    static_assert(kPieceRows % backend_ext::cuda::kPromptBlockRows == 0, "a chunk ends where its kernels' blocks do");
     static constexpr int kCpuRows = backend_ext::kFewRows;           // feeds up to this may leave experts to the CPU
     int64_t reading_ = 0;      // tokens the feeds read together
     int64_t read_from_ = 0;    // the position of the first of them, -1 before they start
@@ -879,6 +887,7 @@ private:
     // A long context's K/V lies in RAM, and the card keeps the blocks attended to lately
     static constexpr int64_t kHistoryCells = shape::kHistoryCells;   // of a layer on the card, unless --kv-resident says more
     History history_;
+    basalt::oldgpu::CellCopies cell_copies_;   // conversations on their way to RAM and back, those of the second card too
     int64_t history_cells_ = 0;             // of a layer on the card; 0: all of the K/V
     bool place_history(OldGpuQwen4Runtime* next, int64_t most);
     uint64_t history_room() const;
@@ -1018,6 +1027,7 @@ private:
     // at once is done here, while the card runs the launches up to the chunk's first routing.
     std::function<bool()> beside_;
     bool run_beside() { return beside_ == nullptr || std::exchange(beside_, nullptr)(); }
+    basalt::oldgpu::ReadStop stop_;
     cudaEvent_t layers_done_ = nullptr;      // the last launch that reads an expert
     bool layers_ended(int rows);
     bool set_aside();
@@ -3042,10 +3052,15 @@ bool OldGpuQwen4Runtime::run_stage(int rows, int64_t pos0, bool prompt) {
     bool ok = block_ == nullptr || block_->drafter.begin(std::min(rows, block_->most), half_cores_, nullptr, d_mixed_, tap_slot_, err_);
     for (int64_t l = lo_; ok && l < hi_; ++l) {
         const int li = static_cast<int>(l);
-        ok = few ? run_row_layer(li, rows, prompt) : run_layer(li, rows, prompt);
+        ok = few ? run_row_layer(li, rows, prompt) : stop_.go_on(stream_, err_) && run_layer(li, rows, prompt);
     }
     if (helped_) ok = help_->settle(err_) && ok;   // after a failure too: the memory is the other card's again
-    if (!ok) return false;
+    if (!ok) {   // a stopped read, too: its copies from this card's host buffers end before the next chunk fills them
+        (void) cudaStreamSynchronize(stream_);
+        cold_.clear(), cpu_misses_.clear();
+        aside_next_ = false;   // a later window keeps its state before in the same place
+        return false;
+    }
     if (window_open_) std::swap(d_gdn_state_all_, d_gdn_state_before_);
     if (few && next_ != nullptr) return row_open(d_R_, rows) && hand_on(rows, pos0, prompt, std::exchange(aside_next_, false));
     if (const cudaError_t e = cudaEventRecord(layers_done_, stream_); e != cudaSuccess) {
@@ -5764,6 +5779,21 @@ bool OldGpuQwen4Runtime::copy_cells(int device, void* to, const void* from, size
     }
     return cudaMemcpyAsync(to, from, bytes, to_host ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice, stream_) == cudaSuccess &&
            cudaStreamSynchronize(stream_) == cudaSuccess;
+}
+
+bool OldGpuQwen4Runtime::move_cells(std::span<const model::CellPiece> pieces, bool to_host) {
+    std::vector<model::CellPiece> all(pieces.begin(), pieces.end());
+    for (model::CellPiece& p : all)
+        for (const OldGpuQwen4Runtime* r = this; r != nullptr; r = r->next_.get())
+            if (r->dev_index_ == p.device && r->history_.in_ram(p.card)) {   // a history in RAM: no card has a part in it
+                p.device = -1;
+                break;
+            }
+    for (OldGpuQwen4Runtime* r = this; r != nullptr; r = r->next_.get()) {
+        const core::OnDevice on(r->dev_index_);
+        if (cudaStreamSynchronize(r->stream_) != cudaSuccess) return false;
+    }
+    return cell_copies_.run(all, to_host);
 }
 
 bool OldGpuQwen4Runtime::reset() {

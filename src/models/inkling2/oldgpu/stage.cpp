@@ -623,6 +623,7 @@ bool Stage::forward(int rows, int64_t pos0, const Rows& how, std::string& err) t
     for (int i = from; i < to_visit; ++i) {
         const Visit& v = g_.visits[static_cast<size_t>(i)];
         const Layer& w = layers_[static_cast<size_t>(v.layer)];
+        if (how.prompt && !stop_.go_on(stream_, err)) return false;
         // a layer runs a second time in this forward
         if (i > from && v.pass > g_.visits[static_cast<size_t>(i) - 1].pass && !experts_.settle(err)) return false;
         t.enter(g_, v);

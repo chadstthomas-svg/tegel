@@ -10,6 +10,7 @@
 #include "oldgpu/dense.hpp"
 #include "oldgpu/experts.hpp"
 #include "oldgpu/head_part.hpp"
+#include "oldgpu/read_stop.hpp"
 #include "oldgpu/row_experts.hpp"
 #include "oldgpu/top_logits.hpp"
 
@@ -50,6 +51,8 @@ public:
     ~Stage();
     /// What the runtime lacks for this model; empty when it runs.
     static std::string refusal(const Geometry& g);
+    /// See Conversation::stop_when.
+    void stop_when(const std::function<bool()>& stop) { stop_.when(stop); }
     bool open(const Setup& s, std::string& err);
     /// Device bytes that open() takes, without the resident experts, with Setup::lends what long chunks borrow as well: load() and buffers() with a count in the place of the memory.
     struct Need {
@@ -153,6 +156,7 @@ private:
     Setup s_;
     Geometry g_;
     MambaShape shape_;
+    basalt::oldgpu::ReadStop stop_;
     cudaStream_t stream_ = nullptr;
     cudaEvent_t routed_ev_ = nullptr, normed_ev_ = nullptr;
     std::vector<void*> owned_, owned_host_;

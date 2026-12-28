@@ -288,6 +288,7 @@ int Runtime::next_line_within(std::string& out, int ms) {
 
 bool Runtime::halted() {
     if (stop_req.load() || stdin_lost.load()) return true;
+    if (ram_stopped()) return true;   // until this request has ended, also when RAM is back: a read that was told so has stopped inside a chunk
     if (basalt::platform::ram_guard_level() != basalt::platform::RamLevel::Critical) return false;
     std::lock_guard<std::mutex> lock(ram_stop_mu);
     if (!ram_stop_reason.empty()) return true;
