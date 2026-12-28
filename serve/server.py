@@ -675,7 +675,7 @@ def main() -> int:
     a = settings[0][0]                                  # the options every model shares read the same in each
     multi = len(settings) > 1
     service.DEBUG, engine_process.REQUEST_LINES = a.debug, a.request_lines
-    service_core.TURN_ORDER = a.turn_order
+    service_core.TURN_ORDER, service_core.TURN_AGE = a.turn_order, a.turn_age
     logs = LogBuffer()                                  # this process's and the engine's output
     sys.stdout, sys.stderr = (TeeStream(ColorStream.wrap(sys.stdout), logs, "srv"),
                               TeeStream(ColorStream.wrap(sys.stderr), logs, "srv"))

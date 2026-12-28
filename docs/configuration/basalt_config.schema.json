@@ -38,6 +38,7 @@
     "max-queue": {"type": ["string", "number"], "description": "The most requests waiting for their model's turn; one more gets a 429 with `Retry-After`. [models](models.md#queue-limits)"},
     "queue-timeout": {"type": ["string", "number"], "description": "The longest a request waits for its model's turn; then it gets a 503 with `Retry-After`. [models](models.md#queue-limits)"},
     "turn-order": {"enum": ["short-first", "first-come"], "description": "Who goes next when several requests wait for a one-slot model. With `max-queue` or `queue-timeout` the order stays first come. [models](models.md#turn-order)"},
+    "turn-age": {"type": ["string", "number"], "description": "With `turn-order short-first`: a request that has waited this long goes before any younger one, so a long read is passed for at most this time. 0 gives arrival order. [models](models.md#turn-order)"},
     "tfs": {"type": ["string", "number"], "description": "Default for a request that leaves the field out; needs `more-samplers` `on` when it switches the sampler on. Ranges: [sampling](sampling.md)."},
     "typical": {"type": ["string", "number"], "description": "Default for a request that leaves the field out; needs `more-samplers` `on` when it switches the sampler on. Ranges: [sampling](sampling.md)."},
     "top-a": {"type": ["string", "number"], "description": "Default for a request that leaves the field out; needs `more-samplers` `on` when it switches the sampler on. Ranges: [sampling](sampling.md)."},

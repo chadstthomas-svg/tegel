@@ -2,7 +2,7 @@
 
 With several clients on one slot, first come first served makes a short turn wait behind every long read before it.
 The line lets the chat the engine served last go on first (its cache is on the card), then the request with the least
-to read, and nobody waits past AGE_S for it. A client session's requests keep their order, and a request that is alone
+to read, and nobody waits past the age limit for it. A client session's requests keep their order, and a request that is alone
 in the line goes at once, so one client sees no difference. The line holds no engine state: what a request has to read
 is estimated from the prompts served before it (`ChatBook`). Pure bookkeeping, so it is tested without an engine.
 """
@@ -15,7 +15,7 @@ import threading
 import time
 
 ORDERS = ("short-first", "first-come")
-AGE_S = 120.0               # a request that has waited this long goes before any younger one
+AGE_S = 30.0                # --turn-age: a request that has waited this long goes before any younger one; 0: arrival order
 BOOK_CHATS = 16             # the chats remembered: the engine's slot and its parked conversations
 TOKEN_BLOCK = 1024          # a prompt of token ids is compared in blocks of so many tokens
 TEXT_BLOCK = 4096           # a prompt of text in blocks of so many characters, about as many tokens
@@ -87,10 +87,12 @@ class ChatBook:
 class TurnLine:
     """Who waits for the turn, and who takes it when it is free. `take` blocks; the caller ends its turn with `done`."""
 
-    def __init__(self, order: str = ORDERS[0], clock=time.monotonic):
+    def __init__(self, order: str = ORDERS[0], age_s: float = AGE_S, clock=time.monotonic):
         if order not in ORDERS:
             raise ValueError(f"the turn order is one of {', '.join(ORDERS)}, not {order!r}")
-        self.order, self.clock = order, clock
+        if not age_s >= 0:
+            raise ValueError(f"the turn's age limit is 0 seconds or more, not {age_s!r}")
+        self.order, self.age_s, self.clock = order, age_s, clock
         self.cv = threading.Condition()
         self.book = ChatBook()
         self._waiting: dict[object, dict] = {}      # in arrival order
@@ -123,7 +125,7 @@ class TurnLine:
                 seen.add(w["session"])
         now = self.clock()
         for key in first:                           # in arrival order: the oldest of the aged
-            if now - self._waiting[key]["at"] >= AGE_S:
+            if now - self._waiting[key]["at"] >= self.age_s:
                 return key
         best, best_cost = None, None
         for key in first:

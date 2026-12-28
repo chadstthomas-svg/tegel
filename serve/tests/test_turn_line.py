@@ -140,7 +140,7 @@ class Line(unittest.TestCase):
         self.line.done()
         self.assertEqual(order_of(self.line, [1, 2]), ["short", "long"])
 
-    def test_a_request_that_waited_two_minutes_goes_first(self):
+    def test_a_request_that_waited_past_the_age_limit_goes_first(self):
         self.busy_with(chat(1, 1))
         self.line.join("long", chat(2, 30))
         self.clock.now = turn_line.AGE_S - 1
@@ -150,6 +150,30 @@ class Line(unittest.TestCase):
         self.clock.now = turn_line.AGE_S
         with self.line.cv:
             self.assertEqual(self.line.next_key(), "long")
+
+    def test_the_age_limit_is_the_lines_own(self):
+        line = TurnLine(age_s=5.0, clock=self.clock)
+        line.join("running", chat(1, 1))
+        self.assertTrue(line.take("running", 0))
+        line.join("long", chat(2, 30))
+        self.clock.now = 4.0
+        line.join("short", chat(3, 1))
+        with line.cv:
+            self.assertEqual(line.next_key(), "short")
+        self.clock.now = 5.0
+        with line.cv:
+            self.assertEqual(line.next_key(), "long")
+
+    def test_an_age_limit_of_zero_is_arrival_order(self):
+        line = TurnLine(age_s=0.0, clock=self.clock)
+        line.join("running", chat(1, 1))
+        self.assertTrue(line.take("running", 0))
+        for key, prompt in (("long", chat(2, 30)), ("short", chat(3, 1)), ("same", chat(1, 2))):
+            line.join(key, prompt)
+        line.done()
+        self.assertEqual(order_of(line, ["long", "short", "same"]), ["long", "short", "same"])
+        with self.assertRaises(ValueError):
+            TurnLine(age_s=-1.0)
 
     def test_a_request_that_left_gives_its_place_up(self):
         self.busy_with(chat(1, 1))
