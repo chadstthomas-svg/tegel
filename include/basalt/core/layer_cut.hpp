@@ -30,6 +30,8 @@ struct LayerCut {
     double uploading = 0.0;   ///< time a chunk's experts take to reach the card that waits longest for them
     double share = 0.0;       ///< of its layers' experts, what the card with the smaller part holds; below 0: a card lacks room for its layers
     double pace = 0.0;        ///< time the slower card takes for a chunk, computing and uploading as CutCard::ahead says
+    int other = 0;            ///< the best of the other cuts, for a start to report; 0: there is none, or no speeds
+    double other_pace = 0.0;
     double time() const { return pace; }
 };
 
@@ -126,7 +128,10 @@ inline LayerCut layer_cut(const std::vector<CutLayer>& layers, const CutCard& fi
         if (const Both p = both(cut); p.share >= enough && p.time() < both(best).time()) best = cut;
     for (const double least = both(best).time(); near > 0.0 && best + 1 < to; ++best)
         if (const Both p = both(best + 1); p.share < enough || p.time() > (1.0 + near) * least) break;
-    return {best, both(best).computing, both(best).uploading, both(best).share, both(best).pace};
+    LayerCut c{best, both(best).computing, both(best).uploading, both(best).share, both(best).pace};
+    for (int cut = from; cut < to; ++cut)
+        if (const Both p = both(cut); cut != best && p.share >= enough && (c.other == 0 || p.time() < c.other_pace)) c.other = cut, c.other_pace = p.time();
+    return c;
 }
 
 /// Chunks a prompt of `tokens` makes at `rows` each, when up to `spare` more rows join the last one.

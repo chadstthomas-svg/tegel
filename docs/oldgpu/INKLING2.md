@@ -64,8 +64,9 @@ It has been tried on one RTX 2070 SUPER with a text of 219 tokens. Its speed has
   a forecast: they came out 19 to 38 % under the measured reads.
   An idle card runs slower for its first 0.2 s (its clock rises after that: an RTX 3070 by 10 %, an RTX 2070 SUPER by 19 %), so the cards
   work for 0.3 s before they are timed, both at once, and a cut whose time is within 2 % of the best one's gives way to the next higher
-  cut, so that the choice stays the same from start to start. The RTX 2070 SUPER's rate still read 8,927 once against 9,712 G weights a
-  second; the cut stayed at 15.
+  cut. That makes the choice steadier, not fixed: the RTX 2070 SUPER's rate read 8,927 once against 9,712 G weights a second and the cut
+  stayed at 15, but at a context of 16,384 two starts cut at 14 and at 15, near the 2 % border. The start prints the free memory and the
+  times of the two best cuts. To compare two programs on a split, give both the same cut with `--diag-gpu-cut N`.
 - **`--gpu-mode auto`** chooses among the three by a plain rule, with no estimate of speed: one card where it holds every expert (a second
   one then adds only its link); else the split, where a cut leaves both cards room for their layers; else the helper. If the chosen way
   does not start, it takes the next. The log says which and why (`gpu-mode auto: split: one card lacks room for the experts, and both take

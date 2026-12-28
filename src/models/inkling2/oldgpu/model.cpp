@@ -156,9 +156,12 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         const core::LayerCut c = core::layer_cut(layers, {room(cards[0], 0.0), here.product / rows, here.link, lent, false},
                                                  {room(cards[1], head_bytes), there.product / rows, there.link, lent, false}, 1, g.n_layers, core::kCutNear);
         cut = c.first, links[0] = here.link, links[1] = there.link;
-        basalt::log::info("basalt inkling2", "the cards' products run at %.0f and %.0f G weights a second, their links at %.1f and %.1f GB/s: with layers below %d on card %d, "
+        basalt::log::info("basalt inkling2", "the cards' products run at %.0f and %.0f G weights a second, their links at %.2f and %.2f GB/s: with layers below %d on card %d, "
                           "%d prompt rows compute in %.0f ms and their experts arrive in %.0f ms", 1e-9 * here.product, 1e-9 * there.product, 1e-9 * here.link, 1e-9 * there.link,
                           cut, cards[0].device, rows, 1e3 * c.computing, 1e3 * c.uploading);
+        if (c.other > 0)
+            basalt::log::info("basalt inkling2", "the cut below layer %d takes %.1f ms and the one below %d %.1f ms, with %.0f and %.0f MiB free", cut, 1e3 * c.pace, c.other, 1e3 * c.other_pace,
+                              static_cast<double>(cards[0].free) / (1 << 20), static_cast<double>(cards[1].free) / (1 << 20));
         if (choose) {
             // No time is estimated for a mode: a usage profile holds ranks, not how often an expert is used, so what a token or a
             // prompt finds on the cards is not known before the load. The rule: one card where it holds every expert (a second
@@ -250,6 +253,7 @@ bool Model::hold_kv(int64_t positions, bool give_back) {
     for (Stage* s : stages_) {
         if (!s->moves_kv(positions, give_back)) continue;
         if (!settle() || !s->hold_kv(positions, give_back, refused_, err_)) return false;   // a card before it may keep the cells it has grown
+        basalt::log::info("basalt inkling2", "card %d: a K/V for %lld tokens, %lld experts have a place", s->device(), static_cast<long long>(positions), static_cast<long long>(s->experts().slots()));
     }
     return true;
 }
