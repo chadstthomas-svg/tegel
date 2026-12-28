@@ -65,6 +65,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
+#include "basalt/core/conversation_store.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/expert_heat.hpp"
 #include "basalt/core/layer_cut.hpp"
@@ -260,6 +261,7 @@ public:
     void running_state(core::RunningState& s) const override;
     bool saving() override;
     void restored_head(const uint8_t* head) override;
+    std::string state_form() const override;
     void restored(int64_t position) override;
     bool sets_aside() const override { return keeps_before_; }
     void aside() override { aside_next_ = true; }
@@ -5767,6 +5769,12 @@ void OldGpuQwen4Runtime::restored_head(const uint8_t* head) {
     b.at = position_, b.from = std::min(from, position_), b.brought = true;
     b.drafter.drop(0);
     b.drafter.forget(b.from);
+}
+
+/// The block drafter's context is made with its own weights: another file of the same shape cannot go on with it.
+std::string OldGpuQwen4Runtime::state_form() const {
+    const OldGpuQwen4Runtime& last = next_ != nullptr ? *next_ : *this;
+    return last.block_ != nullptr ? "drafter " + std::to_string(core::conversation_store_hash_file(o_.mtp, 1)) : std::string();
 }
 
 bool OldGpuQwen4Runtime::copy_cells(int device, void* to, const void* from, size_t bytes, bool to_host) {

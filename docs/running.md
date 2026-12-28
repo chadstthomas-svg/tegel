@@ -403,7 +403,8 @@ Nothing is written to disk on the way. The engine empties the cache between requ
 runs to its end first (between two batch windows when slots decode): the call waits for it. A conversation that left the cache is
 read again by the turn that would have resumed it. What the cache does not hold stays: a slot's own conversation, kept in VRAM for its
 next turn, and the checkpoints of the live conversation. Files of other settings in the same `--conversation-cache-dir` stay too.
-Servers of one model may share the folder: each resumes what the others stored there.
+Servers of one model may share the folder: each resumes what the others stored there, as long as their K/V has the same format and, for
+Qwen4 on an older card, they run the same block drafter (`--mtp`) or all run without one: its context is a part of a stored chat.
 `409` says the model is not loaded or asleep, or has no cache; `503` that the engine cannot be asked and `504` that it did not answer in
 time. A clear already sent still runs. A retry waits for the earlier reply before sending another clear. If that
 wait uses the timeout, the server returns `504` without sending the retry.

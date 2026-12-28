@@ -287,7 +287,9 @@ public:
             for (const int64_t v : {(int64_t) l.shape.format, l.shape.heads, l.shape.head_dim, l.shape.page_size, l.shape.idx_dim}) words += std::to_string(v) + ' ';
             for (const ConversationCells::Part& p : l.parts) words += std::to_string(p.bytes) + ' ';
         }
-        return words + "state " + std::to_string(running_bytes());
+        words += "state " + std::to_string(running_bytes());
+        if (const std::string of = c_.state_form(); !of.empty()) words += " " + of;
+        return words;
     }
     Result cells_source(std::vector<core::ConversationKvSource>& kv, int64_t positions) override {
         std::vector<ConversationCells> layers;
