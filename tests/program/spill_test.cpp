@@ -184,7 +184,7 @@ void pushed_out_by_a_return() {
     const auto image = [&](int i) {
         basalt::core::SavedConversation c;
         std::string e;
-        CHECK(s.rt->capture(c, s.rt->bs[(size_t) i].ids, {}, {}, false, e));
+        CHECK(s.rt->capture(c, s.rt->bs[(size_t) i].ids, {}, {}, s.rt->bs[(size_t) i].cvec, e));
         return c;
     };
     s.rt->conversations = basalt::core::ConversationCache(image(0).bytes() * 3 / 2, 4);   // room for one
