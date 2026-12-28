@@ -279,7 +279,7 @@ on, the one kept is logged when a newer one replaces it. Its next turn may read 
 Off at 0. With a budget, conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder: a loaded one
 after five minutes without a request, any when it has to leave RAM, when the model goes to sleep and at exit. A crash costs one read of the
 turns since the last save. [SSD wear](oldgpu/SSD_WEAR.md) says how much that writes. All checkpoints in each saved conversation stay on disk until eviction. Files are bound to the model and settings
-they were made with, and checked by hash; a bad file is deleted. They hold the text of your chats, readable by your own user only
+they were made with (a server with another `--kv` neither reads nor removes them, except to keep the budget), and checked by hash; a bad file is deleted. They hold the text of your chats, readable by your own user only
 (0600); [where they lie and how to delete them](oldgpu/SSD_WEAR.md#where-they-lie-and-who-can-read-them). The folder is capped by the budget (least recently used first), and a
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 A chat restored this way can go on with other words than one that was never restarted: what is taken up ends at the last prompt, so the

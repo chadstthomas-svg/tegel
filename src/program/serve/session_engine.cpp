@@ -33,16 +33,12 @@ int SessionRuntime::init_before_input() {
     conversations->enable_default_lock();
     if (o.conversation_cache_disk_mib > 0) {
         const auto t0 = Clock::now();
-        std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
-        if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
-        const uint64_t identity = basalt::core::conversation_store_hash_file(
-            o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
         std::string de;
         disk.set_row_cells(session().disk_row_cells());
         disk.set_readers((int) o.conversation_cache_disk_readers);
         if (o.prompt_cache <= 0) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: --prompt-cache 0");
-        } else if (!disk.open(o.conversation_cache_dir, identity, (uint64_t) o.conversation_cache_disk_mib << 20, de)) {
+        } else if (!disk.open(o.conversation_cache_dir, stored_identity(), (uint64_t) o.conversation_cache_disk_mib << 20, de)) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: %s", de.c_str());
         } else {
             conversations->set_spill(true);
@@ -105,6 +101,15 @@ std::string SessionRuntime::identity_words() const {
     }
     const std::string quant = basalt::program::identify_pack(model_file).quant;
     return "quant=" + quant + " gpus=" + ids + " ";
+}
+
+/// What the disk store tells conversations of this server from others' by: one it could not take is never matched or read, does
+/// not pass for this server's own, and stays for the server that stored it.
+uint64_t SessionRuntime::stored_identity() const {
+    std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
+    if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
+    if (const std::string form = sessions_[0]->stored_form(); !form.empty()) text += " " + form;
+    return basalt::core::conversation_store_hash_file(o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
 }
 
 /// Sizes the checkpoints and the parked conversations that no flag sizes, from the RAM the load left.
