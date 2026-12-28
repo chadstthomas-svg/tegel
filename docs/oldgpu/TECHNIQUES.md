@@ -42,7 +42,7 @@ The last two are dense: they have no experts.
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
 | [34 An estimate before the output matrix](#34-an-estimate-before-the-output-matrix) (option) | yes | COULD | - | - | - | COULD | - |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
-| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | yes | - | - |
+| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | yes | **COULD** | yes | - | - |
 | [20 K/V in RAM](#20-kv-in-ram-and-in-int8) | yes | yes (f) | **COULD** | - | - | - | - |
 | [20 K/V in INT8](#20-kv-in-ram-and-in-int8) | yes | yes | **COULD** | **COULD** | yes | **COULD** | **COULD** |
 | [21 Park chats in RAM](#21-park-chats-in-ram) | yes | yes | yes | yes | yes | **COULD** | **COULD** |
@@ -505,6 +505,10 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   reads a stage's keys and values one stage ahead and looks its pool rows up two ahead, `qsa_attn_scores_kernel` and `qsa_attn_few_kernel` for a
   few rows read 8 cells before the first product, `qsa_attn_tile_kernel` reads the next 8 values, and `qsa_select_scores_kernel` holds its
   index keys while the rows pass.
+- **Muse,** `read_ahead` in `src/oldgpu/gqa.cu`: 4 keys and 8 values ahead for the written rows of its own layers. The kernel alone at position 6,000,
+  one row and 16: RTX 3070 0.087 to 0.055 ms and 0.65 to 0.47, RTX 2070 SUPER 0.164 to 0.111 and 1.26 to 0.96. Same bits. An
+  earlier form (5b691cdbf) read 7,999 tokens 2.9 % faster on a GTX 1080, where these rows are the prompt's too, and wrote as fast. The drafter's
+  layers, with four query heads a key head, read one at a time: 16 rows took 8 % longer with reads ahead on the RTX 3070, not on the RTX 2070 SUPER.
 - **Tried, NemoChonk:** its `idx_scores_kernel` and `attend_kernel` read a cell and use it in the same step. With 4 or 8 cells ahead, on a GTX 1080
   with 5,000 keys and the top 2,048: the index scores stay at 0.060 ms for 11 rows, the attention gets slower, 0.366 to 0.47 ms for 11 rows and
   0.085 to 0.128 ms for one. Same bits. Its chosen keys lie apart and a block's 256 keys are few, so no warp was waiting.
@@ -570,7 +574,8 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Measured, Inkling:** context 131,072, GTX 1080: 263 to 1,154 experts at the start, 14.9 to 24.6 tok/s after 300 tokens, 12.4 to 19.0 after
   32,000 (ec3e3d813, b7956fb2a, one run each). Same bits.
 - **A long chunk's lent places (5)** lie before those the K/V can take. Where the full K/V leaves too few, Inkling reads shorter chunks.
-- **Gap, NemoChonk:** 9,248 bytes a token, 350 expert places at 128K. About 5 % in writing there (calculated).
+- **NemoChonk:** its attention rows and the indexer's, 9,248 bytes a token in fp16, 5,280 in fp8. Same bits. With a helper at
+  a context of 262,144 in fp8 a start holds 0.03 of 1.31 GiB of K/V (6d9ecf0d0). What the growth itself brings in speed is not measured.
 
 ### 20 K/V in RAM and in INT8
 - **K/V in RAM:** pays only where attention reads a few chosen blocks of the past: Qwen4, Flash-Next, NemoChonk. Full attention reads every cell for
@@ -665,6 +670,10 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   (dd4e259d5): code 79.1 to 103.1 tok/s, chat 80.4 to 87.5, a story 81.9 to 79.5; the second turn of each chat 77.9 to 105.8, 80.3 to 93.5, 83.8 to 81.1.
   With the RTX 3070: code 98.7 to 134.6, chat 98.8 to 111.1, the story 98.6 to 93.0 and 99.6 to 98.8 in its second turn. The drafter takes the
   place of 166 of 2,846 experts on the single card.
+  **All these figures are without lookup drafting (22) on both sides (`--suffix-draft 0`),** to study the drafter. Users have the lookup by default. Against
+  that default the drafter gives, on both cards (76b070335, five chats of the same kind, first and second turn, two starts a side): chat x 1.14 and
+  1.20, code x 1.37 and 1.45, a short answer x 1.13 and 1.21, two stories x 0.98 to 1.00. These chats repeat little. In work with tools, whose
+  replies quote files, the lookup alone brings much of the gain, so a figure for that must be taken against the default.
 - **A drafter that rests.** On a story half of the drafts are kept, which does not pay, and the policy kept drafting: its rule was "not slower than
   plain rounds", and the windows' times vary by more than the difference. A model can now hand the policy a gain (`ModelSession::draft_gain`, Qwen4
   with a block drafter: 3 %): drafting goes on only when it beats plain rounds by that much. Plain rounds are then timed before the first draft and
@@ -673,7 +682,33 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   from code to a story stops drafting there. A model that hands in nothing has the old rule. While the drafter rests, the rows of written
   tokens wait on the card and join its context in one pass before the next draft (`Dflash2::Setup::hold`), so a resting drafter costs the experts
   it displaced and little else. RTX 3070 with RTX 2070 SUPER, as above but five chats (3c3ee52a6): the story from 0.944 and 0.991 of plain to 0.984
-  and 0.992, a second story 0.996 and 0.991, code 1.371 and 1.449 (was 1.364 and 1.439), chat 1.153 and 1.198 (was 1.125 and 1.214).
+  and 0.992, a second story 0.996 and 0.991, code 1.371 and 1.449 (was 1.364 and 1.439), chat 1.153 and 1.198 (was 1.125 and 1.214); both sides
+  without the lookup.
+- **A chat keeps its drafter's context.** A block drafter reads the last 2,048 positions from keys and values of its own. They were not a part of
+  the state a chat is parked, stored or taken back with, so a chat that came back was drafted from its newest rows alone. Counted on a GTX 1080
+  with fixed window prices and without lookup, the second turn of seven written chats, 200 tokens each: 492 windows when the chat stayed on the
+  card, 576 when another chat came between (2ba38d989), 496 with the context in the state (c21531a27). In windows that start at the same token every
+  stated chance is then the same; the four windows are the policy's, which had learned from the other chat. A checkpoint copied inside a long
+  prompt holds no context: the next chunk's rows take its cells. The ring is 256 cells longer than the window, not a chunk longer: the pair's
+  second card holds 13 more experts for it. A state grows by 11 MiB, and a chat on disk belongs to the drafter it was written with
+  (`Conversation::state_form()`).
+- **A copy that did not get its window counts too.** The chance that copied tokens hold (22) was learned from the lookup's own windows. One copy
+  that broke off can put it below 0.90, and then the drafter runs before every window; in a copy its drafts are as good, the lookup wins no
+  window, and the chance stands still over replies. The proposal that lost is now compared with the tokens the window committed
+  (`DraftPolicy::observe_unused()`, ours, not upstream's). Short code after a switch: 68 windows before, 51 after (GTX 1080).
+- **Both together,** lookup and drafter on, the first 200 tokens after another chat, nine written texts, two runs a side in the order A B B A,
+  the same texts (d9bc2f088 against 6a5ee62a9), tok/s:
+
+  | | RTX 3070 + RTX 2070 SUPER | GTX 1080 (PCIe x8) |
+  |---|---|---|
+  | code / a file edited | 178.5 to 186.1 / 178.9 to 181.1 | 72.0 to 71.8 / 71.9 to 72.0 |
+  | chat / a report | 116.5 to 122.4 / 112.5 to 115.4 | 48.7 to 49.1 / 49.5 to 49.0 |
+  | a story / an essay | 97.2 to 97.2 / 109.8 to 106.2 | 47.1 to 47.7 / 49.1 to 49.4 |
+  | short code / chat / explanation | 151.1 to 154.3 / 128.2 to 129.8 / 135.1 to 135.7 | 72.4 to 71.4 / 46.9 to 51.7 / 50.1 to 59.2 |
+  | all nine | +1.5 % | +3.0 % |
+
+  The larger state makes the read of such a turn 3 to 17 ms longer (about 165 to 175 ms on the pair, 350 to 365 on the GTX 1080). Without the second
+  change the first one made code and edits 6 % slower on the pair.
 - **A new token's head row comes from the card.** The drafter's listed head takes in the row of every token that enters the context. Read from the
   pack, it waits for the drive where RAM is short (a prompt of 2,104 tokens: 5.8 s instead of 2.3 on a PC with 31 GB), and as a copy it waits behind
   the experts on their way. The output matrix on the card has the same row: one launch copies it.
@@ -751,8 +786,8 @@ it. The CPU's experts in 3 use AVX2 at most.
 | Flash-Next's hyper-connections in INT8 | reading 8 to 10.5 % faster, not merged | mean KL rose by 0.0016, over the limit of 0.0008 |
 | A long prompt leaves the expert tier alone | first 25 tokens 3 to 22 % slower | likely: the answer needs the prompt's experts |
 | First card runs the next window ahead (Qwen4 split) | code +4.6 %, chat +0.4 %, prose -1.0 to -1.5 % | a wrong guess is lost work |
+| Each reply's plain rounds after a failed drafter probe start at 16 again, not at the length the replies before it reached (up to 256) | nine texts after a chat switch, 200 tokens, two runs each: GTX 1080 +0.1 % (chat +11 %, story, essay and short chat -3 to -4 %), RTX 3070 with RTX 2070 SUPER +0.7 % (f8db32965 against 6a5ee62a9, not merged) | texts that draft badly pay for the probes |
 | A trial of three ways for each length of Muse's draft windows | 128 tokens took 26 to 29 % longer, RTX 3070 | 16 lengths, each timed by trial walks (1f94cf8b6); the rule in 8 needs none |
-| Muse's FP32 attention asks for four cache cells at a time (27) | GTX 1080: 7,999 tokens read 2.9 % faster, 1,999 tokens 2.0 %, writing equal; two runs each, which differ by up to 3.4 % | its attention is a small part of a prompt there; the drafter's layers were slower with it (5b691cdbf, not merged) |
 | NemoChonk's split cut by the cards' measured rates (11) | 27 of 44 blocks on the RTX 3070: cold 60,000 tokens read 19 % sooner, a turn of 285 new tokens 3.5 to 6.6 % later (83de5c715) | the card with more layers holds a smaller part of their experts, and writing misses more |
 | NemoChonk's prompt recurrence with 8 or 16 threads for a state row in place of 4 | alone, 2,048 rows: RTX 3070 4.20 ms, 2.82 with 8 and 3.43 with 16; RTX 2070 SUPER 4.10, 3.81 and 4.84. In the engine with 8, RTX 3070 with RTX 2070 SUPER, two runs each: split at 262,144, cold 12,000 tokens read in 9.96 against 9.89 s and 60,000 in 36.15 against 35.99 s; helper at 175,000, cold 16,000 in 14.28 against 14.37 s (763daa5a9 against 724ef32f0) | not traced. In a long chunk the recurrence runs beside the next piece's products (16); the sums change order, so a prompt's last bits would change |
 | 16 rows in one pass of a window kernel | slower on RTX 20 and RTX 30 | not traced |
