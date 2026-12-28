@@ -395,7 +395,7 @@ uint64_t ConversationStore::load_bytes(const Match& m, bool kv) const {
     const Entry& e = *ep;
     uint64_t n = (uint64_t) m.tokens * 4 * 3, state = 0;
     if (e.job) {
-        if (kv) return e.job->image.bytes();   // an upper bound for a copy out of the queue
+        if (kv) return e.job->image.whole_bytes();   // an upper bound for a copy out of the queue
         state = state_size(e.job->image.live);
         for (const auto& c : e.job->image.checkpoints) state = std::max(state, state_size(c));
         return n + state * 3;   // its K/V stays in the queued image
@@ -714,7 +714,7 @@ ConversationsToStore conversation_cache_to_store(ConversationCache& cache, Conve
     while (!r.admitted) {
         // one write at most: what the store holds already leaves without one, the rest waits for a later step
         auto image = cache.take_oldest([&](const SavedConversation& c) {
-            return (int64_t) c.live.ids.size() >= shortest && c.bytes() <= store.budget() && c.stage_images.empty() &&
+            return (int64_t) c.live.ids.size() >= shortest && c.whole_bytes() <= store.budget() && c.stage_images.empty() &&
                    (r.written == 0 || stored(c));
         });
         if (!image) break;

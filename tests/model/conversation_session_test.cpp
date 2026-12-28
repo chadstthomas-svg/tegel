@@ -274,6 +274,26 @@ static void shared_start() {
         SavedConversation image = cache.take(0);
         check(!small.put(std::move(image)) && small.size() == 0 && !image.kv.empty(), "over the budget by a byte it is refused, and still there");
         check(enough.put(std::move(image)) && enough.size() == 1, "with that byte it is kept");
+        check(cache.put(enough.take(0)), "it goes back");
+    }
+    {   // one that cannot fit with its start, or beside the start of the chat in the session, moves no other chat out
+        SavedConversation image = cache.take(0);
+        const auto began = image.start;
+        const size_t own = image.bytes();
+        const auto others = [&](ConversationCache& to) {
+            for (int32_t name = 1; name <= 2; ++name) {
+                SavedConversation other;
+                other.live.ids.assign(4, name);
+                check(to.put(std::move(other)), "another chat is parked");
+            }
+        };
+        ConversationCache with_start(own + began->bytes() - 1, 8), beside(own + began->bytes() - 1, 8);
+        others(with_start);
+        check(!with_start.put(std::move(image)) && with_start.size() == 2, "with its start");
+        others(beside);
+        beside.set_origin(began);
+        check(!beside.make_room(own) && beside.size() == 2, "beside the session's start");
+        check(cache.put(std::move(image)), "it goes back");
     }
     cache.clear();
     check(cache.bytes() == 0 && cache.starts() == 0 && locked.empty(), "clearing leaves nothing");
