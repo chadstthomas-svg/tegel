@@ -107,12 +107,17 @@ bool Dflash2::open(const Setup& s, std::string& err) {
 
 // ---- the context ------------------------------------------------------------------------------------------------------
 
-/// Tap j's rows through its block of the feature projection, into the sum.
+/// Tap j's rows through its block of the feature projection, into the sum. tmp_ holds a piece of rows, a tap may bring more.
 bool Dflash2::project(int j, const float* x, int row0, int rows, bool cores, std::string& err) {
     if (first_ < 0) first_ = j;
-    float* sum = sum_ + static_cast<size_t>(row0) * static_cast<size_t>(width_);
-    if (!dense_.run(stream_, fc_[static_cast<size_t>(j)], x, j == first_ ? sum : tmp_, rows, cores, err)) return false;
-    if (j != first_) add(sum, tmp_, static_cast<int64_t>(rows) * width_, stream_);
+    const size_t E = static_cast<size_t>(width_);
+    const int piece = s_.piece > 0 ? s_.piece : s_.chunk;
+    for (int r = 0; r < rows; r += piece) {
+        const int n = std::min(piece, rows - r);
+        float* sum = sum_ + static_cast<size_t>(row0 + r) * E;
+        if (!dense_.run(stream_, fc_[static_cast<size_t>(j)], x + static_cast<size_t>(r) * E, j == first_ ? sum : tmp_, n, cores, err)) return false;
+        if (j != first_) add(sum, tmp_, static_cast<int64_t>(n) * width_, stream_);
+    }
     return true;
 }
 
@@ -146,12 +151,10 @@ bool Dflash2::begin(int rows, bool cores, cudaEvent_t after, float* spare, int s
     if (crossed_[slot] == 0) return true;
     const core::OnDevice on(mem_.device);
     if (after != nullptr && !good(cudaStreamWaitEvent(stream_, after, 0), "the drafter's rows", err)) return false;
-    const int piece = s_.piece > 0 ? s_.piece : s_.chunk;
     for (int j = 0; j < s_.crossing; ++j) {
         if ((crossed_[slot] >> j & 1u) == 0) continue;
         if (!from_host(holding_ ? held(j) : spare, taps_h_[slot][static_cast<size_t>(j)], rows, err)) return false;
-        for (int r = 0; r < rows && !holding_; r += piece)
-            if (!project(j, spare + static_cast<size_t>(r) * static_cast<size_t>(width_), r, std::min(piece, rows - r), cores, err)) return false;
+        if (!holding_ && !project(j, spare, 0, rows, cores, err)) return false;
     }
     crossed_[slot] = 0;
     return true;
