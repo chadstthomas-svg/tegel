@@ -402,7 +402,9 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **The copy** (`src/oldgpu/cell_copies.*`, Tegel's own): most of the time goes into pages the kernel gives out and clears one by one on
   one thread, not into the link. Four threads fill the RAM from page-locked pieces of 4 MiB while the card sends the next ones, every card at once.
 - **Checkpoints are handed over, not copied:** a parked chat takes the page-locked blocks its checkpoints already lie in (upstream 1b190d5af and
-  2c3e59a12, slow4cyl; here with the disk tier on too).
+  2c3e59a12, slow4cyl; here with the disk tier on too, and for models without batch slots). Inkling, GTX 1080, chats of 7K tokens with 244 MiB a
+  checkpoint, ABBA: going back to a chat takes 53 to 387 ms less, of 528 to 924. The next long prompt may take up to 0.9 % longer, because its
+  checkpoints find no page-locked block free.
 - **What comes back stays:** the RAM copy of a chat that returned is kept while there is room, and its next park copies only its new tokens.
 - **How many:** eight chats share half of the RAM that is left after the load. One log of two days, in which several agents
   shared one slot, is the hard case: 717 of 752 requests went to another chat than the one before. The last chat alone in RAM would have served

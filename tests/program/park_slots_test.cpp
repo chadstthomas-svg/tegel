@@ -130,8 +130,8 @@ void chats_in_turn(int slots, size_t state) {
         bool same = s.kv[0].k.size() == (size_t) (kTokens * kCellBytes);
         (void) s.kv[0].k.visit(0, s.kv[0].k.size(), [&](const uint8_t* p, size_t n, size_t at) { return same = same && std::memcmp(p, cells.k.data() + at, n) == 0; });
         CHECK(same);
-        // handed over, a checkpoint keeps its memory
-        CHECK((s.checkpoints.back().state_a.data() == states[(size_t) chat - 1]) == (slots == 1));
+        // handed over, a checkpoint keeps its memory; a server of several slots copies it
+        CHECK((s.checkpoints.back().state_a.data() == states[(size_t) chat - 1]) == (slots <= 1));
     }
 }
 

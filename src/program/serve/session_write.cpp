@@ -269,7 +269,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     if (o.conversation_cache_min_tokens > 0 && (int64_t) live.size() < o.conversation_cache_min_tokens) return true;
     if (basalt::core::conversation_keeps_latest_turn(checks, kept)) return true;
     const bool ram_on = conversations->enabled();
-    const bool handoff = bs.size() == 1 && live_imgs.empty() && req_imgs.empty() &&
+    const bool handoff = bs.size() <= 1 && live_imgs.empty() && req_imgs.empty() &&
                          can_handoff_checkpoints(checks, kept);
     if (!ram_on && !disk.enabled()) return park_untiered(handoff);
     const auto t0 = ram_on ? Clock::now() : Clock::time_point{};
