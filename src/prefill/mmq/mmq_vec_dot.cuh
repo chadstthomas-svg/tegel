@@ -11,6 +11,26 @@ using namespace ggml_cuda_mma;
 
 #include "mmq.cuh"
 
+// Before sm_80 a conversion to float has a quarter of a subtraction's rate and holds the tensor cores up: a dot that starts at
+// kIntZero becomes its float by a subtraction, exactly, as a 32-value block's is below 2^20. Later cards gain nothing by it.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+constexpr int kDotZero = kIntZero;
+#else
+constexpr int kDotZero = 0;
+#endif
+
+template <typename C, typename A, typename B>
+static __device__ __forceinline__ void mma_from(C & c, const int zero, const A & a, const B & b) {
+#pragma unroll
+    for (int l = 0; l < C::ne; ++l) c.x[l] = zero;
+    mma(c, a, b);
+}
+
+// The float of a dot that started at `zero`: kIntZero or 0.
+static __device__ __forceinline__ float dot_float(const int dot, const int zero) {
+    return zero ? __int_as_float(dot) - kFloatZero : static_cast<float>(dot);
+}
+
 // `y_low` (or null): the low halves of 16-bit activation codes whose high halves are at y, code = 256 high + low.  Its blocks
 // store the codes' scale, a 256th of y's (D4).  The two dots do not wait for each other and meet in one integer sum, below
 // 2^28 within a 32-value block.
@@ -92,13 +112,17 @@ static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_q8_0_q8_1_mma(
 
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
-                tile_C C;
-                mma(C, A[n][k01/QI8_0], B);
-                if (y_low) mma_low(C, A[n][k01/QI8_0], L);
+                tile_C C, low;
+                mma_from(C, kDotZero, A[n][k01/QI8_0], B);
+                if (y_low) mma_from(low, kDotZero, A[n][k01/QI8_0], L);
 
 #pragma unroll
                 for (int l = 0; l < tile_C::ne; ++l) {
-                    sum[(j0/tile_C::J + n)*tile_C::ne + l] += C.x[l]*dA[n][l/2][k01/QI8_0]*dB[l%2];
+                    float dot;
+                    if (!y_low) dot = dot_float(C.x[l], kDotZero);
+                    else if (kDotZero) dot = fmaf(256.0f, dot_float(C.x[l], kDotZero), dot_float(low.x[l], kDotZero));   // one rounding, as below
+                    else dot = (C.x[l] << 8) + low.x[l];
+                    sum[(j0/tile_C::J + n)*tile_C::ne + l] += dot*dA[n][l/2][k01/QI8_0]*dB[l%2];
                 }
             }
         }
@@ -174,13 +198,14 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
+                const int zero = y_low ? 0 : kDotZero;
                 tile_C C;
-                mma(C, A[n][k01/QI8_1], B);
+                mma_from(C, zero, A[n][k01/QI8_1], B);
                 if (y_low) mma_low(C, A[n][k01/QI8_1], L);
 
 #pragma unroll
                 for (int l = 0; l < tile_C::ne; ++l) {
-                    sum[(j0/tile_C::J + n)*tile_C::ne + l] += dmA[n][l/2][k01/QI8_1].x*dsB[l%2].x*C.x[l];
+                    sum[(j0/tile_C::J + n)*tile_C::ne + l] += dmA[n][l/2][k01/QI8_1].x*dsB[l%2].x*dot_float(C.x[l], zero);
                     sum[(j0/tile_C::J + n)*tile_C::ne + l] += dmA[n][l/2][k01/QI8_1].y*dsB[l%2].y;
                 }
             }
@@ -267,22 +292,22 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
                 tile_A A1;
                 A1.x[0] = 0x01010101;
                 A1.x[1] = 0x01010101;
-                mma(Cm[0], A1, B[0]);
-                mma(Cm[1], A1, B[1]);
+                mma_from(Cm[0], kDotZero, A1, B[0]);
+                mma_from(Cm[1], kDotZero, A1, B[1]);
             }
 
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
                 tile_C Cd[2];
 
-                mma(Cd[0], A[n][k01/4 + 0], B[0]);
-                mma(Cd[1], A[n][k01/4 + 1], B[1]);
+                mma_from(Cd[0], kDotZero, A[n][k01/4 + 0], B[0]);
+                mma_from(Cd[1], kDotZero, A[n][k01/4 + 1], B[1]);
 
 #pragma unroll
                 for (int l = 0; l < tile_C::ne; ++l) {
-                    float tmp = Cd[0].x[l]*dA[n][l/2][k01/4 + 0] + Cd[1].x[l]*dA[n][l/2][k01/4 + 1];
+                    float tmp = dot_float(Cd[0].x[l], kDotZero)*dA[n][l/2][k01/4 + 0] + dot_float(Cd[1].x[l], kDotZero)*dA[n][l/2][k01/4 + 1];
                     if (k01 >= MMQ_TILE_NE_K * 3/4) {
-                        tmp -= Cm[0].x[l]*mA[n][l/2][k01/4 + 0] + Cm[1].x[l]*mA[n][l/2][k01/4 + 1];
+                        tmp -= dot_float(Cm[0].x[l], kDotZero)*mA[n][l/2][k01/4 + 0] + dot_float(Cm[1].x[l], kDotZero)*mA[n][l/2][k01/4 + 1];
                     }
                     sum[(j0/tile_C::J + n)*tile_C::ne + l] += tmp*(k01 < MMQ_TILE_NE_K/2 ? dB[l%2].x : dB[l%2].y);
                 }
@@ -384,9 +409,10 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
 #pragma unroll
             for (int n = 0; n < ntx; ++n) {
+                const int zero = y_low ? 0 : kDotZero;
                 tile_C C[2];
-                mma(C[0], A[n][k01/4 + 0], B[0]);
-                mma(C[1], A[n][k01/4 + 1], B[1]);
+                mma_from(C[0], zero, A[n][k01/4 + 0], B[0]);
+                mma_from(C[1], zero, A[n][k01/4 + 1], B[1]);
                 if (y_low) {
                     mma_low(C[0], A[n][k01/4 + 0], L[0]);
                     mma_low(C[1], A[n][k01/4 + 1], L[1]);
@@ -394,7 +420,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
 #pragma unroll
                 for (int l = 0; l < tile_C::ne; ++l) {
-                    sum[(j0/tile_C::J + n)*tile_C::ne + l] += dB[l%2]*(C[0].x[l]*dA[n][l/2][k01/4 + 0] + C[1].x[l]*dA[n][l/2][k01/4 + 1]);
+                    sum[(j0/tile_C::J + n)*tile_C::ne + l] += dB[l%2]*(dot_float(C[0].x[l], zero)*dA[n][l/2][k01/4 + 0] + dot_float(C[1].x[l], zero)*dA[n][l/2][k01/4 + 1]);
                 }
             }
         }
