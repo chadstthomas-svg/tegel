@@ -367,16 +367,19 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **What:** for a long chunk the host took the router's logits, 8 MB a layer at 8,192 rows, and chose every row's experts: softmax over all
   experts in FP64, the highest, their weights. The card had only the shared expert to run meanwhile and then waited: 4.5 ms a layer on an
   RTX 3070, 0.022 ms a token (from a trace). Now a kernel routes the rows, a warp a row, and the host takes ids and weights, 0.5 MB.
-- **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's differ from them by an ulp.
+- **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's may differ from them in the last bits.
   So the kernel settles a row only where that cannot change a float: the scale of the softmax and each chosen weight are rounded for both ends
   of the error and must agree, and no other expert may be close to the last one chosen. A row it does not settle, a few in a million, it
-  marks, and the host routes that one from its logits. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
+  marks, and the host routes that one from its logits. When more than one row in 64 is marked the host takes all logits in one copy. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
 - **When:** feeds in the prompt arithmetic, 256 or 512 experts, every card. Parts of up to 64 tokens and writing keep the host's routing.
 - **Where:** `route_rows_kernel` in `src/models/qwen4exp/backend_ext_kernels.cu`, `route_left()` in the runtime.
 - **Origin:** that the card routes a prompt's rows is Basalt's (`route_kernel`, `src/models/qwen4exp/prefill/kernels_body_moe.inc`,
   Basalt-Ampere 4aaccf2ab), in FP32 there; written new for the host's bits.
-- **Measured,** 35B-A3B UD-IQ4_XS, 8,192 tokens, RTX 2070: experts stage 0.163 to 0.146 ms a token, the read 1,912 to 1,978 tok/s
-  (3 arms each).
+- **Measured,** 35B-A3B UD-IQ4_XS, 8,192 tokens, cold processes. RTX 2070: experts stage 0.163 to 0.146 ms a token, the read 1,912 to
+  1,978 tok/s (3 arms each). GTX 1080 with a Ryzen 5 2600, together with the two commits before (which gave 0.75 %): 1,040 to 1,108
+  tok/s (+6.5 %, 3 and 4 arms), experts stage 0.263 to 0.216. The slower the CPU, the more: its routing was what the card waited for.
+- **Checked:** the card's FP64 exponential against the C library's over 10^7 arguments (the kernel test fails above two ulp; the margins
+  allow seven). The stage report counts the rows left to the host.
 
 ### 27 Ask for several cache cells before the first is used
 - **What:** a kernel that walks a K/V cache reads the cells of its next step into registers before it computes with those of this step. A warp

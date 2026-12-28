@@ -1820,6 +1820,18 @@ void test_route_rows() {
         for (int e = 0; e < n_expert; ++e) at(3, e) = -2.5f;                                                   // all equal
         at(5, 9) = std::numeric_limits<float>::infinity();
         at(6, 1) = std::numeric_limits<float>::quiet_NaN();
+        for (int i = 0; i < 8; ++i) at(4, 5 + 32 * i) = 30.0f + 0.37f * static_cast<float>((i * 3) % 8);          // the eight best with one lane
+        // A plain row is the card's unless a further expert's score is in the band below the last one chosen, twice as wide as the
+        // one in which the host looks again: at 512 experts and the top 32 that is one row in 2,400 of these (21 scores a unit there,
+        // a band of 2e-5), at 256 and the top 8 one in 9,000.  Beyond those only a rounding too close to call marks a row: one in 10^5.
+        const auto plain = [&](int r) {
+            if (r <= 6 || r % 7 == 0 || r % 11 == 1 || r % 13 == 2) return false;
+            std::vector<float> row(logits.begin() + static_cast<std::ptrdiff_t>(r) * n_expert, logits.begin() + static_cast<std::ptrdiff_t>(r + 1) * n_expert);
+            std::sort(row.begin(), row.end(), std::greater<float>());
+            const double top = row[0], least = row[static_cast<size_t>(top_k) - 1];
+            const float near = static_cast<float>(least - 2e-6 * (1.0 + std::fabs(least) + top - least));
+            return top_k == n_expert || row[static_cast<size_t>(top_k)] < near;
+        };
         for (const bool renorm : {true, false}) {
             const size_t slots = static_cast<size_t>(rows) * top_k;
             std::vector<int32_t> ids(slots, -7);
@@ -1830,7 +1842,7 @@ void test_route_rows() {
             run(ops->route_rows(*device, {dev(logits), d_ids, d_w, rows, n_expert, top_k, renorm, bstream()}), name.c_str());
             cu(cudaMemcpy(ids.data(), d_ids, slots * sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
             w = fetch(d_w, slots);
-            int left = 0, differ = 0;
+            int left = 0, differ = 0, plain_left = 0;
             for (int r = 0; r < rows; ++r) {
                 std::string why;
                 const size_t o = static_cast<size_t>(r) * top_k;
@@ -1838,16 +1850,46 @@ void test_route_rows() {
                 std::vector<float> ww(static_cast<size_t>(top_k));
                 const bool finite = models::qwen4exp::router_topk_rows(logits.data() + static_cast<size_t>(r) * n_expert, 0, 1, n_expert, top_k, renorm, id, ww, why);
                 if (ids[o] == ext::kRouteOnHost) {
-                    ++left;
+                    ++left, plain_left += static_cast<int>(plain(r));
                     continue;
                 }
                 differ += static_cast<int>(!finite || std::memcmp(&ids[o], id.data(), id.size() * 4) != 0 || std::memcmp(&w[o], ww.data(), ww.size() * 4) != 0);
             }
             check(differ == 0, name + ": the host's ids and weights (" + std::to_string(differ) + " rows differ)");
             check(ids[5 * static_cast<size_t>(top_k)] == ext::kRouteOnHost && ids[6 * static_cast<size_t>(top_k)] == ext::kRouteOnHost, name + ": a row that is not finite is the host's");
-            // left to the host: the rows of equal or nearly equal scores, and those whose least chance is tiny
-            check(left >= 2 && left <= rows / 7 + rows / 11 + rows / 13 + 16, name + ": few rows left to the host (" + std::to_string(left) + ")");
+            // left to the host: rows of equal or nearly equal scores and those whose least chance is tiny, and of the others a few in a million
+            check(left >= 2 && plain_left <= 1, name + ": rows left to the host (" + std::to_string(plain_left) + " of the plain ones with no expert in the band, " + std::to_string(left) + " in all)");
+            check(ids[4 * static_cast<size_t>(top_k)] != ext::kRouteOnHost, name + ": the row whose best experts one lane holds is the card's");
         }
+    }
+    // the card's exponential against the host's: the routes' margins allow seven ulp
+    {
+        const int count = 10'000'000;
+        std::vector<float> a(static_cast<size_t>(count)), b(static_cast<size_t>(count));
+        std::uniform_real_distribution<float> top(-60.0f, 60.0f), below(0.0f, 1.0f);
+        for (int i = 0; i < count; ++i) {
+            const float u = below(rng);
+            b[static_cast<size_t>(i)] = top(rng);
+            a[static_cast<size_t>(i)] = b[static_cast<size_t>(i)] - (i % 4 == 0 ? 750.0f * u : i % 4 == 1 ? 40.0f * u : 8.0f * u * u);
+        }
+        std::vector<double> got(static_cast<size_t>(count));
+        void* d_out = nullptr;
+        cu(cudaMalloc(&d_out, got.size() * sizeof(double)), "cudaMalloc");
+        float *da = dev(a), *db = dev(b);
+        ext::route_exp_reference(da, db, static_cast<double*>(d_out), count, stream);
+        cu(cudaStreamSynchronize(stream), "route_exp");
+        cu(cudaMemcpy(got.data(), d_out, got.size() * sizeof(double), cudaMemcpyDeviceToHost), "readback");
+        cu(cudaFree(d_out), "cudaFree");
+        int64_t most = 0, normal = 0;
+        for (int i = 0; i < count; ++i) {
+            const double want = std::exp(static_cast<double>(a[static_cast<size_t>(i)]) - static_cast<double>(b[static_cast<size_t>(i)]));
+            if (!std::isnormal(want)) continue;
+            int64_t x = 0, y = 0;
+            std::memcpy(&x, &want, 8), std::memcpy(&y, &got[static_cast<size_t>(i)], 8);
+            most = std::max<int64_t>(most, x > y ? x - y : y - x), ++normal;
+        }
+        check(most <= 2 && normal > count / 2, "the card's FP64 exponential is within two ulp of the host's (" + std::to_string(most) + " ulp over " + std::to_string(normal) + " arguments)");
+        std::printf("route_exp: at most %lld ulp from the host's over %lld arguments\n", static_cast<long long>(most), static_cast<long long>(normal));
     }
     std::vector<float> one(64 * 4);
     std::vector<int32_t> ids(4 * 8);
