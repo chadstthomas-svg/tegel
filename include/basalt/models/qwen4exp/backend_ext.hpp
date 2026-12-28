@@ -779,6 +779,9 @@ struct RouteRowsArgs {
     int n_expert = 0;
     int top_k = 0;
     bool renorm = false;
+    /// For the kernel test: this lane of every row's warp decides, by itself and from the start, to leave the row to the host,
+    /// as one lane does whose own weight fails its rounding check.  A shuffle that such a lane would skip then stops the test.
+    int lone_lane = -1;
     backend::Stream stream;
 };
 

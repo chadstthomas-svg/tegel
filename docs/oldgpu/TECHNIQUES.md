@@ -355,7 +355,7 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   RTX 3070, 0.022 ms a token (from a trace). Now a kernel routes the rows, a warp a row, and the host takes ids and weights, 0.5 MB.
 - **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's may differ from them in the last bits.
   So the kernel settles a row only where that cannot change a float: the scale of the softmax and each chosen weight are rounded for both ends
-  of the error and must agree, and no other expert may be close to the last one chosen. A row it does not settle, a few in a million, it
+  of the error and must agree, and no other expert may be close to the last one chosen. A row it does not settle (one in 1,850 in a 969-token chat, measured; mostly a ninth expert near the eighth, inferred) it
   marks, and the host routes that one from its logits. When more than one row in 64 is marked the host takes all logits in one copy. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
 - **When:** feeds in the prompt arithmetic, 256 or 512 experts, every card. Parts of up to 64 tokens and writing keep the host's routing.
 - **Where:** `route_rows_kernel` in `src/models/qwen4exp/backend_ext_kernels.cu`, `route_left()` in the runtime.
@@ -364,6 +364,10 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Measured,** 35B-A3B UD-IQ4_XS, 8,192 tokens, cold processes. RTX 2070: experts stage 0.163 to 0.146 ms a token, the read 1,912 to
   1,978 tok/s (3 arms each). GTX 1080 with a Ryzen 5 2600, together with the two commits before (which gave 0.75 %): 1,040 to 1,108
   tok/s (+6.5 %, 3 and 4 arms), experts stage 0.263 to 0.216. The slower the CPU, the more: its routing was what the card waited for.
+- **A fault it had, and its test:** the first form had a warp shuffle behind `||`; a lane whose own rounding check had failed skipped it,
+  and on cards from sm_70 on the others then wait for ever: a prompt stood still about once in a few 10^7 weights (found by the 16-bit
+  activations' gate on an RTX 2070). The kernel test now makes one lane decide alone in every row (`lone_lane`), which stops the test at
+  once if a shuffle behind it is not taken by all lanes; with the fault put back it does stop.
 - **Checked:** the card's FP64 exponential against the C library's over 10^7 arguments (the kernel test fails above two ulp; the margins
   allow seven). The stage report counts the rows left to the host.
 

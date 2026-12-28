@@ -4619,7 +4619,7 @@ bool OldGpuQwen4Runtime::launch_calls(LayerRuntime& L, int rows, const CardItems
     return !add || sum == c.sums.size() || add_up();   // every expert of the layer may have been the helper's
 }
 
-/// The rows the card left to the host are routed from their logits, a few in a million.
+/// The rows the card left to the host are routed from their logits: about one in 2,000 of real text.
 bool OldGpuQwen4Runtime::route_left(int rows, std::vector<int32_t>& ids, std::vector<float>& weights) {
     const int n_expert = static_cast<int>(gm_.n_expert), top_k = static_cast<int>(gm_.n_expert_used);
     int left = 0;

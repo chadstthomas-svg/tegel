@@ -830,7 +830,7 @@ __global__ void route_rows_kernel(RouteRowsArgs a) {
     const float* const l = a.logits + static_cast<int64_t>(row) * a.n_expert;
     float v[REG];
     double e[REG];
-    bool host = false;   // the row is left to the host
+    bool host = lane == a.lone_lane;   // the row is left to the host: a lane's own word until the warp asks all of them
     float most = -INFINITY;
 #pragma unroll
     for (int i = 0; i < REG; ++i) {

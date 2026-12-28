@@ -1839,7 +1839,16 @@ void test_route_rows() {
             int32_t* d_ids = dev(ids);
             float* d_w = dev(w);
             const std::string name = "route_rows " + std::to_string(n_expert) + " top " + std::to_string(top_k) + (renorm ? " renorm" : "");
-            run(ops->route_rows(*device, {dev(logits), d_ids, d_w, rows, n_expert, top_k, renorm, bstream()}), name.c_str());
+            // one lane alone decides for the host, as a lane does whose rounding is too close to call: every shuffle behind
+            // that has to be taken by all lanes, or the kernel stands still here; all rows are then the host's
+            for (const int lone : {0, top_k - 1, 17, 31}) {
+                run(ops->route_rows(*device, {dev(logits), d_ids, d_w, rows, n_expert, top_k, renorm, lone, bstream()}), name.c_str());
+                cu(cudaMemcpy(ids.data(), d_ids, slots * sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
+                int marked = 0;
+                for (int r = 0; r < rows; ++r) marked += static_cast<int>(ids[static_cast<size_t>(r) * top_k] == ext::kRouteOnHost);
+                check(marked == rows, name + ": a lane's own word marks the row (lane " + std::to_string(lone) + ", " + std::to_string(marked) + " rows)");
+            }
+            run(ops->route_rows(*device, {dev(logits), d_ids, d_w, rows, n_expert, top_k, renorm, -1, bstream()}), name.c_str());
             cu(cudaMemcpy(ids.data(), d_ids, slots * sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
             w = fetch(d_w, slots);
             int left = 0, differ = 0, plain_left = 0;
@@ -1857,7 +1866,7 @@ void test_route_rows() {
             }
             check(differ == 0, name + ": the host's ids and weights (" + std::to_string(differ) + " rows differ)");
             check(ids[5 * static_cast<size_t>(top_k)] == ext::kRouteOnHost && ids[6 * static_cast<size_t>(top_k)] == ext::kRouteOnHost, name + ": a row that is not finite is the host's");
-            // left to the host: rows of equal or nearly equal scores and those whose least chance is tiny, and of the others a few in a million
+            // left to the host: rows of equal or nearly equal scores and those whose least chance is tiny, and of the others next to none
             check(left >= 2 && plain_left <= 1, name + ": rows left to the host (" + std::to_string(plain_left) + " of the plain ones with no expert in the band, " + std::to_string(left) + " in all)");
             check(ids[4 * static_cast<size_t>(top_k)] != ext::kRouteOnHost, name + ": the row whose best experts one lane holds is the card's");
         }
@@ -1894,7 +1903,7 @@ void test_route_rows() {
     std::vector<float> one(64 * 4);
     std::vector<int32_t> ids(4 * 8);
     std::vector<float> w(4 * 8);
-    check(ops->route_rows(*device, {dev(one), dev(ids), dev(w), 4, 64, 8, true, bstream()}).status == backend::Status::NotImplemented,
+    check(ops->route_rows(*device, {dev(one), dev(ids), dev(w), 4, 64, 8, true, -1, bstream()}).status == backend::Status::NotImplemented,
           "route_rows refuses experts its warps do not hold");
 }
 
