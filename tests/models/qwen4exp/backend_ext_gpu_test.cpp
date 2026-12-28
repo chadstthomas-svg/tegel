@@ -1821,7 +1821,17 @@ void test_route_rows() {
         at(5, 9) = std::numeric_limits<float>::infinity();
         at(6, 1) = std::numeric_limits<float>::quiet_NaN();
         for (int i = 0; i < 8; ++i) at(4, 5 + 32 * i) = 30.0f + 0.37f * static_cast<float>((i * 3) % 8);          // the eight best with one lane
-        const auto plain = [](int r) { return r > 6 && r % 7 != 0 && r % 11 != 1 && r % 13 != 2; };
+        // A plain row is the card's unless a further expert's score is in the band below the last one chosen, twice as wide as the
+        // one in which the host looks again: at 512 experts and the top 32 that is one row in 2,400 of these (21 scores a unit there,
+        // a band of 2e-5), at 256 and the top 8 one in 9,000.  Beyond those only a rounding too close to call marks a row: one in 10^5.
+        const auto plain = [&](int r) {
+            if (r <= 6 || r % 7 == 0 || r % 11 == 1 || r % 13 == 2) return false;
+            std::vector<float> row(logits.begin() + static_cast<std::ptrdiff_t>(r) * n_expert, logits.begin() + static_cast<std::ptrdiff_t>(r + 1) * n_expert);
+            std::sort(row.begin(), row.end(), std::greater<float>());
+            const double top = row[0], least = row[static_cast<size_t>(top_k) - 1];
+            const float near = static_cast<float>(least - 2e-6 * (1.0 + std::fabs(least) + top - least));
+            return top_k == n_expert || row[static_cast<size_t>(top_k)] < near;
+        };
         for (const bool renorm : {true, false}) {
             const size_t slots = static_cast<size_t>(rows) * top_k;
             std::vector<int32_t> ids(slots, -7);
@@ -1848,7 +1858,7 @@ void test_route_rows() {
             check(differ == 0, name + ": the host's ids and weights (" + std::to_string(differ) + " rows differ)");
             check(ids[5 * static_cast<size_t>(top_k)] == ext::kRouteOnHost && ids[6 * static_cast<size_t>(top_k)] == ext::kRouteOnHost, name + ": a row that is not finite is the host's");
             // left to the host: rows of equal or nearly equal scores and those whose least chance is tiny, and of the others a few in a million
-            check(left >= 2 && plain_left <= 2, name + ": rows left to the host (" + std::to_string(plain_left) + " of the plain ones, " + std::to_string(left) + " in all)");
+            check(left >= 2 && plain_left <= 1, name + ": rows left to the host (" + std::to_string(plain_left) + " of the plain ones with no expert in the band, " + std::to_string(left) + " in all)");
             check(ids[4 * static_cast<size_t>(top_k)] != ext::kRouteOnHost, name + ": the row whose best experts one lane holds is the card's");
         }
     }
