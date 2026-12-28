@@ -60,7 +60,7 @@
       const link = el("input", { type: "text", className: "link", value: typed, spellcheck: false, ariaLabel: v.link.text, oninput: () => { typed = link.value; } });
       const look = () => post("look", { link: link.value });
       link.onkeydown = e => { if (e.key === "Enter") look(); };
-      // the button that sets a size up; a size that runs only with short chats says so first
+      // the button that sets a size up; a size that is not recommended says why first
       const take = (m, text, size) => {
         const box = el("div", { className: "box", hidden: true }), begin = () => post("begin", { model: size().id });
         return [bar(button(text, () => {
@@ -72,9 +72,9 @@
       const row = m => ({ id: m.id, title: m.name, tag: m.installed ? v.names.here : "", below: [...lines([m.about]), el("div", { className: "brief" }, el("b", { textContent: m.title }), need(m))],
         more: m.installed ? take(m, "Use this model", () => m.sizes[0]) : [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
           sizes(m), ...take(m, "Set this model up", () => m.sizes.find(s => s.id === ticked["size " + m.id]))] });
-      const rows = can.filter(m => m.fit !== "short").map(row), short = can.filter(m => m.fit === "short").map(row);
+      const rows = can.filter(m => m.fit !== "poor").map(row), poor = can.filter(m => m.fit === "poor").map(row);
       rows.push({ id: LINK, title: v.link.title, below: [], more: [...lines([v.link.text]), link, bar(button(v.link.button, look))] });
-      if (short.length) rows.push({ head: v.names.short }, ...short);
+      if (poor.length) rows.push({ head: v.names.poor }, ...poor);
       return [pc(v), ...lines([v.basis]), choice("model", rows),
         cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: v.names.not_here }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title + ": " + m.why))) : null,
         ...lines(v.leftovers, "note")];
