@@ -10,6 +10,7 @@
 #include "basalt/platform/mapped_file.hpp"
 #include "model/conversation_session.hpp"
 #include "models/inkling2/oldgpu/stage.hpp"
+#include "oldgpu/cell_copies.hpp"
 #include "oldgpu/second_stage.hpp"
 
 #include <memory>
@@ -40,6 +41,7 @@ private:
     void restored(int64_t position) override { pos_ = position; }
     std::vector<model::ConversationCells> cells(int64_t positions) const override;
     bool copy_cells(int device, void* to, const void* from, size_t bytes, bool to_host) override;
+    bool move_cells(std::span<const model::CellPiece> pieces, bool to_host) override { return cell_copies_.run(pieces, to_host); }
     uint64_t weights_in_file() const override { return weight_places().experts_file; }
     model::ModelSession::ExpertCounts expert_counts() const override;
     std::vector<model::ModelSession::CardExperts> card_experts() const override;
@@ -71,6 +73,7 @@ private:
     int64_t pos_ = 0;
     int last_rows_ = 0;
     bool long_read_ = false;   ///< the prompt read under way has the prompt arithmetic, for all its rows
+    basalt::oldgpu::CellCopies cell_copies_;   // conversations on their way to RAM and back
     std::string err_;
 };
 

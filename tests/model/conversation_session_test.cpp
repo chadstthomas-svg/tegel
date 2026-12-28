@@ -83,6 +83,64 @@ private:
     std::string error_ = "counting";
 };
 
+/// Cells in RAM that stand for a card's: two layers of pages of 4 positions and pooled rows of 8, a byte a position and part.
+class Celled : public Counting {
+public:
+    std::vector<ConversationCells> cells(int64_t positions) const override {
+        std::vector<ConversationCells> all;
+        for (int l = 0; l < 2; ++l) {
+            ConversationCells& c = all.emplace_back();
+            c.shape.cells = (positions + 3) / 4 * 4, c.shape.page_size = 4, c.shape.heads = 1, c.shape.head_dim = 1;
+            c.shape.pooled_rows = positions / 8 + 1, c.shape.idx_dim = 2;
+            c.parts[0] = {const_cast<uint8_t*>(kv[l]), (size_t) c.shape.cells};
+            c.parts[1] = {const_cast<uint8_t*>(kv[l]) + 100, (size_t) c.shape.cells};
+            c.parts[4] = {const_cast<uint8_t*>(kv[l]) + 200, (size_t) c.shape.pooled_rows * 2};
+        }
+        return all;
+    }
+    int64_t pooled_cells() const override { return 8; }
+    bool copy_cells(int, void* to, const void* from, size_t bytes, bool) override { return copied += bytes, std::memcpy(to, from, bytes), true; }
+    void write(int64_t from, int64_t to, uint8_t salt) {
+        for (auto& l : kv)
+            for (int64_t p = from; p < to; ++p) l[p] = (uint8_t) (p + salt), l[100 + p] = (uint8_t) (2 * p + salt), l[200 + p / 8 * 2] = (uint8_t) (p + salt);
+    }
+    uint8_t kv[2][240] = {};
+    size_t copied = 0;
+};
+
+/// A conversation leaves for RAM and returns; the next time it leaves only what was written since is copied.
+static void parked_cells() {
+    using namespace basalt::core;
+    Celled c;
+    const auto s = make_conversation_session(c, "none");
+    c.write(0, 30, 3);
+    std::vector<ConversationKv> first, plain, again;
+    check(s->save_cells(first, 30).ok() && c.copied == s->cells_bytes(30), "all cells leave the first time");
+    size_t full = 7, sum = 0;
+    for (const size_t n : s->park_prefault_sizes(30)) sum += n;
+    check(s->park_cells_bytes(30, full) == s->cells_bytes(30) && full == 0 && sum == s->cells_bytes(30), "the sizes of its buffers");
+    Celled other;
+    const auto t = make_conversation_session(other, "none");
+    check(t->restore_cells(first, 30).ok() && std::memcmp(other.kv, c.kv, sizeof c.kv) == 0, "and return");
+
+    ConversationKvReuse reuse{std::move(first), 30, 21, {}};   // read again from position 21 on
+    other.write(21, 37, 90);
+    check(t->reuses_restored_cells() && t->cells_capture_bytes(37, &reuse) >= t->cells_bytes(37), "the retained buffers count");
+    check(t->save_cells(plain, 37).ok(), "a full copy");
+    other.copied = 0;
+    size_t reused = 0;
+    check(t->save_reusing_cells(again, 37, reuse, &reused).ok() && reused == 2 * (20 + 20 + 2 * 2) && other.copied + reused == t->cells_bytes(37),
+          "only pages and rows from the first new token on are copied");
+    bool same = again.size() == plain.size();
+    for (size_t l = 0; same && l < plain.size(); ++l)
+        same = again[l].k == plain[l].k && again[l].v == plain[l].v && again[l].pooled == plain[l].pooled && again[l].cells == plain[l].cells &&
+               again[l].pooled_rows == plain[l].pooled_rows;
+    check(same, "and the image is that of a full copy");
+    ConversationKvReuse wrong{std::move(again), 37, 38, {}};
+    check(t->cells_capture_bytes(37, &wrong) == SIZE_MAX, "buffers that cannot hold what they claim are not used");
+    check(t->save_reusing_cells(first, 37, wrong, &reused).ok() && reused == 0 && first[0].k == plain[0].k, "but copied anew");
+}
+
 /// A window's rows, dropping some of them, and drafts.
 static void windows() {
     Counting c;
@@ -594,6 +652,7 @@ int main() {
     r.progress = [&](int n) { fed = n; };
     r.stop = [&] { return fed > 0; };
     check(s->prefill_chunk(r).ok() && fed == 3 && c.coming_.empty(), "a read that is stopped has no tokens to come");
+    parked_cells();
     windows();
     parking();
     checkpoints();
