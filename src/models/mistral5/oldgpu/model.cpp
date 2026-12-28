@@ -418,7 +418,7 @@ std::vector<model::ConversationCells> Model::cells(int64_t positions) const {
     for (const Stage* s : stages_)
         for (int l = 0; l < s->n_caches(); ++l) {
             const Cache c = s->cache(l);
-            all.push_back(basalt::oldgpu::cells_of(s->device(), positions, 2, kSdsaHeadDim, {{c.kv, kv_row_bytes(c.fp8)}, {c.idx, kIdxRowBytes}}));
+            all.push_back(basalt::oldgpu::cells_of(s->device(), positions, 2, kSdsaHeadDim, {{c.kv, kv_row_bytes(c.fp8)}, {c.idx, kIdxRowBytes}}, c.fp8 ? 2 : 0));
         }
     return all;
 }
