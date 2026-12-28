@@ -109,8 +109,8 @@ bool HostMlps::open(const Dense& dense, size_t place_bytes, std::string& err) {
     uint64_t loose = 0;
     for (const Held& h : mlps_) loose += h.locked ? 0 : h.bytes;
     if (loose > 0)
-        log::warn("basalt", "the driver locks only a part of the %.1f GiB of MLPs in RAM: %.1f GiB are in ordinary memory, which is copied to the card more slowly",
-                  static_cast<double>(held()) / 0x1p30, static_cast<double>(loose) / 0x1p30);
+        log::warn("basalt", "the model will run slower: the driver refused to lock %.1f of the %.1f GiB that it keeps in RAM", static_cast<double>(loose) / 0x1p30,
+                  static_cast<double>(held()) / 0x1p30);
     if (!good(cudaStreamCreateWithFlags(&link_, cudaStreamNonBlocking), err)) return false;
     for (Place& p : places_)
         if (!good(backend::WeightMemory::instance().alloc(reinterpret_cast<void**>(&p.p), place_bytes), err) ||
