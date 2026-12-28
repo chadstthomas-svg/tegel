@@ -53,11 +53,12 @@ public:
     bool before_sm80() const override { return true; }
     bool shares_prompt_experts() const override { return true; }
     program::GpuModes gpu_modes() const override { return {0, 2}; }   // split: the later layers on the second card
+    void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& out) const override { oldgpu::Model::plan_memory(ask, out); }
 #else
     std::unique_ptr<model::LoadedModel> make_model() const override { return std::make_unique<NoRuntime>(); }
     program::GpuModes gpu_modes() const override { return {0, 0, 0, false}; }
-#endif
     void plan_memory(const model::MemoryAsk&, model::MemoryPlan& out) const override { out.reason = "nemotronh: no dry run for its runtime"; }
+#endif
 
     // One sequence: the Mamba-2 state and conv history are per sequence and there is no batch window yet.
     int max_slots() const override { return 1; }

@@ -103,11 +103,23 @@ uint8_t* RoutedExperts::set_apart(int device, uint64_t bytes, std::string& err) 
     return static_cast<uint8_t*>(p);
 }
 
+/// A place is as large as the expert it starts with and takes others of that size.
+static int64_t place_bytes(const ExpertLayer& l) { return static_cast<int64_t>((l.bytes + l.tail + 255) / 256 * 256); }
+
+void RoutedExperts::places(const Setup& s, int64_t first, int64_t room, int64_t& n, uint64_t& bytes) {
+    n = 0, bytes = 0;
+    if (s.model == nullptr) return;
+    const auto& layers = s.model->shape().layers;
+    for (int64_t taken = 0; first + n < static_cast<int64_t>(s.ranked.size()); ++n) {
+        taken += place_bytes(layers[static_cast<size_t>(s.ranked[static_cast<size_t>(first + n)].first)]);
+        if (taken > room) break;
+        bytes = static_cast<uint64_t>(taken);
+    }
+}
+
 bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
     if (n_layers_ == 0) return borrowed(s_, 0) == 0 || (lent_at_ = set_apart(s_.device, borrowed(s_, 0), err)) != nullptr;
-    const int64_t every = total();
-    // a place is as large as the expert it starts with and takes others of that size
-    const auto place = [&](int layer) { return static_cast<int64_t>((size(layer).bytes + size(layer).zeros + 255) / 256 * 256); };
+    const auto place = [&](int layer) { return place_bytes(layout(layer)); };
     std::vector<int64_t> sizes;
     for (int l = 0; l < n_layers_; ++l) sizes.push_back(place(l));
     std::sort(sizes.begin(), sizes.end());
@@ -124,8 +136,10 @@ bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
         sides_[i]->first = static_cast<int32_t>(slots_);
         const auto taken = [&](int64_t bytes) {   // by the places that `bytes` hold
             int64_t n = 0;
-            for (slots_ = sides_[i]->first; slots_ < every && n + place(s_.ranked[static_cast<size_t>(slots_)].first) <= bytes; ++slots_) n += place(s_.ranked[static_cast<size_t>(slots_)].first);
-            return n;
+            uint64_t held = 0;
+            places(s_, sides_[i]->first, bytes, n, held);
+            slots_ = sides_[i]->first + n;
+            return static_cast<int64_t>(held);
         };
         const int64_t n = taken(left);
         apart.push_back(need > 0 && (n < need || left - n >= need));   // too few places to borrow, or no need to
