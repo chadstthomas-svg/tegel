@@ -247,6 +247,9 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   context 262,144, both without the wait at checkpoints: a cold 60,000 tokens read in 29.2 against 36.0 s, but a turn of 285 new tokens and 300 written took 3.5 to 6.6 % longer
   (hits 66.8 against 70.7 %), and still 0.8 to 2.4 % longer at 24 blocks (83de5c715 against 7cbfffeb7). Who mostly reads long prompts sets
   the cut by hand: `--gpu-share 18,10`.
+- **Room for what grows:** `CutLayer::grows` is the K/V of the whole context, `CutCard::keeps` a card's buffers and reserve. Cuts that leave both
+  cards that room go first. Without it Flash-Next at `--max-context 262144` was cut at 32 of 48 layers, the RTX 3070's K/V took slightly more
+  than its experts' places, was set aside whole at the start, and the card held no expert. Tegel's own.
 - **Gaps:** NemoChonk's helper has no cut. The 27B is left: on two 8 GB cards memory leaves one or two cuts to choose from.
   Muse is left: under 4 % (calculated).
 
