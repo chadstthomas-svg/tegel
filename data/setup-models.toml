@@ -43,20 +43,20 @@ two-cards = "split"
 context = 1048576
 
 [models.drafter]
-repo = "RadixArk/Qwen4-35B-A3B-Dflash2"
-revision = "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8"
+repo = "dari-ai/Qwen4-35B-A3B-DFlash2-Agent"
+revision = "3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9"
 licence = "apache-2.0"
-pack = "Qwen4-35B-A3B-DFlash2.basalt"
-pack-bytes = 425732253
-convert = ["--name", "Qwen4-35B-A3B DFlash 2"]
+pack = "Qwen4-35B-A3B-DFlash2-Agent.basalt"
+pack-bytes = 425732272
+convert = ["--name", "Qwen4-35B-A3B DFlash 2 Agent"]
 files = [
-    { path = "config.json", to = "RadixArk--Qwen4-35B-A3B-Dflash2/config.json", bytes = 2072, sha256 = "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f" },
-    { path = "model.safetensors", to = "RadixArk--Qwen4-35B-A3B-Dflash2/model.safetensors", bytes = 790326352, sha256 = "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d" },
+    { path = "config.json", to = "dari-ai--Qwen4-35B-A3B-DFlash2-Agent/config.json", bytes = 2071, sha256 = "a4c2da2f9d899b8c67761200f10ec2bd51e571e10bd1734207c6fa411cdc1288" },
+    { path = "model.safetensors", to = "dari-ai--Qwen4-35B-A3B-DFlash2-Agent/model.safetensors", bytes = 790326328, sha256 = "c2f9f5cf51477acd210f79da64de2cba8053b784979bc8e3d4995cefc96e8b39" },
 ]
 measured = [
-    { on = "a GTX 1080", cards = 1, arch = ["6.0", "6.1"], code = [19, 25], chat = [8, 9], stories = [-5, -5] },
-    { on = "an RTX 2070 SUPER", cards = 1, code = [32, 37], chat = [11, 18], stories = [-1, -1] },
-    { on = "an RTX 3070 with an RTX 2070 SUPER", cards = 2, code = [37, 45], chat = [15, 20], stories = [-2, -1] },
+    { on = "an RTX 2070 SUPER", cards = 1, arch = ["7.0", "7.5"], code = [23, 25], chat = [7, 8], stories = [1, 3] },
+    { on = "an RTX 3070", cards = 1, code = [31, 33], chat = [18, 20], stories = [6, 7] },
+    { on = "an RTX 3070 with an RTX 2070 SUPER", cards = 2, code = [18, 28], chat = [12, 13], stories = [0, 3] },
 ]
 
 [[models.sizes]]

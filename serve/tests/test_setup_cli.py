@@ -123,7 +123,7 @@ def test_what_it_is_for_is_asked_before_the_yes(drafts, tmp_path, monkeypatch, c
     asked = [q.removesuffix(" ") for q in said if q.startswith(("For", "Use the", "Start the"))]
     assert asked == ["For [4]", "Use the drafter? [y/N]", "Start the download? [Y/n]", "For [4]", "Use the drafter? [Y/n]", "Start the download? [Y/n]"]
     assert said[-2:] == ["Tune it now? [y/N]", "Start it now? [Y/n]"] and "Drafting: the drafter" in shown
-    assert "So it is off for stories" in shown and "Downloads 3 MB and makes files of" in shown
+    assert "So setup leaves it off" in shown and "Downloads 3 MB and makes files of" in shown
     assert json.loads((tmp_path / "basalt_config.json").read_text())["models"][0]["mtp"] == "models/d.basalt"
 
 

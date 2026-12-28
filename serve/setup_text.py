@@ -97,6 +97,8 @@ def tokens(n: int) -> str:
 
 def percent(lo: int, hi: int) -> str:
     """How much faster, or slower."""
+    if lo < 0 < hi:
+        return f"between {-lo} % slower and {hi} % faster"
     a, b = sorted((abs(lo), abs(hi)))
     return f"{a if a == b else f'{a} to {b}'} % {'faster' if hi > 0 else 'slower'}"
 
@@ -109,7 +111,7 @@ def uses(gains: dict | None) -> list[dict]:
         gain = gains and gains.get(key)
         on, text = not gain or gain[1] > 0, ""
         if gain:
-            text = f"With the drafter {percent(*gain)}, measured on {gains['on']}" + ("" if on else ". So it is off for stories")
+            text = f"With the drafter {percent(*gain)}, measured on {gains['on']}" + ("" if on else ". So setup leaves it off")
         out.append({"id": key, "title": title, "text": text, "drafts": on})
     return out
 

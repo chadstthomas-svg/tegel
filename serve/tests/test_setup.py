@@ -205,10 +205,13 @@ def test_the_choices_of_the_settings():
 
 def test_what_the_drafter_is_recommended_for():
     model = by_id("qwen4/UD-IQ4_XS")
-    for cards, on in (([G1080], "a GTX 1080"), ([R3070], "an RTX 2070 SUPER"), ([R3070, R2070], "an RTX 3070 with an RTX 2070 SUPER")):
+    for cards, on in (([R2070], "an RTX 2070 SUPER"), ([R3070], "an RTX 3070"), ([R3070, R2070], "an RTX 3070 with an RTX 2070 SUPER")):
         uses = words.uses(table.gains(model, cards))
-        assert [u["drafts"] for u in uses] == [True, True, False, True] and uses[0]["text"].endswith("measured on " + on)
-    assert words.uses(table.gains(model, [G1080]))[2]["text"] == "With the drafter 5 % slower, measured on a GTX 1080. So it is off for stories"
+        assert [u["drafts"] for u in uses] == [True] * 4 and uses[0]["text"].endswith("measured on " + on)
+    slower = {"on": "a card", "code": [3, 9], "chat": [-2, 3], "stories": [-5, -5]}
+    assert [(u["drafts"], u["text"]) for u in words.uses(slower)[1:3]] == [
+        (True, "With the drafter between 2 % slower and 3 % faster, measured on a card"),
+        (False, "With the drafter 5 % slower, measured on a card. So setup leaves it off")]
     assert [u["drafts"] for u in words.uses(None)] == [True] * 4 and words.percent(32, 37) == "32 to 37 % faster"
 
 
