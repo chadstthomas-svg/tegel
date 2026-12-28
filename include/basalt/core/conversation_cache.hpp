@@ -729,6 +729,9 @@ public:
             if (e.cvec == cvec && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids);
     }
 
+    template <class F>
+    void each_start_ids(F&& f) const { for (const auto& s : starts_) f(s->root.ids); }
+
     /// Each checkpoint without pictures of the conversations with the control-vector state `cvec`, for a prompt that leaves
     /// one before its live end; the references hold as long. A merged chain is not ordered by depth, so all are given.
     template <class F>
