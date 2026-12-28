@@ -7,6 +7,9 @@
 // where the VRAM tier holds them and through OpTable::cpu(CpuExpertOps) over the mapped `experts` section otherwise, the PLE n-gram rows are gathered from the mapped
 // `gguf` section on the host, and the final head logits are sampled on the host (greedy baseline + simple sampling).
 //
+// A short prompt part read through the rows' path (feed): the idea is Basalt's, which reads such a part through its decode
+// windows (Basalt-Ampere 4aaccf2ab, MIT); the code is this runtime's own.
+//
 // Layout sources for the pack sections, tensor names and Qwen4 semantics:
 //   * include/basalt/models/qwen4exp/backend_ext.hpp (ops contracts + QSA/GDN/HC/PLE/shared layouts),
 //   * src/models/qwen4exp/load/{engine_run,model,weights,layer_plan}.cpp,
@@ -858,6 +861,7 @@ private:
     std::vector<int32_t> history_tokens_;   // the conversation so far; the n-gram rows look back in it
     int64_t position_ = 0;
     int last_rows_ = 0;                     // rows of the last chunk, whose residuals d_R_ still holds
+    int rows_at_ = 0;                       // from this row of d_R_ on: a feed in pieces sets each piece's behind the piece under way
     uint64_t kv_bytes_ = 0;                 // of it on the card
     // A long context's K/V lies in RAM, and the card keeps the blocks attended to lately
     static constexpr int64_t kHistoryCells = shape::kHistoryCells;   // of a layer on the card, unless --kv-resident says more
@@ -972,6 +976,7 @@ private:
     bool norm(const float* x, const float* gamma, float* out, int64_t rows, int64_t cols, const char* what);
     bool norm_rope(std::initializer_list<backend_ext::NormRopeSet> sets, const char* what);
     bool compute_logits(int row);
+    bool set_rows_by(int done, int rows);
     bool launch_logits(int from, int rows);
     bool run_head(int rows);
     bool take_head(const float* mixed, cudaEvent_t sent, int rows);
@@ -4808,7 +4813,7 @@ bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
 bool OldGpuQwen4Runtime::launch_logits(int from, int rows) {
     logits_rows_ = logits_under_way_ = top_listed_ = 0;
     logits_on_host_ = false;
-    if (!row_hc_read(d_R_ + static_cast<int64_t>(from) * gm_.hc * gm_.n_embd, out_hc_, d_head_mixed_, nullptr, rows)) return false;
+    if (!row_hc_read(d_R_ + static_cast<int64_t>(rows_at_ + from) * gm_.hc * gm_.n_embd, out_hc_, d_head_mixed_, nullptr, rows)) return false;
     if (OldGpuQwen4Runtime* const peer = head_peer_; peer != nullptr) {
         if (!copy_d2h_async(h_head_mixed_, d_head_mixed_, static_cast<size_t>(rows * gm_.n_embd) * sizeof(float), "head input")) return false;
         if (const cudaError_t e = cudaEventRecord(head_sent_, stream_); e != cudaSuccess) {
@@ -4825,6 +4830,14 @@ bool OldGpuQwen4Runtime::launch_logits(int from, int rows) {
     logits_from_ = from;
     logits_under_way_ = rows;
     return true;
+}
+
+/// The residuals of a piece of `rows` rows that begins at row `done` of its feed go behind the rows a piece works in, so
+/// that every row of the feed has its logits afterwards.
+bool OldGpuQwen4Runtime::set_rows_by(int done, int rows) {
+    const core::OnDevice on(dev_index_);
+    const size_t D = static_cast<size_t>(gm_.hc * gm_.n_embd);
+    return copy_dev_to_dev_async(d_R_ + (kRowTokens + done) * D, d_R_, static_cast<size_t>(rows) * D * sizeof(float), "a piece's residuals");
 }
 
 /// The logits after row `row` of the last chunk, and its likeliest token: a decoded window's rows all at once.
@@ -5705,10 +5718,25 @@ bool OldGpuQwen4Runtime::feed(const int32_t* tokens, int n, bool prompt) {
     }
     history_tokens_.resize(static_cast<size_t>(position_));
     history_tokens_.insert(history_tokens_.end(), tokens, tokens + n);
-    if (!run_chunk(history_tokens_, n, position_, prompt)) return false;
+    // A short part goes through the rows' path a few tokens at a time: one read of the weights serves them, where the
+    // chunk's exact products take a token's time for each.
+    OldGpuQwen4Runtime& last = next_ != nullptr ? *next_ : *this;
+    const int piece = long_ || n + kRowTokens > std::min(piece_rows_, last.piece_rows_) ? n : std::min(n, kRowTokens);
+    const int64_t from = position_;
+    last.rows_at_ = 0;
+    for (int done = 0; done < n; done += last_rows_) {
+        last_rows_ = std::min(piece, n - done);
+        // a failed feed leaves the position where it was
+        bool ok = run_chunk(history_tokens_, last_rows_, position_, prompt);
+        if (ok && piece < n && !(ok = last.set_rows_by(done, last_rows_))) err_ = last.err_;
+        if (!ok) {
+            position_ = from;
+            return false;
+        }
+        position_ += last_rows_;
+    }
+    if (piece < n) last_rows_ = last.last_rows_ = n, last.rows_at_ = kRowTokens;
     if (!timing_) report_host("prompt chunk");
-    position_ += n;
-    last_rows_ = n;
     return true;
 }
 
