@@ -8,14 +8,15 @@ import pytest
 from serve import bench, setup_models as table, tune
 from serve.tests.test_setup import ENGINE, G1080, R2070, R3070, posix, report
 
-QWEN, NEMO, MUSE = (next(m for m in table.load() if m["model"] == name) for name in ("qwen4", "nemochonk", "muse"))
+QWEN, NEMO, MUSE = (next(m for m in table.load() if m["id"].startswith(name)) for name in ("qwen4/UD-IQ4_XS", "nemochonk", "muse"))
+CORES = {"cores": 6, "performance_cores": 6, "l3_cores": [3, 3], "expert_threads": 6}
 
 
 @pytest.fixture
 def pc(tmp_path, monkeypatch):
     """A settings file with Qwen4 and its drafter on two cards; `times` maps what is measured to seconds of a turn."""
     from serve.config import ENGINE_FLAGS
-    (tmp_path / "report").write_text(json.dumps(report(R3070, R2070)))
+    (tmp_path / "report").write_text(json.dumps(report(R3070, R2070, free=20) | {"cpu": CORES}))       # no room for the table in RAM
     engine = tmp_path / "tegel"
     engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))
     engine.chmod(0o755)
@@ -57,21 +58,48 @@ def test_a_setting_changes_only_when_both_runs_are_clearly_better():
     assert pick((10, 12), (9, 9.5)) == (0, False)               # by less than the runs differ
     assert pick((10, 11), (9, 10.5)) == (0, False)              # one run is not better
     assert pick((10,), (5,)) == (0, False)                      # the time was up
+    assert pick((10,), (10.1,)) == (0, False) and pick((10,), (11,)) == (0, True)       # it cannot win any more
 
 
-def test_what_there_is_to_try(tmp_path):
+def tried(model, entry, tmp_path, *cards, cpu=CORES, **ram):
+    """What there is to try for each setting: the choices beside the present one, or why there is none."""
+    made = {title: make(model, entry, report(*cards, **ram) | {"cpu": cpu}, tmp_path) for title, make in tune.SETTINGS.items()}
+    return {title: c if isinstance(c, str) else [label for label, _ in c[1:]] for title, c in made.items()}
+
+
+def test_the_cards_and_the_drafter_are_tried_where_there_is_a_choice(tmp_path):
     entry = {"model": MUSE["pack"], "gpu": "0,1", "gpu-mode": "split"}
+    one = tried(NEMO, {"model": NEMO["pack"]}, tmp_path, G1080)
+    assert (one["Cards"], one["Drafter"], one["First card"]) == ("there is one card", "the model has none", "one card is used")
+    assert tried(NEMO, {"model": NEMO["pack"], "gpu": 0}, tmp_path, R3070, R2070)["Cards"] == ["RTX 3070 and RTX 2070 SUPER"]
+    assert "tegel setup" in tried(QWEN, {"model": QWEN["pack"]}, tmp_path, G1080)["Drafter"]
+    two = tried(MUSE, entry, tmp_path, R3070, R2070)
+    assert (two["Drafter"], two["First card"]) == (["off"], ["RTX 2070 SUPER"]) and "less of the model" in two["Cards"]
+    assert tried(MUSE, {**entry, "spec": 0}, tmp_path, R3070, R2070)["Drafter"] == ["on"]
+    assert "one kind" in tried(MUSE, entry, tmp_path, R3070, {**R3070, "index": 1})["First card"]
 
-    def titles(model, entry, *cards):
-        made = [make(model, entry, report(*cards), tmp_path) for make in tune.TRIALS]
-        return [(t["title"], t["arms"][1][0]) for t in made if t]
-    assert titles(NEMO, {"model": NEMO["pack"]}, G1080) == []
-    assert titles(NEMO, {"model": NEMO["pack"], "gpu": 0}, R3070, R2070) == [("Cards", "RTX 3070 and RTX 2070 SUPER")]
-    assert titles(QWEN, {"model": QWEN["pack"]}, G1080) == []                                   # its drafter is not there
-    assert ("Drafter", "off") in titles(MUSE, entry, R3070, R2070)
-    assert ("Drafter", "on") in titles(MUSE, {**entry, "spec": 0}, R3070, R2070)
-    assert "Cards" not in dict(titles(MUSE, entry, R3070, R2070))                                # one card would run more of it from RAM
-    assert "First card" not in dict(titles(MUSE, entry, R3070, {**R3070, "index": 1}))
+
+def test_the_threads_are_tried_on_a_cpu_with_unlike_cores(tmp_path):
+    def of(cpu, **more):
+        return tried(QWEN, {"model": QWEN["pack"], **more}, tmp_path, R3070, cpu=cpu)["CPU threads"]
+    assert of(CORES) == "its 6 cores are alike" and "not known" in of(None)
+    assert of({**CORES, "cores": 14, "performance_cores": 6, "l3_cores": [14], "expert_threads": 14}) == ["6"]
+    assert of({**CORES, "cores": 16, "performance_cores": 16, "l3_cores": [8, 8], "expert_threads": 16}) == ["8"]
+    assert "quota" in of({**CORES, "cores": 16, "performance_cores": 16, "l3_cores": [16], "expert_threads": 5})
+    assert of(CORES, **{"pool-workers": 4}) == ["6"]                                            # the engine's own number
+    small = {**QWEN, "memory": {**QWEN["memory"], "experts": 10 << 20}}
+    assert "whole model" in tried(small, {"model": "x", "max-context": 8192}, tmp_path, R3070, cpu={**CORES, "performance_cores": 4})["CPU threads"]
+
+
+def test_the_table_is_tried_in_ram_where_it_has_room(tmp_path, monkeypatch):
+    entry = {"model": QWEN["pack"]}
+    assert tried(NEMO, entry, tmp_path, R3070)["N-gram table"] == "the model has none"
+    assert "RAM lacks" in tried(QWEN, entry, tmp_path, R3070, free=25)["N-gram table"]
+    if hasattr(tune.os, "posix_fadvise"):
+        assert tried(QWEN, entry, tmp_path, R3070, free=40)["N-gram table"] == ["in RAM"]
+        assert tried(QWEN, {**entry, "ple-io": "ram"}, tmp_path, R3070, free=5)["N-gram table"] == ["on the drive"]
+    monkeypatch.delattr(tune.os, "posix_fadvise", raising=False)
+    assert "Linux" in tried(QWEN, entry, tmp_path, R3070, free=40)["N-gram table"]
 
 
 @posix
@@ -79,7 +107,7 @@ def test_the_faster_settings_are_written_and_can_be_undone(pc, capsys):
     before = pc.path.read_text()
     pc.times(lambda gpu, drafter, n: 5 + drafter + (gpu != "0,1") * 2)
     assert pc.tune("--for", "stories") == 0
-    assert pc.tried[:8] == [("0,1", True), ("0", True), ("0", True), ("0,1", True), ("0,1", True), ("0,1", False), ("0,1", False), ("0,1", True)]
+    assert pc.tried == [("0,1", True), ("0", True), ("0,1", True), ("0,1", False), ("0,1", False), ("0,1", True), ("0,1", False), ("1,0", False)]
     shown = " ".join(capsys.readouterr().out.split())
     assert "Measured on this PC" in shown and "Drafter: now off. A turn took 6.0 s, and 7.0 s with on. Reading 1.00 against 1.00 s" in shown
     entry = json.loads(pc.path.read_text())["models"][0]
@@ -94,7 +122,7 @@ def test_the_faster_settings_are_written_and_can_be_undone(pc, capsys):
 @posix
 def test_without_a_clear_winner_nothing_changes(pc, capsys):
     before = pc.path.read_text()
-    pc.times(lambda _gpu, _drafter, n: 5 + n % 2)
+    pc.times(lambda _gpu, _drafter, n: 5 - (n in (2, 5)) + (n in (3, 6)))
     assert pc.tune("--for", "mix") == 0
     assert pc.path.read_text() == before and "too close to decide" in " ".join(capsys.readouterr().out.split())
     assert not list(pc.path.parent.glob("basalt_config-*.json"))
@@ -135,7 +163,7 @@ def test_no_start_begins_that_ends_after_the_time(pc, monkeypatch):
         return 5
     pc.times(slow)
     assert pc.tune("--for", "mix") == 0
-    assert len(pc.tried) == 4                                   # the next choice would take until 320 s
+    assert len(pc.tried) == 4                                   # 2 for each choice that does not win; the last would take until 320 s
     note = json.loads(tune.note_path(pc.path).read_text())
     assert "Not measured: the time was up" in note["results"][-1]["text"]
 
@@ -151,7 +179,7 @@ def test_it_refuses_beside_a_running_server_and_without_an_answer(pc, monkeypatc
 
 @posix
 def test_nothing_left_is_one_line(pc, capsys):
-    (pc.path.parent / "report").write_text(json.dumps(report(R3070)))
+    (pc.path.parent / "report").write_text(json.dumps(report(R3070, free=20)))
     doc = json.loads(pc.path.read_text())
     doc["models"][0] = {"model": doc["models"][0]["model"]}
     pc.path.write_text(json.dumps(doc))
@@ -189,11 +217,11 @@ def test_a_start_is_timed_with_the_text_of_the_use(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "OwnServer", Server)
     monkeypatch.setattr(tune, "request", request)
     entry = {"model": "m.basalt", "conversation-cache-disk-mib": 100, "mtp": "d.basalt"}
-    found = tune.Tune("tegel", tmp_path / "c.json", "mix").measure(entry, {})
+    found = tune.Tune("tegel", tmp_path / "c.json", "mix", 300).measure(entry, {})
     assert (found["read"], found["write"]) == (3.0, 3.0) and list(tmp_path.iterdir()) == []
     assert given["models"] == [{"model": "m.basalt", "mtp": "d.basalt"}] and given["words"][2:] == ["--totals-file", "none"]
     kept = asked[0][0]
     assert all(chat[:1] == kept and len(chat) == 3 for chat, _ in asked[1:]) and [n for _, n in asked] == [16, 106, 106, 106]
     asked.clear()
-    tune.Tune("tegel", tmp_path / "c.json", "stories").measure(entry, {})
+    tune.Tune("tegel", tmp_path / "c.json", "stories", 300).measure(entry, {})
     assert "lighthouse" in asked[1][0][0]["content"] and len(asked) == 2 and asked[1][1] == 256

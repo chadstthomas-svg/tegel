@@ -62,6 +62,9 @@ the two is faster than both, so the automatic pick need not land on the fastest 
 quantization;
 there it can pay to try a few values of `--pool-workers` with `basalt-bench`.
 
+On cards before RTX 40 the experts are computed by one thread on each physical core, or by as many as a container's CPU quota allows.
+Nothing is measured there: `tegel tune` tries [other counts](../setup.md#tune) on a CPU whose cores are not alike.
+
 ## Server
 
 Command line `--name`; the Where column says which config block takes it.

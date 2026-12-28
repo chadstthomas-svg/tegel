@@ -128,8 +128,8 @@ def placed(model: dict, cards: list[dict], context: int, spare: int = 0) -> tupl
 
 def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None = None, context: int = 0) -> dict:
     """What the size takes on this PC with `context` tokens (else the recommended ones), in bytes, and how that fits: {"fit", "verdict",
-    "vram", "ram", "over", ...}. `over` is what lies outside the memory it should lie in. `disk_needed`: bytes still to be written. Too
-    little RAM for the experts is never a no: the others are read from the SSD."""
+    "vram", "ram", "over", ...}. `over` is what lies outside the memory it should lie in, `hosted` what the CPU has a part in.
+    `disk_needed`: bytes still to be written. Too little RAM for the experts is never a no: the others are read from the SSD."""
     context = context or context_of(model)
     cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
     room = sum(map(free_vram, cards))
@@ -151,7 +151,7 @@ def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None =
     else:
         outside = max(0, need - room)                       # a dense model's MLPs that run from RAM
     fixed = history * PINNED + held["table"] + PROGRAM
-    out |= {"vram": need, "ram": outside * PINNED + fixed, "history": history}
+    out |= {"vram": need, "ram": outside * PINNED + fixed, "history": history, "hosted": outside}
     short = out["ram"] - ram_free
     if need - held["mlp"] > room:
         return answer(NO, "vram", vram=need - held["mlp"])

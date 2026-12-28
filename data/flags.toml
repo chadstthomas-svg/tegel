@@ -50,7 +50,7 @@ tokens-file.flag = {value = "PATH", type = "custom"}
 tokens-file.help = "pretokenized prompt, commas or whitespace (alternative to --tokens)"
 tokens-file.doc_in = "tokens"
 ple-io.flag = {value = "direct|ram", type = "string", default = "direct", models = ["qwen4exp", "deepseek41", "hy4flash"]}
-ple-io.help = "n-gram table reads. direct (default): 4 KiB SSD\nreads, the table stays out of the engine's memory; ram: mmap with the whole table locked in RAM at start"
+ple-io.help = "n-gram table reads. direct (default): 4 KiB SSD\nreads, the table stays out of the engine's memory; ram: mmap with the whole table locked in RAM at start\nCards before RTX 40: direct reads through the system's page cache, so RAM keeps what was read as long as it has room"
 ple-io.doc = {type = "`direct`, `ram`", default = "`direct`", text = "Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it."}
 ple-row-cache.flag = {value = "N", type = "i64", default = 1048576, models = ["qwen4exp"]}
 ple-row-cache.help = "bounded cache of fetched rows, 90 B each (default {default}; 0 = off)"
@@ -389,7 +389,7 @@ peer-adapt-swaps.help = [
 ]
 peer-adapt-swaps.doc = {type = "integer", default = "`adapt-swaps`", text = "Qwen3.8-Flash-Next and Qwen4-35B-A3B. Most experts one round swaps into the peer card."}
 pool-workers.flag = {value = "N", type = "int", default = 0, label = "pool"}
-pool-workers.help = "CPU expert pool worker count.  Auto when not set: every physical core\nexcept the one the host loop spins on (on a hybrid CPU, with --pool-affinity\nauto: P-cores minus 1 plus the E-cores; p-cores: P-cores minus 1),\nlowered so the workers and the host thread fit a cgroup CPU quota\n(container CPU limit).  On a hybrid CPU with neither pool flag set,\nmost models' first decode windows measure that count against the one\nwith half the E-cores and keep the faster of the two (within 2%: the smaller); a count\nbetween them is not measured."
+pool-workers.help = "CPU expert pool worker count.  Auto when not set: every physical core\nexcept the one the host loop spins on (on a hybrid CPU, with --pool-affinity\nauto: P-cores minus 1 plus the E-cores; p-cores: P-cores minus 1),\nlowered so the workers and the host thread fit a cgroup CPU quota\n(container CPU limit).  On a hybrid CPU with neither pool flag set,\nmost models' first decode windows measure that count against the one\nwith half the E-cores and keep the faster of the two (within 2%: the smaller); a count\nbetween them is not measured.\nCards before RTX 40: every physical core, or as many as a container's CPU quota allows; nothing is measured"
 pool-affinity.flag = {value = "MODE", type = "choice", choices = ["auto", "p-cores", "all"], default = "auto", error = "unknown --pool-affinity value '{value}' (expected auto, p-cores, or all)", area = "basalt generate"}
 pool-affinity.help = "Cores counted for automatic pool sizing: all (physical cores),\nauto (default, P-cores and E-cores) or p-cores (P-cores only).\nEach count excludes one core for the host. On non-hybrid CPUs\nall modes count the same cores. If these span multiple L3 caches,\nthe pool may limit each worker to cores sharing one cache even\nwith an explicit --pool-workers count."
 mmap-experts.flag = {models = ["qwen4exp"]}
@@ -825,6 +825,8 @@ config.flag = {value = "FILE"}
 config.help = "the settings file (default: basalt_config.json in Tegel's own folder)"
 for.flag = {choices = ["coding", "chat", "stories", "mix"]}
 for.help = "what you use the model for, instead of the question"
+full.flag = {action = "switch"}
+full.help = "measure everything there is to try, however long it takes; without it tune stops after about 5 minutes"
 undo.flag = {action = "switch"}
 undo.help = "put the settings from before the last tune back"
 engine-bin.flag = {hidden = true}

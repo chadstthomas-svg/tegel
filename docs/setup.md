@@ -71,25 +71,32 @@ and Qwen3.8-27B have theirs in the model's file, and `spec` turns it on or off.
 ```sh
 bin/tegel tune                 # the model in basalt_config.json; with several, add its alias
 bin/tegel tune --for coding    # the answer to its question: coding, chat, stories or mix
+bin/tegel tune --full          # everything there is to try, without the time limit
 bin/tegel tune --undo          # the settings from before it
 ```
 
-The engine sets most things by itself at each start. Tune measures the few that depend on what you do with the model and on which cards you have:
+The engine sets most things by itself at each start. Tune measures what it does not. It first lists what it will try, and what not and why:
 
-- the drafter on or off, if the model has one and its file is there,
-- one card or both, and which of two different cards comes first.
+| Setting | Choices | Tried where |
+|---|---|---|
+| Cards (`gpu`, `gpu-mode`) | one or both | the PC has two, and one alone holds as much of the model in memory |
+| Drafter (`mtp`, `spec`) | on or off | the model has one and its file is there |
+| CPU threads (`pool-workers`) | all cores, the performance cores, the cores of one die of 6 or more | the CPU computes a part of the model, and its cores are not alike |
+| N-gram table (`ple-io`) | on the drive or in RAM | Qwen4-35B-A3B and Flash-Next on Linux, with RAM to spare for the whole table |
+| First card (`gpu`) | either | two different cards are used |
 
-If none of that applies, it says so and stops. Otherwise it starts the model on a free port with each choice, twice, in the order A B B A, and
-times whole turns: a follow-up question in a chat of about 8,000 tokens for coding and a mix, a new chat of about 2,000 tokens for chat and
-stories, and up to 256 tokens written. The text is of the kind you name. For a mix it is one turn each of code, chat and story.
+It starts the model on a free port with each choice and times whole turns, in the order A B B A: a follow-up question in a chat of about
+8,000 tokens for coding and a mix, a new chat of about 2,000 tokens for chat and stories, and up to 256 tokens written. The text is of the
+kind you name. For a mix it is one turn each of code, chat and story. Before each start for the n-gram table, the table is dropped from the
+system's page cache, as if the text were new to the PC.
 
 A setting changes only if both of its runs were faster than both of the other's, by at least 3 % and by more than the runs of one choice
-differ. Otherwise the present one stays, and tune says that it was too close to decide. The time of the whole turn decides; the result shows
-reading and writing apart. The answers stay the same, since neither the model nor its precision changes.
+differ. Otherwise the present one stays. The time of the whole turn decides; the result shows reading and writing apart. The answers stay
+the same, since neither the model nor its precision changes.
 
-It takes about 5 minutes at most. A choice that would take longer than what is left is not measured. The cards must be free: stop Tegel, and
-close games. Ctrl+C stops it and changes nothing. The old settings file stays beside the new one under another name; comments in it
-are not in the new one. The numbers, with date, version and model, are in `basalt_config.tune.json`. They are for this PC only.
+It takes about 5 minutes at most, and says what it did not get to. The cards must be free: stop Tegel, and close games. Ctrl+C stops it and
+changes nothing. The old settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with
+date, version and model, are in `basalt_config.tune.json`. They are for this PC only.
 
 ## Another model from Hugging Face
 

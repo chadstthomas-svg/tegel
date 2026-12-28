@@ -327,7 +327,7 @@ part.write_bytes(src.read_bytes() + pathlib.Path(a[a.index("--drafter") + 1]).re
 @pytest.fixture
 def pc(hub, tmp_path, monkeypatch):
     from serve.config import ENGINE_FLAGS
-    (tmp_path / "report").write_text(json.dumps(report(R3070)))
+    (tmp_path / "report").write_text(json.dumps(report(R3070, free=25)))
     engine = tmp_path / "tegel"
     engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))
     engine.chmod(0o755)

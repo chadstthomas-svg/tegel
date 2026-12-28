@@ -300,7 +300,8 @@ def offer_tune(setup) -> None:
     if tuning is None:
         return
     try:
-        say(tuning.about() + " You can also do it later, with tegel tune.\n")
+        tuning.show()
+        say("You can also do it later, with tegel tune.\n")
         if yes("Tune it now?", False):
             tuning.run(setup.use or ask_use())
     except (TuneError, SetupError, BenchError, OSError) as e:
