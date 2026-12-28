@@ -231,6 +231,9 @@ def test_what_the_drafter_is_recommended_for():
     for cards, on in (([R2070], "an RTX 2070 SUPER"), ([R3070], "an RTX 3070"), ([R3070, R2070], "an RTX 3070 with an RTX 2070 SUPER")):
         uses = words.uses(table.gains(model, cards))
         assert [u["drafts"] for u in uses] == [True] * 4 and uses[0]["text"].endswith("measured on " + on)
+    uses = words.uses(table.gains(model, [G1080]))
+    assert {u["id"]: u["drafts"] for u in uses} == {"code": True, "chat": True, "stories": False, "mix": True}
+    assert next(u for u in uses if u["id"] == "stories")["text"] == "With the drafter 2 % slower, measured on a GTX 1080. So setup leaves it off"
     slower = {"on": "a card", "code": [3, 9], "chat": [-2, 3], "stories": [-5, -5]}
     assert [(u["drafts"], u["text"]) for u in words.uses(slower)[1:3]] == [
         (True, "With the drafter between 2 % slower and 3 % faster, measured on a card"),
