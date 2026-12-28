@@ -34,7 +34,7 @@ std::vector<float> after(basalt::model::Conversation& c, const std::vector<int32
     std::string err;
     std::vector<float> logits;
     check(c.reset(), name + ": reset");
-    c.reading(kKept);
+    c.reading(kKept, true);
     c.coming({tokens.data(), kKept});
     check(c.feed(tokens.data(), kKept, true) && c.settle(), name + ": the first read: " + c.error());
     c.coming({});
@@ -46,7 +46,7 @@ std::vector<float> after(basalt::model::Conversation& c, const std::vector<int32
     if (stop_at > 0) {
         const int n = std::min(c.feed_rows(), static_cast<int>(tokens.size()) - kKept);
         int asked = 0;
-        c.reading(n);
+        c.reading(n, true);
         c.coming({tokens.data() + kKept, static_cast<size_t>(n)});
         c.stop_when([&] { return ++asked >= stop_at; });
         if (c.sets_aside()) c.aside(0);
@@ -72,7 +72,7 @@ std::vector<float> divided(basalt::model::Conversation& c, const std::vector<int
     const int all = static_cast<int>(tokens.size());
     std::vector<float> logits;
     check(all <= c.feed_rows() && c.reset(), name + ": reset");
-    c.reading(all);
+    c.reading(all, true);
     if (cut > 0) check(c.feed(tokens.data(), cut, true), name + ": the first part: " + c.error());
     check(c.feed(tokens.data() + cut, all - cut, true) && c.settle() && c.logits(all - cut - 1, logits), name + ": " + c.error());
     return logits;

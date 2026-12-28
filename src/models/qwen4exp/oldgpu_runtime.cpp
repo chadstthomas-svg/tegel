@@ -238,7 +238,7 @@ public:
     int feed_rows() const override { return static_cast<int>(plan_.rows > 0 ? plan_.rows : usual_rows_); }
     int block_rows() const override { return backend_ext::cuda::kPromptBlockRows; }
     int next_rows(int64_t left) const override;
-    void reading(int64_t tokens) override { reading_ = tokens, read_from_ = -1, plan_ = plan_chunks(tokens); }
+    void reading(int64_t tokens, bool rounded) override { reading_ = tokens, rounded_ = rounded, read_from_ = -1, plan_ = plan_chunks(tokens); }
     void coming(std::span<const int32_t> tokens) override;
     bool hold(int64_t positions) override;
     bool refused() const override { return refused_; }
@@ -620,13 +620,15 @@ private:
     // Runtime geometry / sizing
     // Rows a layer's experts see together: one upload serves them all, so one card takes long chunks.  Of two cards one
     // waits during the first chunk and the other during the last, which short chunks keep short: plan_chunks() weighs the two.
-    // A prompt's last chunk may have a piece more.
+    // Without a plan a prompt's last chunk may have a piece more.
     static constexpr int64_t kChunkRows = shape::kChunkRows;
     static constexpr int64_t kSplitChunkRows = shape::kSplitChunkRows;
     static constexpr int64_t kPieceRows = shape::kPieceRows;    // rows the dense stages take at a time, which bounds their scratch
     static_assert(kPieceRows % backend_ext::cuda::kPromptBlockRows == 0, "a chunk ends where its kernels' blocks do");
     static constexpr int kCpuRows = backend_ext::kFewRows;           // feeds up to this may leave experts to the CPU
+    static_assert(kCpuRows == kExactRows, "exact and rounded part where the kernels do");
     int64_t reading_ = 0;      // tokens the feeds read together
+    bool rounded_ = false;     // in a long prompt's arithmetic
     int64_t read_from_ = 0;    // the position of the first of them, -1 before they start
     bool fp32_attention_ = false;   // another card of the run lacks the prompt attention's tensor cores
     bool long_ = false;        // the chunk is of more than kCpuRows of them: prompt arithmetic, and no expert runs on the CPU
@@ -5813,7 +5815,7 @@ int OldGpuQwen4Runtime::next_rows(int64_t left) const {
 
 bool OldGpuQwen4Runtime::feed(const int32_t* tokens, int n, bool prompt) {
     const core::OnDevice on(dev_index_);
-    long_ = prompt && std::max<int64_t>(n, reading_) > kCpuRows;
+    long_ = prompt && (rounded_ || n > kCpuRows);
     if (read_from_ < 0) read_from_ = position_;
     read_to_ = prompt ? std::max(position_ + n, std::min<int64_t>(read_from_ + reading_, o_.max_context)) : 0;
     written_ = prompt ? 0 : written_ + n;
@@ -5973,7 +5975,8 @@ core::CutPart OldGpuQwen4Runtime::one_card() {
 }
 
 /// The most rows a chunk may have: from as many on as a card computes while the experts it lacks arrive, longer chunks save
-/// nothing.  Beyond kChunkRows only with RAM to spare, since a row's tables are page-locked.
+/// nothing, and by the same times one of so many takes no longer than one of kChunkRows, which waits for those experts too.
+/// Beyond kChunkRows only with RAM to spare, since a row's tables are page-locked.
 int64_t OldGpuQwen4Runtime::longest_chunk(const RamRoom& ram, uint64_t experts) const {
     double rows = 0.0;
     for (const core::CutPart& part : {cut_.here, cut_.there})
@@ -6126,7 +6129,7 @@ int OldGpuQwen4Runtime::generate() {
         }
         return true;
     };
-    reading(n_prompt);
+    reading(n_prompt, n_prompt > kExactRows);
     coming({prompt.data(), static_cast<size_t>(n_prompt)});
     for (int64_t p0 = 0; p0 < n_prompt;) {
         const int rows = next_rows(n_prompt - p0);

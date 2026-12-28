@@ -35,7 +35,7 @@ public:
     int feed_rows() const override { return rows; }
     int checkpoint_rows() const override { return apart; }
     int rows = 3, apart = 1;
-    void reading(int64_t tokens) override { left_ = tokens; }
+    void reading(int64_t tokens, bool) override { left_ = tokens; }
     int64_t unread() const { return left_; }
     void coming(std::span<const int32_t> tokens) override { coming_ = tokens; }
     std::span<const int32_t> coming_;
@@ -225,6 +225,33 @@ static void shared_start() {
     cache.drop_last_start();
     check(cache.bytes() == 0 && cache.starts() == 0 && cache.locked_bytes() == 0 && locked.empty(), "nothing is left, and nothing is locked");
     check(cache.take_freed() > 0 && one > start, "and it counts as freed");
+
+    // a request that reads another conversation from its first token, and nobody told the cache: the start is not taken for its cells
+    {
+        Celled own;
+        const auto u = make_conversation_session(own, "none");
+        std::vector<ConversationKv> kv, plain;
+        ConversationKvReuse none;
+        std::shared_ptr<const ConversationStart> origin;
+        const std::vector<int32_t> ids(40, 6);
+        const auto read = [&](int64_t from, uint8_t salt) {
+            PrefillRequest r;
+            r.tokens = ids.data(), r.n_tokens = (int) (40 - from), r.pos = from;
+            check(u->running_restored(from, nullptr).ok() && u->prefill_chunk(r).ok(), "it reads");
+            own.write(from, 40, salt);
+        };
+        const auto parks = [&](bool shared, const char* what) {
+            check(u->save_cells(plain, 40).ok() && u->save_sharing_cells(kv, 40, none, nullptr, &root, origin).ok() && same_cells(kv, plain), what);
+            check((kv[0].k.shared_size() > 0) == shared, what);
+        };
+        read(0, 3), parks(true, "the first conversation makes a start");
+        const auto made = origin;
+        read(13, 50), parks(true, "one that goes on from it shares it");
+        check(origin == made, "the same one");
+        read(0, 71);
+        check(u->save_sharing_cells(kv, 40, none, nullptr, nullptr, origin).ok() && u->save_cells(plain, 40).ok() && same_cells(kv, plain) && origin == nullptr,
+              "one read from its first token has its own cells");
+    }
 
     // the start outlives the one that made it while another holds it
     c.write(0, 30, 3);

@@ -560,11 +560,16 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   7,400 tokens for Inkling, 3,100 for Qwen4, 1,600 for NemoChonk (fp16 K/V, calculated). Where two system prompts part early (a date, a folder), the second one's checkpoint is taken there, so the third chat gains
   first. Replaying that log (calculated): text read again, in % of all, falls from 116 to 54 for NemoChonk with 6.6 GB for parked chats,
   and from 93 to 38 for Qwen4 with fp16 K/V and 17 GB. Tegel's own.
-- **A start ends where the kernels' blocks do:** a chat that begins from a start must get the bits of one read from its first token.
-  Qwen4's and Flash-Next's long prompts are computed in blocks of neighbouring rows (the recurrence 16 on FP16 tensor cores, the attention 8
-  on every card), counted from where a read begins, so their prompts may be divided only at multiples of 16. The runtime says so
-  (`Conversation::block_rows()`, from the kernels' own constants), and the server ends a start there: at most 15 tokens are read again.
-  The other models' kernels give a row the same bits wherever a prompt is divided, which their kernel tests check.
+- **A shared start changes no bit:** a chat must get the bits of one read from its first token, wherever the server divided that read. Two things
+  could move with the place of a cut, and both are fixed by the prompt alone now. (a) The arithmetic: up to 64 tokens exact, longer rounded.
+  It goes by the piece of the prompt (the system prompt, the rest up to the turn's end, the tokens after that; `PromptPieces`), not by what is left
+  of it to read, and the session tells the runtime (`Conversation::reading(tokens, rounded)`). A read is divided between the first two only
+  where one of them is short. The tokens after the turn's checkpoint stay a piece of their own: a reply that is asked again reads only those,
+  and must come out as the first time. (b) Blocks: Qwen4 and Flash-Next compute neighbouring rows of a long prompt together (the recurrence 16 on FP16
+  tensor cores, the attention 8 on every card), counted from where a read begins. The runtime says so (`Conversation::block_rows()`, from the
+  kernels' own constants), and a start ends at a multiple of it: at most 15 tokens are read again. The other models' kernels give a row the
+  same bits wherever a prompt is divided, which their kernel tests check. `shared_start_bits_test` sends whole requests to a model whose rows
+  are digests of all this. Tegel's own.
 - **Gap:** a chat read back from disk has its cells to itself, and so has one that read the same words on its own.
 
 ## Drafting
