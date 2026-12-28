@@ -143,6 +143,29 @@ multilingual, so decode keeps A16. Prompt reads of 1,024 tokens or more run the 
 measurable on the short kinds; on the long conversations' prompt reads it is KLD 0.0611 against 0.0537 with 16-bit
 activations, at about twice the prompt-read speed.
 
+On RTX 20, RTX 30 and GTX cards (the old-GPU runtime) a feed of more than 64 tokens rounds the activations for integer
+products to 8 bits: before the routed experts and before every dense projection (GDN, attention, shared expert, router,
+hyper-connections, n-gram embedding). The dense ones took 16 bits before, and the outputs measure the same: over the last 128
+assistant rows of the 72 conversations of 1,000 tokens and more (9,216 rows, what stands before read as a prompt; native
+`UD-IQ4_XS` pack, `--kv fp16`, RTX 2070 SUPER), paired against 16 bits everywhere:
+
+| Dense rows | KLD | paired difference | top-1 | paired difference, points |
+| --- | ---: | ---: | ---: | ---: |
+| 16 bits | 0.028147 | | 96.39% | |
+| 8 bits, 16 for the hyper-connections and the n-gram embedding | 0.028107 | -0.00004 ± 0.00094 | 96.50% | +0.11 ± 0.12 |
+| 8 bits | 0.028140 | -0.00001 ± 0.00074 | 96.30% | -0.09 ± 0.14 |
+| 8 bits, the hyper-connections as FP16 products (a trial, not in the program) | 0.026662 | -0.00149 ± 0.00068 | 96.34% | -0.04 ± 0.13 |
+| 8 bits, and the GDN recurrence in chunks of 16 rows on the FP16 tensor cores | 0.027840 | -0.00031 ± 0.00070 | 96.29% | -0.10 ± 0.13 |
+| the same, and the hyper-connections' products in FP16 on those cores | 0.026919 | -0.00123 ± 0.00062 | 96.40% | +0.01 ± 0.13 |
+| the same, and the products with BF16 matrices in FP16 on those cores | 0.027470 | -0.00068 ± 0.00060 | 96.45% | +0.07 ± 0.13 |
+
+On RTX cards the GDN recurrence of such a feed also takes 16 rows at once, its products on the FP16 tensor cores with the state
+in FP32, the hyper-connections' products take rows and weights in FP16 there in place of the integer codes, and the
+products with BF16 matrices run there in FP16 in place of FP32 (the last three rows; with a GTX card in the run every card
+keeps a row after the other, the integer products and FP32).
+
+Flash-Next keeps 16 bits, the row form, the integer products and FP32: its outputs with the others are not measured.
+
 ### KV cache
 
 `--kv int8` against `--kv fp16` on the same pack, paired over the chat (every third conversation) and multilingual sets: KLD

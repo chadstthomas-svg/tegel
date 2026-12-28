@@ -134,7 +134,7 @@ decoder.
 | Q2_K | fast; prompts over 64 tokens on GTX 10 in FP32 rows, which is slow | fast | refused | yes, one question of 36 tokens |
 | Q4_0, Q4_1, Q5_0, Q5_1 | fast | fast | fast | not run |
 | MXFP4 | fast | fast | refused | not run |
-| F32, F16, BF16 | FP32 rows: slow in prompts over 64 tokens | one value at a time: slow | fast | BF16, dense only |
+| F32, F16, BF16 | FP32 rows: slow in prompts over 64 tokens (the 35B-A3B's BF16 matrices: FP16 on the tensor cores of RTX cards) | one value at a time: slow | fast | BF16, dense only |
 | IQ1_S, IQ1_M | fast | fast | refused | yes |
 | NVFP4 | fast | fast | refused | yes, short texts |
 | MXFP8 | fast in generation; prompts over 64 tokens on the FP16 tensor cores, and slow in FP32 rows when a card of the run is a GTX 10 or GTX 16 | fast | refused | yes, 1,000 tokens |
@@ -176,7 +176,10 @@ NemoChonk's experts run on `src/oldgpu/experts.*`, which other models can join. 
   F16, BF16), each side of an expert in a type of its own; NVFP4 goes with itself only, since the scales of its three matrices
   lie behind each expert;
 - prompts over 64 tokens on the integer products, MXFP8 on the FP16 tensor cores, generation in FP32 with the CPU's bits. The
-  server may read a prompt in parts, up to a checkpoint and then the rest; each part counts by its own length.
+  server may read a prompt in parts, up to a checkpoint and then the rest; each part counts by its own length. The rows of a
+  dense product are rounded to 8 bits for the 35B-A3B and to 16 bits for Flash-Next, whose outputs with 8 bits are not measured.
+  The 35B-A3B's GDN recurrence then takes 16 rows at once on the FP16 tensor cores of RTX cards, the state in FP32, and its
+  hyper-connections' Q8_0 and Q6_K matrices are multiplied there as FP16 values.
 
 A layer whose down experts are Q4_K or Q5_K stays on the slower FP32 rows in long chunks too, unless caps keep its hidden
 values small. These types need the sum of every 32 inputs, and the integer kernels hold that sum in FP16, which ends at 65504.
