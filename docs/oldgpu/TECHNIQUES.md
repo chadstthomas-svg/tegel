@@ -285,6 +285,20 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
 - **Where:** `src/oldgpu/q8_window.*` for Q8_0, `row_product` for the other types. `Dense` calls both. Qwen4 has its own.
 - **Measured:** 18,432 x 3,072 in Q8_0, 4 rows: RTX 3070 577 to 213 us, RTX 2070 659 to 251 (106beb148). Same bits.
 
+### 35 Written rows in 16 bits
+- **What:** most of an FP32 product with weights of the types IQ1 to IQ3 is turning their table entries into floats. The entries stay signed bytes
+  instead, the activations become 16-bit codes (two bytes, a scale every 256 values), and byte dot products add 256 values up exactly. One
+  float step follows per 256 values, so a row's bits are its own, alone and in a window.
+- **When:** every matrix of those types is on the cards. The CPU has no such rows yet. K types and IQ4_XS stay FP32: they are cheap to decode and
+  were slower this way.
+- **Where:** `src/oldgpu/int_rows.*`, `int_block.cuh`, through `Dense` (`Room::few`). Muse has it.
+- **Kernel alone,** IQ3_S, 4096 x 4096, FP32 and 16 bits. RTX 3070: 1 row 0.036 and 0.028 ms, 4 rows 0.058 and 0.051, 8 rows 0.070 and 0.078,
+  16 rows 0.134 and 0.109. RTX 2070 SUPER: 0.054 and 0.051, 0.087 and 0.088, 0.162 and 0.138, 0.269 and 0.247.
+- **In the engine,** Muse GSQ-RCO-IQ3_S, RTX 3070 with RTX 2070 SUPER, one run, together with the reads ahead of 27: 128 tokens without the drafter took
+  47.6 to 43.0 ms each after 2,048 tokens and 47.8 to 43.4 after 8,192. With the drafter 32.2 to 32.0 and 35.8 to 34.8.
+- **Output:** changes it. Muse, GSQ-RCO-IQ3_S, 36 conversations, KL divergence to the BF16 model: 0.13089 with either. With 8-bit codes it was 0.13364,
+  over the limit.
+
 ### 16 Recurrence beside the next products
 - **What:** a recurrence has few threads and long waits. On a second stream the next piece's products fill the card.
 - **When:** the model has a recurrent layer, and a trace shows the card nearly idle in it.

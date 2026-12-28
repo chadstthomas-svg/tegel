@@ -124,7 +124,7 @@ bool Stage::buffers(std::string& err) {
             !mem_.take_host(logits_h_, V, err))
             return false;
     }
-    mem_.room.rows = static_cast<int>(P);
+    mem_.room.rows = static_cast<int>(P), mem_.room.few = s_.few_codes ? kFewRows : 0;
     return s_.hosted == 0 || mem_.take_host(host_rows_, kDivided * E, err);
 }
 
