@@ -28,6 +28,7 @@ namespace basalt::oldgpu {
 
 class RoutedExperts {
 public:
+    static constexpr int kRing = 8, kLongRing = 16;   ///< parts of a card's upload ring
     struct Setup {
         const ExpertModel* model = nullptr;                  ///< this card's layers of routed experts, or null without any
         const uint8_t* blobs = nullptr;                      ///< the pack's experts section, mapped
@@ -45,6 +46,7 @@ public:
         int helper = -1;                                     ///< the helper card
         std::vector<std::pair<int32_t, int32_t>> ranked;     ///< (layer here, expert), most used first, every pair
         cudaStream_t stream = nullptr;                       ///< the stage's
+        int ring = 0;                                        ///< the main card's upload ring has at most so many parts; 0: as many as suit it
         uint64_t later_bytes = 0;                            ///< what the owner still takes on the main card after fill()
         core::PooledKv* kv = nullptr;                        ///< the main card's K/V, which grows into the experts' places (hold_kv); it outlives them
         core::SharedKvPool* kv_pool = nullptr;
@@ -58,6 +60,8 @@ public:
 
     /// Device bytes on card `i`, the main card, then the helper: open()'s, and what long chunks borrow, which fill() finds room for.
     static uint64_t bytes(const Setup& s, size_t i);
+    /// How many experts of the ranking, from the `first` on, have places in `room` bytes of a card, and what those take.
+    static void places(const Setup& s, int64_t first, int64_t room, int64_t& n, uint64_t& bytes);
     /// The staging buffers; the resident experts come after everything else has its memory (fill).
     bool open(const Setup& s, std::string& err);
     /// Loads the first experts of the ranking into what the card has free beyond `keep_free` bytes.
@@ -186,7 +190,6 @@ private:
     void leave_ram(size_t key);
     /// Puts what RAM holds, just read from the file, into the experts' forms.
     void to_ram_forms();
-    static constexpr int kRing = 8, kLongRing = 16;   ///< parts of a card's upload ring
     /// Available memory that copies of residents leave: 9 GiB to stay free, and 2 for what a run takes after hold().
     static constexpr uint64_t kFreeBesideCopies = uint64_t{11} << 30;
     static constexpr int64_t kTailSpare = 8 << 20;   ///< of the places: what the K/V's part and theirs lose to whole pages

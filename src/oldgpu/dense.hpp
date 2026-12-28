@@ -83,6 +83,9 @@ public:
         bool one = false;     ///< load(Sum&): a product takes them all
     };
     static constexpr int kSumRows = 16;
+    /// Whether the current card takes matrices of this type with `n_out` rows as one int8 product. Elsewhere, and where run()
+    /// is not given `cores`, a matrix is better left whole than cut into the parts of a sum.
+    static bool sums(int type, int n_out);
     void load(Sum& m) const;
     /// `each`: room for [parts][min(rows, kSumRows)][n_out], or for a part's rows where they are taken one by one.
     bool run(cudaStream_t s, const Sum& m, const float* x, int64_t next, int64_t ld, float* each, float* out, int rows, bool cores, std::string& err);

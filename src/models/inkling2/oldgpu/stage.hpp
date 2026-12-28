@@ -9,6 +9,7 @@
 #include "models/inkling2/pack.hpp"
 #include "oldgpu/dense.hpp"
 #include "oldgpu/experts.hpp"
+#include "oldgpu/read_stop.hpp"
 #include "oldgpu/row_experts.hpp"
 
 #include "basalt/core/checkpoint_regions.hpp"
@@ -48,6 +49,8 @@ public:
         std::vector<std::pair<int32_t, int32_t>> ranked;   ///< (layer, expert), most used first
     };
     ~Stage();
+    /// See Conversation::stop_when.
+    void stop_when(const std::function<bool()>& stop) { stop_.when(stop); }
     bool open(const Setup& s, std::string& err);
     bool reset(std::string& err);
     /// The rows a prompt chunk has at most: fewer than the setup's where the K/V of the whole context leaves no room for more.
@@ -91,6 +94,8 @@ public:
     static int most_across(const Geometry& g, int cut);
     /// The bytes of the buffers a chunk of `rows` rows has: what a long chunk borrows from the experts' places.
     static uint64_t chunk_bytes(const Geometry& g, int rows);
+    /// What a full layer's keys, or its values, take on the card for one pass and a context of `context` positions.
+    static uint64_t kv_array_bytes(const Geometry& g, Kv kv, int64_t context);
     /// The other stage's streams for the next forward lie in `across`.
     bool take_rows(const float* across, int rows, std::string& err);
     /// The rows at positions pos0 .. through run `how.run`, moving its state past them.
@@ -167,6 +172,7 @@ private:
     struct ChunkRows {
         float* rows[kRows] = {};
         float *ffn_in = nullptr, *ffn_out = nullptr, *logit = nullptr, *weights = nullptr, *pairs = nullptr;
+        uint8_t* off = nullptr;   ///< off_h_ on the card
         int n = 0;
         uint64_t bytes = 0;
     };
@@ -184,6 +190,7 @@ private:
     Setup s_;
     Geometry g_;
     Way chunk_way_ = Way::Chunk;         ///< a long chunk's attention
+    basalt::oldgpu::ReadStop stop_;
     cudaStream_t stream_ = nullptr;
     cudaEvent_t routed_ev_ = nullptr;
     std::vector<void*> owned_, owned_host_;
@@ -214,6 +221,7 @@ private:
     size_t base_ = 0;                    ///< its first row's float in the buffers
     const float* across_ = nullptr;
     float *ffn_in_ = nullptr, *logit_ = nullptr, *weights_ = nullptr, *pairs_ = nullptr, *ffn_out_ = nullptr;
+    uint8_t* off_ = nullptr;
     // a piece's rows
     float *in_[4] = {}, *msg_[4] = {}, *ctl_[4] = {}, *control_work_ = nullptr;
     struct Projected {

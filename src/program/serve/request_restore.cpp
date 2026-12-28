@@ -108,6 +108,40 @@ void Request::respell_prompt() {
     n = grown;
 }
 
+/// The most tokens this prompt has once respell_prompt() has put held ids in it: what the admission backs cells for. It asks
+/// every conversation the respell may take, before the restore has chosen the slot, so it may name more than is needed.
+int64_t Request::respelled_length() {
+    if (runtime_.o.prompt_cache <= 0 || geni || ppl != nullptr || !runtime_.text_tokenizer_note.empty()) return n;
+    const bool cvec = cvec_wanted();
+    const std::vector<int32_t> prompt(ids.begin(), ids.end());
+    const auto bytes = [this](int32_t id) { return runtime_.token_bytes(id); };
+    const int64_t first_image = runtime_.req_imgs.empty() ? -1 : runtime_.req_imgs.front().start;
+    const int64_t ctx = runtime_.admit_slot >= 0 ? runtime_.slot_context(runtime_.admit_slot) : runtime_.o.max_context;
+    const int64_t want = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : max_new;
+    int64_t most = n;
+    const auto offer = [&](const std::vector<int32_t>& held) {
+        const HeldMeet m = meet_held(prompt.data(), n, held.data(), (int64_t) held.size(), true, bytes);
+        if (respell_refusal(m, HeldMeet{}, n, want, ctx, req_clip, first_image, INT64_MAX) == RespellRefusal::Eligible)
+            most = std::max(most, respell_grown(m, n));
+    };
+    const auto chain = [&](const std::vector<ConvCheckpoint>& checks) {
+        for (const ConvCheckpoint& c : checks) if (c.imgs.empty()) offer(c.ids);
+    };
+    if (runtime_.cvec_cached == cvec) {
+        if (runtime_.live_ok && runtime_.live_imgs.empty()) offer(runtime_.live);
+        chain(runtime_.checks);
+    }
+    for (const BSlot& sl : runtime_.bs) {
+        if (sl.active || !sl.cached || sl.cvec != cvec) continue;
+        if (sl.imgs.empty()) offer(sl.ids);
+        chain(sl.checks);
+    }
+    runtime_.conversations->each_live_ids(cvec, offer);
+    runtime_.conversations->each_checkpoint_ids(cvec, offer);
+    if (runtime_.disk.enabled()) runtime_.disk.each_live_ids(cvec, offer);
+    return most;
+}
+
 Flow Request::restore() {
     mark_first_phase(FirstTokenTiming::Other);
     runtime_.ckd_finish();   // a save that a request left behind (an error, a cancel) lands before anything moves
@@ -243,8 +277,9 @@ Flow Request::restore() {
     if (!from_disk && parked.tokens > std::max(resume, slot_tokens)) {
         incoming_lent = runtime_.conversations->shares_start_only(parked);
         runtime_.conversations->note_hit(parked.index);
-        incoming.emplace(runtime_.conversations->take(parked.index));
+        incoming.emplace(runtime_.conversations->take(parked));
     }
+    parked.start.reset();   // a request holds a start through its image only
     // RAM below the guard's floor (another program's peak): shed (after the conversation this request
     // continues is taken out of the cache), then let it come back before the request starts; a STOP ends the
     // wait, and the request then ends as cancelled.  A request that only continues the live conversation by a
@@ -379,7 +414,7 @@ Flow Request::restore() {
             if (again.tokens > std::max(resume, slot_tokens)) {
                 incoming_lent = runtime_.conversations->shares_start_only(again);
                 runtime_.conversations->note_hit(again.index);
-                incoming.emplace(runtime_.conversations->take(again.index));
+                incoming.emplace(runtime_.conversations->take(again));
                 in_tokens = again.tokens;
                 in_live = again.live;
             }
@@ -487,7 +522,9 @@ Flow Request::restore() {
     // already set when a disk tier was read: that read is part of what the restore's time covers
     if (restore_t0.time_since_epoch().count() == 0) restore_t0 = Clock::now();
     if (incoming) {
+        const auto start = incoming->start;
         if (const Flow flow = restore_image(); flow != Flow::proceed) return flow;
+        if (incoming && runtime_.bs.size() <= 1) runtime_.conversations->set_origin(start);   // its cells are in the session now
     }
     if (incoming && incoming_lent) {
         // another conversation that shares this prompt's start: the request takes copies of the checkpoints up to
@@ -520,6 +557,7 @@ Flow Request::restore() {
             runtime_.conversations->recycle_slot(std::move(*incoming),
                 runtime_.park_recycle_limit(runtime_.park_prefault_segments((int64_t) runtime_.live.size())));
     }
+    const char* const reused_from = incoming ? (from_disk ? "disk" : "RAM") : slot_source >= 0 ? "another slot" : "the card";
     if (incoming) {
         drop_incoming();   // its running state and checkpoints are in the session now
         const double restore_ms = std::chrono::duration<double, std::milli>(Clock::now() - restore_t0).count();
@@ -590,6 +628,13 @@ Flow Request::restore() {
     mark_first_phase(FirstTokenTiming::Kv);
     const long long eff_cap = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : (long long) max_new;
     read_t0 = Clock::now();   // the net prompt read runs from here: the RESUME says the read starts
+    const bool start_only = resume > 0 && std::any_of(runtime_.checks.begin(), runtime_.checks.end(), [&](const ConvCheckpoint& c) {
+        return c.source == ConvCheckpoint::kRoot && (int64_t) c.ids.size() == resume;
+    });
+    basalt::log::info("basalt serve", "chat: %lld of %lld prompt tokens reused from %s%s, %lld to read; %zu chats kept in RAM, "
+                      "%zu shared start%s, %zu MiB in all", (long long) resume, (long long) n, resume > 0 ? reused_from : "nowhere",
+                      start_only ? " (only the start it shares)" : "", (long long) (n - resume), runtime_.conversations->size(),
+                      runtime_.conversations->starts(), runtime_.conversations->starts() == 1 ? "" : "s", runtime_.conversations->bytes() >> 20);
     std::printf("RESUME %lld %lld %lld\n", (long long) resume, (long long) n, eff_cap);   // reused, effective prompt, effective cap
     basalt::core::progress_at("reading the prompt, from token", read_from);
     std::fflush(stdout);
