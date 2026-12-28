@@ -106,10 +106,11 @@ def test_what_fits_and_what_does_not():
     chat = "for a chat of 128K tokens"
     assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "5.3 GB VRAM, 19 GB RAM", "Fits")
     assert fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13)) == (table.SLOW, "5.3 GB VRAM, 19 GB RAM", "Slower: 6.2 GB are read from the SSD")
-    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "15 GB VRAM, 14 GB RAM", "Slower: 7.4 GB run from RAM")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "7.4 GB VRAM, 14 GB RAM", "Slower: 7.4 GB run from RAM")
     assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
     assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
-    assert [fit("inkling2/IQ4_NL", report(c))[0] for c in (R3070, G1660)] == [table.GOOD, table.NO]
+    assert fit("inkling2/IQ4_NL", report(R3070))[2] == "Slower: a chat of this length leaves no room for experts on the card, so the CPU computes them"
+    assert [fit("inkling2/IQ4_NL", report(*c))[0] for c in ((R3070, R2070), (G1660,))] == [table.GOOD, table.NO]
     assert fit("qwen38-27b/UD-IQ3_XXS", report(R3070))[0] == table.NO
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", f"Does not fit: needs 15 GB RAM {chat}, 6.0 GB are free")
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
@@ -170,6 +171,8 @@ def test_the_choices_of_the_settings():
     assert of("nemotron/Q4_0, experts Q8_0", R3070)["longer"] == {"max-context": 262144}
     assert "longer" not in of("nemochonk/UD-Q4_K_XL", G1080) and "longer" not in of("qwen4/UD-IQ4_XS", R3070, free=20)       # no room for it
     assert of("nemochonk/UD-Q4_K_XL", R3070)["roomy"] == {"max-context": 131072, **pause}                   # the card has no GB to spare
+    roomy = table.presets(by_id("qwen4/UD-IQ1_S"), report(G1660))[-1]
+    assert roomy["fit"]["history"] and "with the chat in RAM" in words.preset(roomy)                       # its own fit, not the first one's
     small = {**by_id("qwen4/UD-IQ4_XS"), "context": 32768}                                                 # the model's own limit
     assert [p["settings"]["max-context"] for p in table.presets(small, report(R3070))] == [32768, 32768]
     texts = [words.preset(p) for p in table.presets(by_id("qwen4/UD-IQ4_XS"), report(R3070))]

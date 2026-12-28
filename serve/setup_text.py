@@ -115,8 +115,9 @@ def preset(p: dict) -> str:
     """What a choice of settings does; `p` is one of setup_models.presets."""
     if p["id"] == "roomy":
         card = "the" if len(p["fit"]["cards"]) == 1 else "each"
-        return (f"Also up to {tokens(p['settings']['max-context'])} tokens. " + (f"Keeps 1 GB of {card} card free and u" if p["spare"] else "U")
-                + "nloads the model after 10 minutes without a question")
+        text = (f"Also up to {tokens(p['settings']['max-context'])} tokens" + (", with the chat in RAM" if p["fit"]["history"] else "")
+                + (f". Keeps 1 GB of {card} card free and u" if p["spare"] else ". U") + "nloads the model after 10 minutes without a question")
+        return text + ("" if p["fit"]["fit"] == "good" else f". {verdict(p['fit'])}")
     text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'])}" + (", with the chat in RAM" if p["fit"]["history"] else "")
     return text + ("" if p["fit"]["fit"] == "good" else f". {verdict(p['fit'])}")
 
@@ -132,6 +133,7 @@ def verdict(f: dict) -> str:
         "fits": "Should fit" if "total" in f else "Fits",
         "together": f"May not fit: {memory(f.get('free', 0))} are free",
         "ssd": f"Slower: {over} are read from the SSD",
+        "bare": f"Slower: a chat of this length leaves no room for experts on the card{'s' if len(f['cards']) > 1 else ''}, so the CPU computes them",
         "mlp": f"Slower: {over} run from RAM",
         "vram": f"{NO}needs {memory(f.get('vram', 0), up=True)} VRAM {chat}, {memory(f['vram_free'])} of {cards} are usable",
         "ram": f"{NO}needs {memory(f.get('ram', 0), up=True)} RAM {chat}, {memory(f['ram_free'])} are free",
@@ -181,7 +183,7 @@ def leftover(path: str, size: int) -> str:
 
 
 def delete(models_dir: str) -> str:
-    return f"The downloaded files are converted and compared. Tegel does not need them in {models_dir} any more:"
+    return f"Tegel's own files are made and checked. It does not need the downloaded ones in {models_dir} any more:"
 
 
 def config_exists(config: str, another: str) -> dict:

@@ -19,6 +19,7 @@ DRIVER = 600 * MIB                          # of each card, taken by the driver 
 PROGRAM = 4 * GIB                           # free RAM beside what a model holds: 2 GiB the program takes, 2 it leaves free (--ram-reserve-mib)
 PINNED = 1 + 1 / 36                         # the driver's list of page-locked RAM (pin_tracking_bytes)
 MAPPED = 1 / 512                            # the card's table of it (pin_mapping_bytes)
+BARE = 0.02                                 # a card that holds less of the experts than this holds none that matter
 CONTEXT, LONGER = 128 << 10, 256 << 10      # the tokens a chat can have: what every choice is judged by and offers, and the longer choice
 CONTEXT_MIN = 2048                          # what a person can type
 RESIDENT = 20480                            # tokens of a history in RAM that stay on the card (KV streaming's smallest window)
@@ -126,13 +127,13 @@ def placed(model: dict, cards: list[dict], context: int, spare: int = 0) -> tupl
     return need - (context - RESIDENT) * history, context * history
 
 
-def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None = None, context: int = 0) -> dict:
+def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None = None, context: int = 0, keep: int = 0) -> dict:
     """What the size takes on this PC with `context` tokens (else the recommended ones), in bytes, and how that fits: {"fit", "verdict",
     "vram", "ram", "over", ...}. `over` is what lies outside the memory it should lie in, `hosted` what the CPU has a part in.
-    `disk_needed`: bytes still to be written. Too little RAM for the experts is never a no: the others are read from the SSD."""
+    `disk_needed`: bytes still to be written, `keep`: bytes of each card to be left free. Too little RAM for the experts is never a no: the others are read from the SSD."""
     context = context or context_of(model)
     cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
-    room = sum(map(free_vram, cards))
+    room = sum(map(free_vram, cards)) - keep * len(cards)
     out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0, "vram_free": room, "context": context,
            "cards": [round((c.get("vram_mib") or 0) / 1024) for c in cards]}
 
@@ -144,7 +145,7 @@ def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None =
         total = download_bytes(model) + PROGRAM
         return answer(*((SLOW, "together") if total > room + ram_free else (GOOD, "fits")), total=total, free=room + ram_free)
     held = model["memory"]
-    need, history = placed(model, cards, context)
+    need, history = placed(model, cards, context, keep)
     if held["experts"]:
         spare = room - need - len(cards) * model["takes"]["lent-mib"] * MIB     # card memory that spares RAM the experts in it
         outside = max(0, held["experts"] - max(0, spare))
@@ -158,10 +159,12 @@ def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None =
     if history and fixed > ram_free:                        # the program does not start then
         return answer(NO, "ram", ram=fixed)
     if held["experts"]:
-        return answer(SLOW, "ssd", over=min(short, outside)) if short >= GIB else answer(GOOD, "fits")
+        if short >= GIB:
+            return answer(SLOW, "ssd", over=min(short, outside))
+        return answer(SLOW, "bare") if spare < BARE * held["experts"] else answer(GOOD, "fits")
     if outside and short > 0:
         return answer(NO, "ram")
-    return answer(SLOW, "mlp", over=outside) if outside else answer(GOOD, "fits")
+    return answer(SLOW, "mlp", over=outside, vram=need - outside) if outside else answer(GOOD, "fits")
 
 
 def presets(model: dict, report: dict) -> list[dict]:
@@ -172,11 +175,12 @@ def presets(model: dict, report: dict) -> list[dict]:
         base["gpu-mode"] = model["two-cards"]
     base["max-context"] = context
     out = [{"id": "recommended", "title": "Recommended", "settings": base, "fit": fit(model, report)}]
-    if model.get("context", 0) >= LONGER and (longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"]):
+    if model.get("context", 0) >= LONGER and ((longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"])
+                                                       or longer["verdict"] == "bare"):
         out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": LONGER}, "fit": longer})
-    need, _ = placed(model, cards, context, GIB)
-    spare = need - model["memory"]["mlp"] <= sum(free_vram(c) - GIB for c in cards)         # else only the pause frees memory
-    out.append({"id": "roomy", "title": "Leave room for other programs", "spare": spare, "fit": out[0]["fit"],
+    roomy = fit(model, report, keep=GIB)
+    spare = roomy["fit"] != NO                              # else only the pause frees memory
+    out.append({"id": "roomy", "title": "Leave room for other programs", "spare": spare, "fit": roomy if spare else out[0]["fit"],
                 "settings": {**base, **({"vram-reserve-mib": 1024} if spare else {}), "idle-unload": 600}})
     return out
 
