@@ -5817,6 +5817,7 @@ int OldGpuQwen4Runtime::run(std::unique_ptr<OldGpuQwen4Runtime> next, int64_t vr
         constexpr double kRows = static_cast<double>(kSplitChunkRows);
         cut_ = split_layer({first.room, first.speed / kRows, first.link}, {second.room, second.speed / kRows, second.link});
         hi_ = next->lo_ = cut_.first;
+        two_cards_ = "split:" + std::to_string(cut_.first) + "/" + std::to_string(gm_.n_layers);
         // the cut, which also says where each expert lies while decoding, does not go by the longer chunks
         if (core::longer_chunks_pay(cut_, o_.max_context, kSplitChunkRows, kSplitUploadRows, kPieceRows)) split_rows_ = next->split_rows_ = kSplitUploadRows;
         basalt::log::info("basalt generate", "layers below %lld on CUDA%d, the others on CUDA%d (a layer and prompt token takes %.1f and %.1f us, links %.1f and %.1f GB/s)", static_cast<long long>(hi_), dev_index_, next->dev_index_,

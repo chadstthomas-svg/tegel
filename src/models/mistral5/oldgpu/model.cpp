@@ -285,6 +285,8 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         }
     }
     chunk_ = s.chunk;
+    if (split) two_cards_ = "split:" + std::to_string(g.blocks[static_cast<size_t>(s.last)].moe) + "/" + std::to_string(g.n_moe);
+    else if (helper) two_cards_ = "peer";
     if (req.hold_checkpoints) {
         const core::OnDevice on(s.device);
         req.hold_checkpoints(static_cast<uint64_t>(g.gdp_layers()) * state_layout(g.gdp).block() * sizeof(float), context_);

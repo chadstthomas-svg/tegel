@@ -197,6 +197,8 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         stages_.clear(), second_.reset(), first_.reset();
     }
     const bool split = way == Way::Split;
+    if (split) two_cards_ = "split:" + std::to_string(cut) + "/" + std::to_string(g.n_layers);
+    else if (way == Way::Helper) two_cards_ = "peer";
     if (choose) basalt::log::info("basalt inkling2", "gpu-mode auto: %s%s%s", names[static_cast<int>(way)], why.empty() ? "" : ": ", why.c_str());
     else if (split) basalt::log::info("basalt inkling2", "layers below %d on card %d, the others on card %d%s%s", cut, cards[0].device, cards[1].device, why.empty() ? "" : ": ", why.c_str());
     for (const Stage* t : stages_) {

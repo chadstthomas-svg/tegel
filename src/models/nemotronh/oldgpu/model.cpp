@@ -72,6 +72,9 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         const std::vector<model::GpuCards::Card>& c = req.gpus.cards;
         const double share = req.gpus.given.size() == 2 ? req.gpus.given[0] : static_cast<double>(c[0].free) / static_cast<double>(c[0].free + c[1].free);
         s.last = cut_layers(g, share);
+        int moe = 0;
+        for (int l = 0; l < s.last; ++l) moe += g.kind(l) == 'E';
+        two_cards_ = "split:" + std::to_string(moe) + "/" + std::to_string(g.moe_layers());
         // the card without the last layers has nothing to do when the logits are due: it takes the output matrix's last rows
         s.head_rows = HeadPart::first(g.n_vocab);
         head_rest_ = std::make_unique<HeadPart>();   // before the stage counts the card's free memory
