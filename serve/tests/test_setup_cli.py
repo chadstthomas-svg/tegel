@@ -132,7 +132,7 @@ def test_a_model_with_short_chats_only_is_asked_for_once(pc, monkeypatch, capsys
     from serve.tests.test_setup import table
     entry = table.load()[0]
     monkeypatch.setattr(table, "fit", lambda *a, fit=table.fit, **k: {**fit(*a, **k), **({} if k.get("context") else {
-        "fit": table.SHORT, "verdict": "short", "context": 24576, "wanted": 131072, "slower": None})})
+        "fit": table.POOR, "verdict": "short", "context": 24576, "wanted": 131072, "slower": None})})
     said = []
 
     def answer(question, answers=iter(["2", "", "2", "y", "", "", "", "", "n"])):

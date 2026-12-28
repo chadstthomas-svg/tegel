@@ -106,12 +106,14 @@ def test_what_fits_and_what_does_not():
     chat = "for a chat of 128K tokens"
     assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "5.3 GB VRAM, 19 GB RAM", "Fits")
     assert fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13)) == (table.SLOW, "5.3 GB VRAM, 19 GB RAM", "Slower: 6.2 GB are read from the SSD")
-    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "7.4 GB VRAM, 14 GB RAM",
-                                                           "Slower: 7.4 GB run from RAM. This is close to the limit: the start will tell for certain")
+    close = "This is close to the limit: the start will tell for certain"
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.POOR, "7.4 GB VRAM, 14 GB RAM", f"Very slow here. {close}")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(G1080))[2] == f"Very slow here: about 3 tok/s, measured on a GTX 1080. {close}"
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, R2070)) == (table.SLOW, "15 GB VRAM, 7.8 GB RAM", "Slower: 1.3 GB run from RAM")
     assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
     assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
     assert fit("inkling2/IQ4_NL", report(R3070))[2] == "Slower: a full chat leaves no room for experts on the card, so the CPU computes them"
-    assert [fit("inkling2/IQ4_NL", report(*c))[0] for c in ((R3070, R2070), (G1660,))] == [table.GOOD, table.SHORT]
+    assert [fit("inkling2/IQ4_NL", report(*c))[0] for c in ((R3070, R2070), (G1660,))] == [table.GOOD, table.POOR]
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", f"Does not fit: needs 15 GB RAM {chat}, 6.0 GB are free")
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
 
@@ -119,15 +121,33 @@ def test_what_fits_and_what_does_not():
 def test_a_model_that_runs_only_with_short_chats_is_offered_and_not_recommended():
     big, pc = by_id("qwen38-27b/UD-IQ3_XXS"), report(R3070)
     f = table.fit(big, pc)
-    assert f["fit"] == table.SHORT and table.preselected([(big, f)]) == (big, False)
+    assert f["fit"] == table.POOR and table.preselected([(big, f)]) == (big, False)
     assert table.SHORTEST <= f["context"] < f["wanted"] == table.CONTEXT and f["context"] % table.STEP == 0
     assert table.fit(big, pc, context=f["context"])["fit"] != table.NO == table.fit(big, pc, context=f["context"] + table.STEP)["fit"]
     said = words.verdict(f)
-    assert said.startswith(f"Not recommended: a chat of 128K tokens does not fit, {f['context'] >> 10}K does. Slower: ") and "run from RAM" in said
+    assert said.startswith(f"Not recommended: a chat of 128K tokens does not fit, {f['context'] >> 10}K does. Very slow here")
     presets = table.presets(big, pc)
     assert [p["id"] for p in presets] == ["recommended", "roomy"] and {p["settings"]["max-context"] for p in presets} == {f["context"]}
     assert presets[0]["title"] == "The longest chat that fits" and "vram-reserve-mib" not in presets[1]["settings"]
+    advice = words.against("Qwen3.8-27B", f)
+    assert f"only with chats of up to {f['context'] >> 10}K tokens" in advice and "GB of it run from RAM, and it writes very slowly." in advice
     assert table.fit(by_id("qwen38-27b/UD-Q3_K_XL"), report(G1660))["fit"] == table.NO                     # not even a short one
+
+
+def test_a_model_that_would_crawl_is_advised_against_with_one_that_fits(tmp_path):
+    def rows(*cards):
+        s = guided.Setup("no-engine", tmp_path / "models", tmp_path / "c.json")
+        s.report, s.state, s._disk_free = report(*cards), "choose", lambda: 10**12
+        view = s.view()
+        return view["basis"], {m["name"]: m["sizes"][0] for m in view["models"]}
+    basis, one = rows(G1080)
+    muse = one["Muse Glimmer 1.5"]
+    assert "both cards" not in basis and muse["fit"] == table.POOR and one["Qwen4-35B-A3B"]["ask"] == ""
+    assert muse["ask"].endswith("writes very slowly, about 3 tok/s, measured on a GTX 1080. Qwen4-35B-A3B fits this PC.")
+    basis, two = rows(R3070, R2070)
+    assert basis.endswith("VRAM is that of both cards together.") and two["Muse Glimmer 1.5"]["fit"] == table.SLOW
+    texts = [words.preset(p) for p in table.presets(by_id("qwen4/UD-IQ4_XS"), report(R3070, R2070))]
+    assert [("over both cards" in t) for t in texts] == [True, False, False]
 
 
 def test_a_chat_counts_in_the_format_that_the_program_takes():

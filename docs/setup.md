@@ -46,14 +46,18 @@ chosen; setup then asks once and sets that limit.
 
 The numbers are calculated from the sizes of the model's parts, for a chat of 128K tokens, or for the model's longest one if that is shorter:
 
-- **VRAM:** the model without its experts, the conversation, and the program's buffers. VRAM beyond that holds experts, and RAM then needs
-  less. If the conversation of Qwen4-35B-A3B or Qwen3.8-Flash-Next does not fit, [it lies in RAM](oldgpu/LONG_CONTEXT.md), and the numbers show it there.
+- **VRAM:** the model without its experts, the conversation, and the program's buffers; with two cards, on both together. VRAM beyond
+  that holds experts, and RAM then needs less. If the conversation of Qwen4-35B-A3B or Qwen3.8-Flash-Next does not fit, [it lies in RAM](oldgpu/LONG_CONTEXT.md), and the numbers show it there.
 - **RAM:** the experts that are not in VRAM, and 4 GB beside them: 2 GB for the program and 2 GB that it leaves free. It is compared with what
   is free now, so closing other programs can change the answer.
 - **Slower: ... read from the SSD:** the experts do not all fit in RAM, and the missing ones are read when they are needed.
 - **Slower: ... leaves no room for experts:** a chat that fills `max-context` takes the VRAM that would hold them, and the CPU computes them.
   In [Inkling 2 Mini](oldgpu/INKLING2.md#kv) the chat grows into that VRAM, so a short one still has them.
 - **Slower: ... run from RAM:** a model without experts does not fit in VRAM, and a part of its layers is computed from RAM.
+- **Very slow here:** more than a third of such a model runs from RAM. Setup advises against it, names a model that fits, and sets it up if you
+  say so. The speed stands there if it was measured on such a card: Muse Glimmer 1.5 GSQ-RCO-IQ3_S on a GTX 1080 wrote 3.1 to 3.7 tok/s and read
+  149 to 172 (prompts of 2,048 and 8,192 tokens, 64 written, `max-context` 16,896, with and without its drafter, one run each, 28 December 2026,
+  commit ec3e3d813). With a longer `max-context` more of it lies in RAM.
 - **Not recommended: ... does not fit, ... does:** the file runs only with chats of up to the second length, and the numbers are for that one.
 - **Does not fit:** even that is not enough, and the size cannot be chosen. About 0.6 GB of each card count as taken by the driver and a desktop.
 
