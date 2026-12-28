@@ -172,10 +172,9 @@ def test_a_model_is_named_by_its_alias_or_file():
 def test_a_start_is_timed_with_the_text_of_the_use(tmp_path, monkeypatch):
     asked, given = [], {}
 
-    class Server:
-        base = ""
-
-        def __init__(self, _engine, words, _log, _say):
+    class Server(bench.OwnServer):
+        def __init__(self, engine, words, log, tell):
+            super().__init__(engine, words, log, tell)
             given.update(json.loads(Path(words[1]).read_text()), words=words)
 
         def __enter__(self):

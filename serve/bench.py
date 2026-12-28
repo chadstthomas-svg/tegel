@@ -136,8 +136,8 @@ class OwnServer:
     """`tegel serve` on a free port, for as long as the `with` block runs. It is no part of the terminal's process group, so
     Ctrl+C reaches the client first and the server ends after it; it also ends when this process does."""
 
-    def __init__(self, engine_bin: str, words: list[str], log: Path):
-        self.log, port = log, free_port()
+    def __init__(self, engine_bin: str, words: list[str], log: Path, tell=say):
+        self.log, self.tell, port = log, tell, free_port()
         self.base = f"http://127.0.0.1:{port}"
         self.command = [engine_bin, "serve", *words, "--host", "127.0.0.1", "--port", str(port), "--python", sys.executable]
 
@@ -156,19 +156,19 @@ class OwnServer:
 
     def wait_loaded(self) -> None:
         start = said = time.monotonic()
-        say("starting the server and loading the model")
+        self.tell("starting the server and loading the model")
         while True:
             if self.proc.poll() is not None:
                 lines = self.log.read_text(encoding="utf-8", errors="replace").splitlines()[-LOG_TAIL:]
                 raise BenchError("the server did not start. Its last lines:\n  " + "\n  ".join(lines))
             health = get(self.base, "/health") or {}
             if health.get("loaded") and not health.get("loading"):
-                say(f"loaded after {time.monotonic() - start:.0f} s")
+                self.tell(f"loaded after {time.monotonic() - start:.0f} s")
                 return
             if time.monotonic() - said >= 10:
                 said = time.monotonic()
                 percent = health.get("percent")
-                say(f"loading{f', {percent:.0f} %' if isinstance(percent, (int, float)) else ''}")
+                self.tell(f"loading{f', {percent:.0f} %' if isinstance(percent, (int, float)) else ''}")
             time.sleep(0.3)
 
     def stop(self) -> None:
