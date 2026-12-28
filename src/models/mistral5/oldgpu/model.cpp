@@ -297,9 +297,10 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         stages_.push_back(&second_->stage);
     }
     for (const Stage* t : stages_)
-        basalt::log::info("basalt mistral5", "card %d: %d blocks, experts: %lld of %lld in VRAM (%.2f GiB), %.2f GiB held in RAM, context %lld, %s KV %.2f GiB, %lld of the experts' places lent to prompt chunks over %d tokens",
+        basalt::log::info("basalt mistral5", "card %d: %d blocks, experts: %lld of %lld in VRAM (%.2f GiB), %.2f GiB held in RAM, context %lld, %s KV %.2f of %.2f GiB, %lld of the experts' places lent to prompt chunks over %d tokens",
                           t->device(), t->blocks(), static_cast<long long>(t->experts().slots()), static_cast<long long>(t->experts().total()),
-                          static_cast<double>(t->experts().bytes()) / kGiB, static_cast<double>(t->experts().held_bytes()) / kGiB, static_cast<long long>(context_), t->fp8_kv() ? "fp8" : "fp16", static_cast<double>(t->kv_bytes()) / kGiB,
+                          static_cast<double>(t->experts().bytes()) / kGiB, static_cast<double>(t->experts().held_bytes()) / kGiB, static_cast<long long>(context_), t->fp8_kv() ? "fp8" : "fp16",
+                          static_cast<double>(t->kv_bytes()) / kGiB, static_cast<double>(t->most_kv_bytes()) / kGiB,
                           static_cast<long long>(t->experts().lendable()), Stage::kPiece);
     if (helper)
         for (const auto& side : first_->experts().sides())
@@ -317,13 +318,26 @@ model::Result Model::attach(const model::LoadRequest&, std::vector<std::unique_p
 bool Model::reset() {
     std::string dropped;   // a failed prompt's state goes with it
     if (second_) (void) second_->settle(dropped);
-    pos_ = last_rows_ = decoded_ = 0;
+    pos_ = read_to_ = last_rows_ = decoded_ = 0;
     for (Stage* s : stages_)
         if (!s->reset(err_)) return false;
     return true;
 }
 
+bool Model::hold_kv(int64_t positions, bool give_back) {
+    refused_ = false;
+    for (Stage* s : stages_) {
+        if (!s->moves_kv(positions, give_back)) continue;
+        if (!settle() || !s->hold_kv(positions, give_back, refused_, err_)) return false;   // a card before it may keep the cells it has grown
+    }
+    return true;
+}
+
 bool Model::feed(const int32_t* tokens, int n, bool prompt) {
+    if (!prompt) read_to_ = 0;
+    written_ = prompt ? 0 : written_ + n;
+    refused_ = false;
+    if (n > 0 && pos_ + n <= context_ && !hold_kv(std::min(std::max(pos_ + n, read_to_), context_), written_ >= kLongAnswer)) return aside_next_ = -1, false;
     last_rows_ = decoded_ = 0;
     if (!advance(tokens, n, prompt)) {
         aside_next_ = -1;

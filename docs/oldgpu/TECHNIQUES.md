@@ -41,7 +41,7 @@ The last two are dense: they have no experts.
 | [32 BF16 products on tensor cores](#32-bf16-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
-| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | **COULD** | - | - |
+| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | yes | **COULD** | **COULD** | - | - |
 | [20 K/V in RAM](#20-kv-in-ram-and-in-int8) | yes | yes (f) | **COULD** | - | - | - | - |
 | [20 K/V in INT8](#20-kv-in-ram-and-in-int8) | yes | yes | **COULD** | **COULD** | **COULD** | **COULD** | **COULD** |
 | [21 Park chats in RAM](#21-park-chats-in-ram) | yes | yes | yes | yes | yes | **COULD** | **COULD** |
@@ -382,7 +382,8 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Where:** `core::PooledKv`, `core::KvReservoir`, used in Qwen4's runtime only.
 - **Measured:** Qwen4, context 131,072: GTX 1080 Ti 3,296 to 5,043 experts at the start, 49.6 to 51.6 tok/s. Two cards 91.9 and 93.0 to 95.2 and 95.6
   tok/s (79fe2b438, 6629b6519). Same bits.
-- **Gap, NemoChonk:** 9,248 bytes a token, 350 expert places at 128K. About 5 % in writing there (calculated).
+- **NemoChonk:** its attention rows and the indexer's, 9,248 bytes a token in fp16, 5,280 in fp8. Same bits. Its speed is not measured yet. With a helper at
+  a context of 262,144 the main card holds almost no experts whose places the K/V could use, and has all of it from the start.
 
 ### 20 K/V in RAM and in INT8
 - **K/V in RAM:** pays only where attention reads a few chosen blocks of the past: Qwen4, Flash-Next, NemoChonk. Full attention reads every cell for
