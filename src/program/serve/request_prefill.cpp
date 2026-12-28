@@ -69,6 +69,15 @@ Flow Request::read_prompt() {
                   ? root_boundary(ids, turn_at, runtime_.o.turn_token, runtime_.o.reply_role_token, runtime_.o.prompt_cache_root,
                                   runtime_.o.system_role_token)
                   : -1;
+    if (root_at > 0 && read_from == 0) {   // how much a changing word early in the system prompt costs
+        int64_t common = 0;
+        runtime_.conversations->each_live_ids(runtime_.cvec_cached, [&](const std::vector<int32_t>& kept) {
+            const size_t most = std::min(kept.size(), (size_t) root_at);
+            common = std::max<int64_t>(common, std::mismatch(kept.begin(), kept.begin() + (std::ptrdiff_t) most, ids.begin()).first - kept.begin());
+        });
+        basalt::log::info("basalt serve", "chat: a system prompt of %lld tokens is read, the first %lld of them as in a chat kept in RAM",
+                          (long long) root_at, (long long) common);
+    }
     // A prompt with pictures also stops right after the last picture's rows before the new turn: another question
     // about the same pictures (a new chat, or the turn asked again) then finds them read, in a checkpoint that
     // ends where the question begins.

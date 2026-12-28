@@ -338,7 +338,7 @@ void Runtime::shed_if_low() {
     if (conversations) {
         // the longest parked first, and no more of them than bring the RAM back above the floor a park leaves
         const size_t held = conversations->bytes();
-        conversations->limit_reuse(0);
+        conversations->drop_retained();
         size_t to_disk = 0;
         const size_t left = conversations->evict_until_fits(
             [&] {
@@ -354,6 +354,7 @@ void Runtime::shed_if_low() {
                         disk.put(std::move(sc), disk_queue_cap()))
                         ++to_disk;
             });
+        if (conversations->size() == 0) conversations->set_origin(nullptr);
         const size_t freed = held - std::min(held, conversations->bytes());
         if (freed > 0)
             basalt::log::info("basalt serve", "RAM guard: %zu parked conversations (%zu MiB) leave RAM, %zu of them "
