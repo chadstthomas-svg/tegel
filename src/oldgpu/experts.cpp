@@ -3,6 +3,7 @@
 
 #include "backend/common/cpu_expert_run.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/kernels/cpu/cpu_quota.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/memory.hpp"
@@ -626,6 +627,7 @@ std::vector<ExpertCard::Stay> RoutedExperts::stay(const ExpertSide& side, int la
 }
 
 bool RoutedExperts::run(const Call& c, std::string& err) {
+    core::progress_beat();   // a layer's routing is here: a long chunk from slow RAM or a slow drive is no stall
     const int pairs = c.rows * k_;
     std::vector<int> group_of(static_cast<size_t>(n_expert_), -1);
     std::vector<Group> all;
