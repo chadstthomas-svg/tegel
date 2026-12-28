@@ -9,7 +9,7 @@ target_include_directories(tegel_oldgpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/inclu
 target_link_libraries(tegel_oldgpu PUBLIC tegel_ram_experts tegel_rows basalt_backend_common mmq tiers core platform ${_gpu_runtime_target})
 set_target_properties(tegel_oldgpu PROPERTIES TEGEL_KEEP_PROFILE_ARCHS TRUE CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 if(BUILD_TESTING)
-  foreach(t dense_parity hybrid_parity mxfp4_columns_parity q4_columns_parity q8_columns_parity q8_window_parity experts_test kernels_test top_logits_test head_part_test)
+  foreach(t dense_parity hybrid_parity mxfp4_columns_parity q4_columns_parity q8_columns_parity q8_window_parity experts_test kernels_test top_logits_test head_part_test dflash2_test)
     add_executable(oldgpu_${t} tests/oldgpu/${t}.cpp)
     target_link_libraries(oldgpu_${t} PRIVATE tegel_oldgpu)
     basalt_gpu_test(MUST_RUN NAME oldgpu_${t} COMMAND oldgpu_${t})

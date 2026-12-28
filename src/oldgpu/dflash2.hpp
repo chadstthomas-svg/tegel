@@ -83,6 +83,7 @@ public:
     int64_t cells() const { return layers_.front().kv.cap; }
 
 private:
+    friend struct Dflash2Test;            // tests/oldgpu/dflash2_test.cpp
     struct Layer {
         std::vector<Matrix> qkv, gate_up;     ///< products over the same rows, their outputs side by side
         std::vector<int64_t> qkv_at, gate_up_at;
