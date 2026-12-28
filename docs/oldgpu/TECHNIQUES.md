@@ -440,6 +440,32 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Gaps:** a pack with a drafter is refused for Flash-Next. NemoChonk's release has a draft block, its GGUF does not. Inkling's drafter runs only on
   newer cards; on one 8 GB card a loss is calculated. Nemotron's pack has none.
 - **Part of the output matrix:** a draft needs only frequent tokens. 27B reads the first 65,536 rows, Qwen4 a list. Muse's drafter reads all 202,048.
+- **A block drafter for Qwen4 (DFlash 2):** `--mtp FILE` also takes a block drafter as a pack of its own (0.42 GB; 224 MiB on the card with the
+  head, its selector's codebooks stay in RAM). Code: `src/oldgpu/dflash2.*` (shared with Muse), `oldgpu_block_pack.*` and `block_*` in Qwen4's runtime.
+  The text is plain decode's. RTX 2070 SUPER alone, UD-IQ4_XS, prompts of 2,078 to 2,244 tokens, 256 written, two starts a side in the order A B B A
+  (dd4e259d5): code 79.1 to 103.1 tok/s, chat 80.4 to 87.5, a story 81.9 to 79.5; the second turn of each chat 77.9 to 105.8, 80.3 to 93.5, 83.8 to 81.1.
+  With the RTX 3070: code 98.7 to 134.6, chat 98.8 to 111.1, the story 98.6 to 93.0 and 99.6 to 98.8 in its second turn. The drafter takes the
+  place of 166 of 2,846 experts on the single card.
+- **A drafter that rests.** On a story half of the drafts are kept, which does not pay, and the policy kept drafting: its rule was "not slower than
+  plain rounds", and the windows' times vary by more than the difference. A model can now hand the policy a gain (`ModelSession::draft_gain`, Qwen4
+  with a block drafter: 3 %): drafting goes on only when it beats plain rounds by that much. Plain rounds are then timed before the first draft and
+  again every 512 rounds, a drafting phase is judged by all its rounds (the running rate of the last few says "gains" after a patch of kept
+  drafts), a probe ends after half its rounds when it is below nine tenths of plain, and a reply's first rounds are watched: a chat that turns
+  from code to a story stops drafting there. A model that hands in nothing has the old rule. While the drafter rests, the rows of written
+  tokens wait on the card and join its context in one pass before the next draft (`Dflash2::Setup::hold`), so a resting drafter costs the experts
+  it displaced and little else. RTX 3070 with RTX 2070 SUPER, as above but five chats (3c3ee52a6): the story from 0.944 and 0.991 of plain to 0.984
+  and 0.992, a second story 0.996 and 0.991, code 1.371 and 1.449 (was 1.364 and 1.439), chat 1.153 and 1.198 (was 1.125 and 1.214).
+- **A new token's head row comes from the card.** The drafter's listed head takes in the row of every token that enters the context. Read from the
+  pack, it waits for the drive where RAM is short (a prompt of 2,104 tokens: 5.8 s instead of 2.3 on a PC with 31 GB), and as a copy it waits behind
+  the experts on their way. The output matrix on the card has the same row: one launch copies it.
+- **No small copy to the card while experts are on their way.** The block's 64 KB of embeddings took 4.3 ms as a copy: it waited behind the experts
+  that the tier sends over the link. Read in place from page-locked memory by a kernel they take 0.05 ms, and a draft 2.6 ms instead of 8.4 (same card).
+- **What a window's further row costs** (Qwen4, RTX 2070 SUPER, 2,048 tokens before, every draft right, synced after each stage, ms a window of 1, 2,
+  3, 4 rows): experts 5.2, 9.1, 12.4, 15.9; recurrence 3.3, 4.0, 5.3, 6.1; hyper-connections 2.4, 3.9, 4.6, 4.9; attention 1.5, 2.0, 2.5, 2.9; router
+  1.6, 1.9, 2.2, 2.4; head 1.1, 1.4, 1.8, 2.2; all 15.4, 22.7, 29.3, 35.3. A further row costs 6 to 7 ms of a plain token's 15.4, and more than half of
+  that is its experts, of which 72 % are in RAM there. GTX 1080, 2,243 tokens before, the same way: experts 5.7, 9.6, 13.1, 17.0; recurrence 5.9, 8.5,
+  9.9, 12.1; hyper-connections 4.3, 5.5, 6.5, 7.7; attention 2.8, 3.9, 4.8, 5.6; router 2.0, 2.8, 3.2, 3.8; head 1.9, 2.7, 3.5, 4.5; all 23.0, 33.4,
+  41.5, 51.3. There too a further row is experts first (3.8 ms of 9.4), then the recurrence (2.1).
 
 ## Disk, RAM and CPU
 
@@ -501,6 +527,7 @@ it. The CPU's experts in 3 use AVX2 at most.
 | Qwen4's GDN recurrence on a second stream beside the gate's product (prompt pieces of 512 rows) | same bits; RTX 2070 SUPER 2,915 -> 3,091 us a piece, RTX 3070 1,851 -> 1,978 us | likely: the recurrence's few warps lose their turns to the product's on the same SM |
 | A tile of 128 x 128 for the FP16 tensor-core product (`weights_mma_kernel`), rows in cache-sized groups | same bits; 8192 x 2048 with 512 rows: RTX 2070 SUPER nothing beyond its drift (815 to 882 us), RTX 3070 608 -> 547 us but 256 x 8192 346 -> 1,500 us | not traced |
 | Qwen4's hyper-connection products as cuBLAS FP16 GEMMs on RTX 20 | 8,192 tokens: 0.540 against 0.541 ms a token; KLD -0.0015 ± 0.0007 against 16-bit rows | the FP32 to FP16 copy of the rows (43 us) and a dequantized copy for each read ate what cuBLAS won (74 + 114 us against 162 + 186); its sums depend on the row count; the own kernels of 31 came of it |
+| Qwen4's block drafter gives the further drafts of its last block while the text follows it, instead of a new block each window | RTX 2070 SUPER, 128 tokens after 1,610 to 1,846, one start each: code 102.6 to 100.8 tok/s, chat 83.4 to 83.7, story 75.3 to 76.8 | a block's later drafts are kept less often than a new block's first ones, and a draft costs only 2.6 ms |
 | One launch for the three steps of a shared expert | 13.3 to 20.8 us, RTX 3070 | not traced |
 | Hyper-connections read in one launch on GTX 10 | 1 to 2 % slower | RTX cards do use it |
 | CPU share limit raised from 512 to 1,024 pairs | no change (f231390a3) | not traced |

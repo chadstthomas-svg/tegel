@@ -94,7 +94,7 @@ std::vector<double> attended(const std::vector<float>& q, const std::vector<floa
     std::vector<double> out(static_cast<size_t>(rows) * heads * D);
     for (int r = 0; r < rows; ++r)
         for (size_t h = 0; h < heads; ++h) {
-            const int64_t pos = a.pos0 + r, lo = std::max<int64_t>(0, a.sh.window ? pos - a.sh.window + 1 : 0), hi = a.last >= 0 ? a.last : pos;
+            const int64_t pos = a.pos0 + r, lo = std::max<int64_t>(a.first, a.sh.window ? pos - a.sh.window + 1 : 0), hi = a.last >= 0 ? a.last : pos;
             const size_t at = (static_cast<size_t>(r) * heads + h) * D, kv = h / (heads / kvs);
             std::vector<double> s;
             double top = -INFINITY, sum = 0;
@@ -116,16 +116,19 @@ std::vector<double> attended(const std::vector<float>& q, const std::vector<floa
 
 struct Case {
     const char* name;
-    LayerShape sh;
+    oldgpu::LayerShape sh;
     int64_t cap;
     bool block;      ///< a drafter's: weighted norms, no gate, every row sees the whole block
+    bool causal = false;   ///< or the block's rows up to its own, and no key of the context's first positions
 };
 
 void attention(const Case& c, int64_t positions, int rows) {
     const size_t heads = static_cast<size_t>(c.sh.n_head), kvs = static_cast<size_t>(c.sh.n_kv), R = static_cast<size_t>(rows);
     constexpr double kBase = 5e5;
-    std::vector<float> lo(rope_lo_floats(D)), hi(rope_hi_floats(D, positions + rows));
-    rope_tables(D, D / 2, kBase, positions + rows, lo.data(), hi.data());
+    std::vector<float> lo(rope_lo_floats(D)), hi(rope_hi_floats(D, positions + rows)), lo_model(lo.size()), hi_model(hi.size());
+    basalt::oldgpu::gqa::rope_tables(D, D / 2, kBase, positions + rows, lo.data(), hi.data());
+    rope_tables(D, D / 2, kBase, positions + rows, lo_model.data(), hi_model.data());
+    expect(lo == lo_model && hi == hi_model, std::string(c.name) + ": the rotary tables have the bits of the model's own");
     Dev<float> lo_d(lo), hi_d(hi);
     const auto weight = normal(D, 0.2f);
     Dev<float> weight_d(weight);
@@ -168,7 +171,8 @@ void attention(const Case& c, int64_t positions, int rows) {
 
     oldgpu::Attend a;
     a.q = qo.p, a.pos0 = positions, a.sh = c.sh, a.kv = p.kv, a.gate = c.block ? nullptr : gd.p;
-    if (c.block) a.last = positions + rows - 1;
+    if (c.block && !c.causal) a.last = positions + rows - 1;
+    if (c.causal) a.first = positions / 2;
     const int seen = std::min(rows, 16);
     const auto want = attended(ready, c.block ? nullptr : &gate, cells_k, cells_v, a, seen);
     Dev<float> out(R * heads * D), one(heads * D);
@@ -256,13 +260,15 @@ int main() {
         cudaSetDevice(d);
         std::printf("%s\n", prop.name);
         rng.seed(7);
-        LayerShape window, global, block;
+        oldgpu::LayerShape window, global, block, eight;
         window.n_head = global.n_head = block.n_head = 32, window.n_kv = global.n_kv = 2, block.n_kv = 8;
-        window.window = block.window = 2048, window.rot = block.rot = 64;
+        eight.n_head = 16, eight.n_kv = 2;
+        window.window = block.window = eight.window = 2048, window.rot = block.rot = eight.rot = 64;
         attention({"window", window, 4096, false}, 5000, 512);
         attention({"window, first rows", window, 4096, false}, 0, 130);
         attention({"global", global, 8192, false}, 6000, 512);
         attention({"drafter", block, 2560, true}, 5000, 16);
+        attention({"drafter, eight query heads a key head, causal", eight, 4096, true, true}, 3000, 8);
         picks();
         convolution();
     }
