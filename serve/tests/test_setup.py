@@ -189,6 +189,12 @@ def test_what_the_program_does_not_run_is_not_offered():
     assert not table.runs(by_id("nemochonk/UD-Q4_K_XL"), {**rep, "expert_types": [["Q8_0"], ["NVFP4"]]})
 
 
+def test_a_replaced_file_of_a_size_gets_a_pack_and_a_place_of_its_own():
+    new, old = by_id("qwen4/UD-Q6_K"), "Qwen4-35B-A3B-UD-Q6_K.basalt"
+    assert new["pack"] != old == table.pack_name(new["source"]["files"][0]["path"]) and all(f["to"] != f["path"] for f in new["source"]["files"])
+    assert old not in {m["pack"] for m in table.load()}
+
+
 def test_the_size_to_recommend():
     def pick(rep, name="qwen4", disk=10**12):
         sizes = [(m, table.fit(m, rep, 2 * table.download_bytes(m), disk)) for m in table.load() if m["model"] == name]
