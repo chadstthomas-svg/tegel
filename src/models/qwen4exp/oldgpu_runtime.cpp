@@ -5765,6 +5765,15 @@ core::LayerCut OldGpuQwen4Runtime::split_layer(core::CutCard here, core::CutCard
     count_dense(dense, head);
     for (size_t l = 0; l < layers.size(); ++l)
         layers[l] = {dense[l], static_cast<double>(expert_layers_[l].blob_bytes) * static_cast<double>(gm_.n_expert)};
+    // the K/V of the whole context, unless --kv-resident keeps it in RAM: it takes experts' places as a chat grows
+    const QsaKvMode kv = o_.kv == "int8" ? QsaKvMode::INT8 : QsaKvMode::F16;
+    for (int64_t l = gm_.qsa_interval - 1; o_.kv_resident <= 0 && l < gm_.n_layers; l += gm_.qsa_interval)
+        layers[static_cast<size_t>(l)].grows = static_cast<double>(History::bytes(qsa_shape(), kv, o_.max_context));
+    constexpr double kOwn = 1073741824.0;   // about what a card takes beside all that: the kernels, the stages' buffers, the recurrent states and their copy
+    uint64_t largest = 0;
+    for (const ExpertLayoutRow& ex : expert_layers_) largest = std::max(largest, ex.blob_bytes);
+    here.keeps = there.keeps = static_cast<double>(static_cast<uint64_t>(std::max(0, o_.vram_reserve_mib)) << 20) + kOwn +
+                               static_cast<double>(chunk_buffers(nullptr, kSplitChunkRows + kPieceRows, kStreamParts).bytes + static_cast<uint64_t>(kStreamParts * kStreamBlobs) * largest);
     if (const auto w = meta_tensors_.find("output.weight"); w != meta_tensors_.end())
         head_here = static_cast<double>(head_rows_ * w->second.row_bytes);
     here.room -= head_here;
