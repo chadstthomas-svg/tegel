@@ -254,6 +254,10 @@ Stage::ChunkRows Stage::rows_at(const Geometry& g, uint8_t* at, int rows) {
     return c;
 }
 Stage::ChunkRows Stage::chunk_rows(uint8_t* at, int rows) const { return rows_at(g_, at, rows); }
+uint64_t Stage::kv_array_bytes(const Geometry& g, Kv kv, int64_t context) {
+    constexpr uint64_t kPage = backend::WeightMemory::kPage;
+    return (static_cast<uint64_t>(context + basalt::oldgpu::kKvPast) * kv_cell_bytes(kv, g.n_head_kv) + kPage - 1) / kPage * kPage;
+}
 uint64_t Stage::chunk_bytes(const Geometry& g, int rows) { return rows_at(g, nullptr, rows).bytes; }
 
 void Stage::use_rows(const ChunkRows& c) {
@@ -321,18 +325,20 @@ bool Stage::open(const Setup& s, std::string& err) {
     size_t room = 0, all = 0;
     if (!good(cudaMemGetInfo(&room, &all), "free memory", err)) return false;
     const int own = std::min(kPiece, s_.chunk);
-    const auto needs = [&](int rows, int parts) {
+    const uint64_t whole = kv_.growth(kv_positions_);
+    const auto needs = [&](int rows, int parts, uint64_t grown) {
         e.ring = parts, e.max_rows = rows, e.own_rows = own, e.lent_bytes = rows > own ? chunk_rows(nullptr, rows).bytes : 0, e.full_chunks = s.context > rows;
-        return chunk_rows(nullptr, own).bytes + backend::WeightMemory::kBlock + RoutedExperts::bytes(e, 0) + e.later_bytes + kv_.growth(kv_positions_) + kRounding + s.keep_free;
+        return chunk_rows(nullptr, own).bytes + backend::WeightMemory::kBlock + RoutedExperts::bytes(e, 0) + e.later_bytes + grown + kRounding + s.keep_free;
     };
     constexpr int kLeast = RoutedExperts::kRing / 2;
     const basalt::oldgpu::ChunkFit fit =
-        basalt::oldgpu::chunk_to_fit(s_.chunk, kPiece, {RoutedExperts::kLongRing, RoutedExperts::kRing, kLeast}, [&](int rows, int parts) { return needs(rows, parts) <= room; });
+        basalt::oldgpu::chunk_to_fit(s_.chunk, kPiece, {RoutedExperts::kLongRing, RoutedExperts::kRing, kLeast}, [&](int rows, int parts) { return needs(rows, parts, whole) <= room; });
     if (fit.rows > 0) s_.chunk = fit.rows;
-    if (const uint64_t need = fit.rows > 0 ? needs(fit.rows, fit.parts) : needs(own, kLeast); need > room) {
-        const uint64_t past = need - room, grown = kv_.growth(kv_positions_), cell = std::max<uint64_t>(1, kv_.position_bytes());
-        const int64_t fits = grown > past ? static_cast<int64_t>((grown - past) / cell / basalt::oldgpu::kKvStep) * basalt::oldgpu::kKvStep : 0;
-        const bool int8 = s.kv == Kv::Fp16 && grown - grown * kv_cell_bytes(Kv::Int8, 1) / kv_cell_bytes(Kv::Fp16, 1) >= past;
+    if (const uint64_t need = fit.rows > 0 ? needs(fit.rows, fit.parts, whole) : needs(own, kLeast, whole); need > room) {
+        // what the message names is counted as this start was
+        const uint64_t past = need - room;
+        const int64_t fits = basalt::oldgpu::largest_to_fit(basalt::oldgpu::kKvStep, s.context, [&](int64_t context) { return needs(own, kLeast, kv_.growth(context + basalt::oldgpu::kKvPast)) <= room; });
+        const bool int8 = s.kv == Kv::Fp16 && needs(own, kLeast, 2 * full_cells().size() * kv_array_bytes(g_, Kv::Int8, s.context)) <= room;
         return err = "card " + std::to_string(s.device) + " lacks " + std::to_string((past + (1u << 20) - 1) >> 20) + " MiB for the K/V of " + std::to_string(s.context) + " tokens (" +
                      std::to_string(most_kv_bytes() >> 20) + " MiB)" + (fits > 0 ? ": --max-context " + std::to_string(fits) + " fits" : "") +
                      (int8 ? std::string(fits > 0 ? ", and" : ":") + " --kv int8 fits " + std::to_string(s.context) : ""), false;

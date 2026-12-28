@@ -65,7 +65,7 @@ std::vector<core::CutLayer> cut_layers(const Pack& p, int64_t context, Kv form, 
         core::CutLayer& c = layers[static_cast<size_t>(l)];
         const bool full = !g.swa[static_cast<size_t>(l)];
         c.passes = g.looped(l) ? g.loop_passes : 1;
-        c.dense += c.passes * 2.0 * ((kv + E) * (kTaps - 1) * 4.0 + (full ? static_cast<double>(context) : ring) * static_cast<double>(kv_cell_bytes(form, g.n_head_kv)));
+        c.dense += c.passes * 2.0 * ((kv + E) * (kTaps - 1) * 4.0 + (full ? static_cast<double>(Stage::kv_array_bytes(g, form, context)) : ring * static_cast<double>(kv_cell_bytes(form, g.n_head_kv))));
         c.experts = static_cast<double>(p.experts[static_cast<size_t>(l)].blob_bytes) * g.n_expert;
         c.work = E * (2.0 * qd + g.n_head * (g.rel + 1.0) + 2.0 * kv + (full ? 2.0 * kTaps * g.n_head_kv : 0.0)) + qd * E + E * g.n_expert +
                  3.0 * g.n_used * E * g.n_ff_exp;
