@@ -39,6 +39,13 @@ bool SessionRuntime::shares_starts() {
     return bs.size() <= 1 && cvec_cached && conversations->enabled() && session().shares_starts();
 }
 
+/// The checkpoint a new start of this conversation would end at: its root, unless the cells below it are smaller than the running
+/// state. A start holds a copy of that state, so sharing them would take more RAM than it saves.
+const ConvCheckpoint* SessionRuntime::start_root() {
+    const ConvCheckpoint* const root = root_of(checks);
+    return root != nullptr && session().cells_bytes((int64_t) root->ids.size()) >= root->bytes() ? root : nullptr;
+}
+
 /// The session's conversation as an image: its running state and its positional state by layer.
 bool SessionRuntime::capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
              const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
@@ -75,7 +82,7 @@ bool SessionRuntime::capture_image(basalt::core::SavedConversation& image, const
         const bool shares = !pool && reuse_restored && shares_starts();
         if (shares) image.start = conversations->origin();
         r = pool ? session().save_park_cells(image.kv, positions, pool)
-                 : shares ? session().save_sharing_cells(image.kv, positions, reuse, &reused, root_of(checks), image.start)
+                 : shares ? session().save_sharing_cells(image.kv, positions, reuse, &reused, start_root(), image.start)
                  : reuse_restored ? session().save_reusing_cells(image.kv, positions, reuse, &reused)
                                   : session().save_cells(image.kv, positions);
         if (r.ok() && shares) conversations->set_origin(image.start);   // the cells in the session are the stored ones
@@ -298,7 +305,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     }
     if (const auto& start = conversations->origin(); start && !conversations->peek_reuse(&session()))
         cell_peak -= std::min(cell_peak, start->cell_bytes());
-    else if (const ConvCheckpoint* root = !start && !conversations->peek_reuse(&session()) && shares_starts() ? root_of(checks) : nullptr)
+    else if (const ConvCheckpoint* root = !start && !conversations->peek_reuse(&session()) && shares_starts() ? start_root() : nullptr)
         cell_peak += root->bytes();   // the start made of this conversation has a copy
     const size_t base = session().running_bytes() + cell_peak +
                         live.size() * sizeof(int32_t) + live_imgs.size() * sizeof(ImgKey);

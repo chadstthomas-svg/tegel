@@ -409,7 +409,8 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   45 % of them, three 86 %, five 96 %. Who stays in one chat pays nothing: a chat is copied to RAM only when another one wants the card.
 - **The start is stored once:** chats of one client begin with the same system prompt and tools. The first one parked makes a start of the cells
   below its root checkpoint; the buffers of the others have it as their head, and nobody writes it (`ConversationStart`). The last used one stays
-  when no chat has it. Where two system prompts part early (a date, a folder), the second one's checkpoint is taken there, so the third chat gains
+  when no chat has it. A start holds a copy of the running state, so one is made only where the cells below the root take more than that: from about
+  7,400 tokens for Inkling, 3,100 for Qwen4, 1,600 for NemoChonk (fp16 K/V, calculated). Where two system prompts part early (a date, a folder), the second one's checkpoint is taken there, so the third chat gains
   first. Replaying that log (calculated): text read again, in % of all, falls from 116 to 54 for NemoChonk with 6.6 GB for parked chats,
   and from 93 to 38 for Qwen4 with fp16 K/V and 17 GB. Tegel's own.
 - **Gap:** a chat read back from disk has its cells to itself, and so has one that read the same words on its own.

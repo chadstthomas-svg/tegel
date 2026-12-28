@@ -147,6 +147,7 @@ public:
                         const std::function<bool()>& stop = {});
     bool park_current(size_t held, int64_t kept) override;
     bool shares_starts();
+    const ConvCheckpoint* start_root();
     void thin_checks(int64_t kept, uint64_t cells);
     bool park_untiered(bool handoff);
     bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override;
