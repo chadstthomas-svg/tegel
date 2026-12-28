@@ -136,6 +136,8 @@ Each request ends with one `done` line:
 ```
 
 - `pp=<prompt tokens>/<cached>c`: the rate counts newly read tokens only.
+  On an error without engine timings, `input` gives the request length and `pp=?/?c` means the server cannot
+  confirm how many tokens the engine processed or reused.
 - `acc` divides `timings.draft_n_accepted` by `timings.draft_n`. Both counts cover every completed pass, including thinking and answering. A reported zero counts. If any pass omits either count, the pair is unavailable. `dl` gives tokens per window across solo and batch runs. With several slots a window serves every busy slot in a fixed number of rows, so `dl` falls toward 1.0 as the slots fill. The log shows both rates only when drafts were offered.
 - `end`: `stop`, `length`, `cancelled`, `disconnect` or `error`.
 - `hit` gives the expert cache hit rate and `pcie` the share of routed experts read over PCIe. The log and request history compute each rate from the totals across passes and omit it if a required count is missing.
@@ -385,7 +387,8 @@ read again by the turn that would have resumed it. What the cache does not hold 
 next turn, and the checkpoints of the live conversation. Files of other settings in the same `--conversation-cache-dir` stay too.
 Servers of one model may share the folder: each resumes what the others stored there.
 `409` says the model is not loaded or asleep, or has no cache; `503` that the engine cannot be asked and `504` that it did not answer in
-time (it then clears when it reaches the command).
+time. A clear already sent still runs. A retry waits for the earlier reply before sending another clear. If that
+wait uses the timeout, the server returns `504` without sending the retry.
 
 ## Memory floors
 
@@ -409,6 +412,9 @@ Basalt refuses settings that would leave the machine without memory, and never s
   or below the reserve under memory pressure: on Linux, tasks stalling on memory per `/proc/pressure/memory`; on Windows,
   which keeps no such reading, below the reserve for 10 s straight). The stop names what grew since the engine was ready:
   other programs, or the engine's own RAM (then lower `--resident-budget-gib`). `--ram-reserve-mib 0` turns the guard off.
+- While loading, a served start stops when less than 1 GiB of RAM is free, or less than a smaller `--ram-reserve-mib`; `0` turns
+  this check off too, and a load that runs out of RAM can then swap the machine or fail at an allocation. On Windows the
+  same check and the guard watch the commit charge ([platforms](platforms.md#windows-limitations)).
 - Experts on the SSD give one warning, the same for every model: `N experts on SSD (X GiB) · free X GiB RAM`. The console
   repeats it and the stats page adds an SSD tier and turns its Experts heading amber.
 - The disk tier keeps its floor a GiB above the reserve.

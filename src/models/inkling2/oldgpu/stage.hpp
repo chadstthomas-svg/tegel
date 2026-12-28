@@ -12,6 +12,7 @@
 #include "oldgpu/row_experts.hpp"
 
 #include "basalt/core/checkpoint_regions.hpp"
+#include "basalt/core/pooled_kv.hpp"
 
 #include <cuda_runtime.h>
 
@@ -39,6 +40,7 @@ public:
         int part = 0;                      ///< 0, or 1 for the stage behind a cut
         int other = -1;                    ///< the card of the other stage
         int64_t context = 0;
+        Kv kv = Kv::Fp16;                  ///< every cache's, the windows' rings included
         int chunk = 0;                     ///< rows a prompt chunk has at most
         uint64_t keep_free = 0;
         double cpu_share = -1.0;           ///< RoutedExperts::Setup's
@@ -48,6 +50,13 @@ public:
     ~Stage();
     bool open(const Setup& s, std::string& err);
     bool reset(std::string& err);
+    /// The rows a prompt chunk has at most: fewer than the setup's where the K/V of the whole context leaves no room for more.
+    int chunk() const { return s_.chunk; }
+
+    /// Room in the full layers' caches for the first `positions` positions (RoutedExperts::hold_kv); moves_kv(): whether
+    /// anything has to move for it, which nothing of the stage may run beside.
+    bool moves_kv(int64_t positions, bool give_back) const { return experts_.moves_kv(positions, give_back); }
+    bool hold_kv(int64_t positions, bool give_back, bool& refused, std::string& err);
 
     /// A feed's residual streams by the numbers of the buffers they lie in, which the stages of a split count alike.
     struct Streams {
@@ -95,17 +104,19 @@ public:
     /// The convolutions' inputs and the windows' rings, layer by layer and pass by pass: a saved chat's bytes do not depend on
     /// where the cards divide the layers.
     void running_state(std::vector<core::DeviceRegion>& r) const;
-    /// The caches outside it, one row of FP16 values a position, and the bytes of a row: the full layers' keys and values.
+    /// The caches outside it, a cell a position, and the bytes of a cell: the full layers' keys and values.
     struct Cells {
         int slot = 0;                      ///< the visit's
-        uint16_t *k = nullptr, *v = nullptr;
+        uint8_t *k = nullptr, *v = nullptr;
     };
     std::vector<Cells> full_cells() const;
-    size_t cell_bytes() const { return static_cast<size_t>(g_.n_head_kv) * static_cast<size_t>(g_.head_dim) * sizeof(uint16_t); }
+    size_t cell_bytes() const { return kv_cell_bytes(s_.kv, g_.n_head_kv); }
     cudaStream_t stream() const { return stream_; }
     int device() const { return s_.device; }
     int layers() const { return s_.last - s_.first; }
-    uint64_t kv_bytes() const { return kv_bytes_; }
+    /// The caches' bytes on the card now, and at the full context.
+    uint64_t kv_bytes() const { return rings_bytes_ + kv_.backing(); }
+    uint64_t most_kv_bytes() const { return kv_bytes() + kv_.growth(kv_positions_); }
     const RoutedExperts& experts() const { return experts_; }
 
 private:
@@ -123,7 +134,7 @@ private:
         const float *messages = nullptr, *down[kStreams] = {}, *gain[kStreams] = {}, *forget[kStreams] = {};
     };
     struct Slot {                                              ///< one application's state
-        uint16_t *k = nullptr, *v = nullptr;
+        uint8_t *k = nullptr, *v = nullptr;
         int ring = 0;
         float *k_conv = nullptr, *v_conv = nullptr, *out_conv = nullptr, *ffn_conv = nullptr;
     };
@@ -183,13 +194,16 @@ private:
     const float *embed_norm_ = nullptr, *output_norm_ = nullptr, *output_mix_ = nullptr;
     Dense::Room dense_room_;
     Dense dense_;
+    core::SharedKvPool kv_pool_;
+    core::PooledKv kv_;                  ///< the full layers' caches, which take the experts' last places as they grow
     std::unique_ptr<RowExperts> expert_model_;
     RoutedExperts experts_;
 
     // the conversation
     uint8_t* state_ = nullptr;           ///< the convolutions' inputs and the windows' rings
     size_t state_bytes_ = 0;
-    uint64_t kv_bytes_ = 0;
+    uint64_t rings_bytes_ = 0;
+    int64_t kv_positions_ = 0;           ///< that the full layers' caches back at the full context
 
     // a chunk's rows (use_rows)
     uint8_t* own_rows_ = nullptr;        ///< the stage's own: a chunk's, or kPiece where the longer ones are lent

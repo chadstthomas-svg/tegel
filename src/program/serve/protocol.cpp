@@ -146,8 +146,9 @@ bool Runtime::capture_admit(uint64_t need, basalt::core::ConversationFloor floor
     const auto reading = basalt::core::conversation_memory_reading(floor);
     const std::optional<uint64_t> avail = reading ? std::optional<uint64_t>(reading->available) : std::nullopt;
     const uint64_t eff_floor = reading ? reading->floor : floor.host;
-    const basalt::core::Admission a =
+    basalt::core::Admission a =
         basalt::core::conversation_admission(guard_ok, eff_guard_floor, avail, need, eff_floor);
+    a.commit = reading && reading->commit;
     if (verdict) *verdict = a;
     return (bool) a;
 }
@@ -238,14 +239,37 @@ bool Runtime::admit_parking(uint64_t need, basalt::core::ConversationFloor floor
     return false;
 }
 
+// STOP belongs to the latest generation on the pipe, even when the command thread is still
+// finishing the previous one. Only STOP scans the queue, and a repeated stop has no extra effect.
+void Runtime::stop_request() {
+    std::lock_guard<std::mutex> lk(in_mu);
+    const auto queued = std::count_if(in_lines.begin(), in_lines.end(), is_request_line);
+    if (queued) {
+        const uint64_t target = requests_taken + (uint64_t) queued;
+        if (pending_stops.empty() || pending_stops.back() != target) pending_stops.push_back(target);
+    } else if (request_active) {
+        stop_req.store(true);
+    }
+}
+
+void Runtime::take_input(std::string& out) {
+    out = std::move(in_lines.front());
+    in_lines.pop_front();
+    if (!is_request_line(out)) return;
+    ++requests_taken;
+    request_active = true;
+    const bool stopped = !pending_stops.empty() && pending_stops.front() == requests_taken;
+    if (stopped) pending_stops.pop_front();
+    stop_req.store(stopped || stdin_lost.load());
+}
+
 bool Runtime::next_line(std::string& out) {
     const Clock::time_point t0 = Clock::now();
     std::unique_lock<std::mutex> lk(in_mu);
     in_cv.wait(lk, [&] { return !in_lines.empty() || in_eof; });
     gap_idle_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();   // idle (decode_gaps.hpp)
     if (in_lines.empty()) return false;
-    out = std::move(in_lines.front());
-    in_lines.pop_front();
+    take_input(out);
     return true;
 }
 
@@ -257,8 +281,7 @@ int Runtime::next_line_within(std::string& out, int ms) {
     gap_idle_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();   // idle (decode_gaps.hpp)
     if (!came) return 0;
     if (in_lines.empty()) return -1;
-    out = std::move(in_lines.front());
-    in_lines.pop_front();
+    take_input(out);
     return 1;
 }
 
@@ -268,9 +291,13 @@ bool Runtime::halted() {
     std::lock_guard<std::mutex> lock(ram_stop_mu);
     if (!ram_stop_reason.empty()) return true;
     uint64_t avail = 0, floor = 0;
-    bool cgroup = false;
+    bool cgroup = false, commit = false;
     basalt::platform::MemoryStalls stalls;
-    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls, &cgroup) != basalt::platform::RamLevel::Critical) return false;
+    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls, &cgroup, &commit) != basalt::platform::RamLevel::Critical) return false;
+    if (commit) {
+        ram_stop_reason = basalt::platform::commit_exhausted_message(": request stopped");
+        return true;
+    }
     const basalt::platform::ProcessMemory pm = basalt::platform::process_memory();
     const uint64_t footprint = (uint64_t) pm.footprint_mib << 20;
     const uint64_t cache = (uint64_t) pm.file_cache_mib << 20;
@@ -290,8 +317,7 @@ bool Runtime::halted() {
 bool Runtime::try_next_line(std::string& out) {
     std::lock_guard<std::mutex> lk(in_mu);
     if (in_lines.empty()) return false;
-    out = std::move(in_lines.front());
-    in_lines.pop_front();
+    take_input(out);
     return true;
 }
 
@@ -332,6 +358,9 @@ int Runtime::init_protocol() {
     }
 
     gent_seq = 0;
+    requests_taken = 0;
+    request_active = false;
+    pending_stops.clear();
     stop_req.store(false);
     stdin_lost.store(false);   // set once at EOF: the peer is gone, so no request keeps running
 
@@ -467,7 +496,7 @@ int Runtime::init_protocol() {
         };
         while (getline_fd(l)) {
             if (!l.empty() && l.back() == '\r') l.pop_back();
-            if (l == "STOP") { stop_req.store(true); continue; }
+            if (l == "STOP") { stop_request(); continue; }
             if (l.rfind("LIMIT ", 0) == 0) { limit_line.store(std::strtoll(l.c_str() + 6, nullptr, 10)); continue; }
             if (l == "TRACE") {   // a flight-recorder dump on request: the recorder's ticket is taken here (its
                 // calls are thread-safe), the one answer line comes from the command thread; a TRACE while one
@@ -510,9 +539,9 @@ int Runtime::init_protocol() {
             in_lines.push_back(l);
             in_cv.notify_one();
         }
+        std::lock_guard<std::mutex> lk(in_mu);
         stdin_lost.store(true);
         stop_req.store(true);
-        std::lock_guard<std::mutex> lk(in_mu);
         in_eof = true;
         in_cv.notify_one();
     });
