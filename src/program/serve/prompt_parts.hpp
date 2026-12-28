@@ -131,6 +131,33 @@ inline int64_t start_boundary(int64_t root, int64_t fixed, int64_t common, int64
     return whole(root > 0 && common < root && common >= min_tokens ? common : root);
 }
 
+/// The pieces of a prompt whose lengths choose their arithmetic: the system prompt, the rest up to the turn's checkpoint, and
+/// the tokens after that. They follow from the prompt and from where its chat goes on, never from what other chats left: a
+/// start that chats share may divide a piece, and what is read of it then still counts as the whole piece.
+struct PromptPieces {
+    int64_t system_end = -1;   ///< a multiple of the model's block; -1: none that is long enough for a checkpoint
+    int64_t turn_at = -1;      ///< -1: none
+    int64_t last = 0;          ///< the prompt's last token, which no read has
+    int64_t from = 0;          ///< where the read begins
+    int64_t fixed = 0;         ///< the start that the user placed (0: none): a read from there has the rest of a piece
+    int64_t exact = 0;         ///< ModelSession::prompt_exact_tokens
+
+    /// The length of the piece that the token at `at` belongs to.
+    int64_t tokens(int64_t at) const {
+        if (at < system_end) return system_end;
+        const int64_t end = turn_at > at ? turn_at : last;
+        int64_t begin = std::max<int64_t>(system_end, 0);
+        if (from != fixed) begin = std::max(begin, from);
+        if (turn_at > 0 && at >= turn_at) begin = std::max(begin, turn_at);
+        return end - begin;
+    }
+    /// Where a read from `at` has to stop between the first two pieces because just one of them is short; -1: it need not.
+    int64_t seam(int64_t at) const {
+        if (system_end <= at || exact <= 0) return -1;
+        return (system_end <= exact) != (tokens(system_end) <= exact) ? system_end : -1;
+    }
+};
+
 /// The exact edge of the final projected media block, using the same pad run as prefill.
 template <class ImageKey, class Token>
 int64_t media_end_boundary(const std::vector<ImageKey>& imgs, const std::vector<Token>& ids,

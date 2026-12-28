@@ -55,7 +55,7 @@ public:
         const int copies = std::clamp(c_.aside_copies(), 1, 2);
         static constexpr const char* kNotTaken = "a checkpoint inside the prompt was not taken";
         auto keep = r.keep.begin();
-        c_.reading(r.n_tokens);
+        c_.reading(r.n_tokens, std::max<int64_t>(r.n_tokens, r.piece_tokens) > Conversation::kExactRows);
         c_.coming({r.tokens, static_cast<size_t>(r.n_tokens)});
         for (int at = 0; at < r.n_tokens;) {
             if (stop()) break;
@@ -279,6 +279,7 @@ public:
     bool streams_cells() const override { return !c_.cells(1).empty(); }
     int64_t disk_row_cells() const override { return c_.pooled_cells(); }
     int64_t prompt_block_rows() const override { return c_.block_rows(); }
+    int64_t prompt_exact_tokens() const override { return Conversation::kExactRows; }
     std::string stored_form() const override {
         std::string words;
         for (const ConversationCells& l : c_.cells(std::max<int64_t>(1, c_.pooled_cells()))) {

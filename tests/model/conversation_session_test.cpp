@@ -35,7 +35,7 @@ public:
     int feed_rows() const override { return rows; }
     int checkpoint_rows() const override { return apart; }
     int rows = 3, apart = 1;
-    void reading(int64_t tokens) override { left_ = tokens; }
+    void reading(int64_t tokens, bool) override { left_ = tokens; }
     int64_t unread() const { return left_; }
     void coming(std::span<const int32_t> tokens) override { coming_ = tokens; }
     std::span<const int32_t> coming_;

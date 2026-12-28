@@ -184,6 +184,9 @@ struct PrefillRequest : PrefillCallbacks {
     /// Positions between these tokens and the read's stop, -1 unknown. State is saved or resumed only at that stop: a model
     /// may leave rows further back short of its last layers.
     int64_t rows_after = -1;
+    /// Tokens of the piece of the prompt that these are a part of, 0: they are one of their own. A model that computes short
+    /// pieces otherwise than long ones goes by it, so that a cut inside a piece changes no bit.
+    int piece_tokens = 0;
     int total_tokens = 0;                ///< what the whole prompt still has to read, this part included: sizes the workspaces
     bool more = false;                   ///< another part follows: the workspaces stay until end_prompt()
     PrefillYield* yield = nullptr;       ///< optional cooperative return, only when prefill_yieldable() is true
@@ -371,6 +374,8 @@ public:
     /// A prompt may be read in parts that end at multiples of so many tokens without a change of its bits; the server ends the
     /// start that chats share at one.
     virtual int64_t prompt_block_rows() const { return 1; }
+    /// A piece of a prompt of at most so many tokens is computed otherwise than a longer one (0: no difference).
+    virtual int64_t prompt_exact_tokens() const { return 0; }
     /// The most rows a prompt read may run past a checkpoint position before the checkpoint is saved there: the model's
     /// running state stays valid at that position up to that far behind the read's end (0: no lag). The server reads the
     /// rows after a turn checkpoint in the same part and saves the checkpoint when the part ends.
