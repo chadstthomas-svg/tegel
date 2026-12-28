@@ -545,8 +545,8 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Measured, Inkling:** context 131,072, GTX 1080: 263 to 1,154 experts at the start, 14.9 to 24.6 tok/s after 300 tokens, 12.4 to 19.0 after
   32,000 (ec3e3d813, b7956fb2a, one run each). Same bits.
 - **A long chunk's lent places (5)** lie before those the K/V can take. Where the full K/V leaves too few, Inkling reads shorter chunks.
-- **NemoChonk:** its attention rows and the indexer's, 9,248 bytes a token in fp16, 5,280 in fp8. Same bits. Its speed is not measured yet. With a helper at
-  a context of 262,144 the main card holds almost no experts whose places the K/V could use, and has all of it from the start.
+- **NemoChonk:** its attention rows and the indexer's, 9,248 bytes a token in fp16, 5,280 in fp8. Same bits. With a helper at
+  a context of 262,144 in fp8 a start holds 0.03 of 1.31 GiB of K/V (6d9ecf0d0). What the growth itself brings in speed is not measured.
 
 ### 20 K/V in RAM and in INT8
 - **K/V in RAM:** pays only where attention reads a few chosen blocks of the past: Qwen4, Flash-Next, NemoChonk. Full attention reads every cell for

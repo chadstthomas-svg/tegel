@@ -26,6 +26,11 @@ a GTX 10 card.
 - **`kv`:** `fp16`, its default there, or `fp8`: the release's own format (`fp8_kv_cache`), E4M3 rows with a scale per 128
   values, which newer cards hold by default. 5,280 instead of 9,248 bytes a token, the indexer's rows included. An RTX 3070 with an RTX 2070 SUPER as helper
   then starts at a context of 262,144 and reads in chunks of 4,096 tokens, where `fp16` does not start. `int8` stops the start.
+  Follow-up turns are then read faster than on `fp16`'s split at the same context. Two turns of 500 and two of 4,000 new tokens at a depth of 40,000,
+  128 written after each: 15.8 and 15.9 s in all, against 20.5 and 20.5 s; 40,000 tokens read cold take 21.7 against 20.3 s (6d9ecf0d0). The gain is the
+  helper's: `fp16` at a context of 151,552, where the helper fits too, takes 15.9 s for the same turns, and on the split `fp8` is no faster.
+  `fp8` changes the output a little. On texts of up to 5,120 tokens the next token's log-likelihood lost 0.0005 nats, at most
+  0.0010 with 95 % confidence (62,088 rows); whether that holds at 16,000 tokens and more is still being measured, so `fp16` stays the default.
 - **One request at a time,** text only, and no drafter: the pack holds none. The server verifies up to 4 tokens a pass where a
   reply repeats text of its conversation (prompt lookup), a file written out again for example; the tokens are those of plain
   decoding. `--spec N` sets the window (2 to 8), `--spec 0` or `--suffix-draft 0` turns it off.
