@@ -711,6 +711,11 @@ Redistribution and use in source and binary forms, with or without modification,
 This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.
 
 ================================================================================
+basalt-sm86-port (https://github.com/2TimesMeta/basalt-sm86-port), patches/basalt-sm86-upstream-main.patch
+MIT License (as Basalt's), Copyright (c) 2026 Jesús Gulfo (Basalt), Copyright (c) 2026 the sm_86 port authors.
+The software E2M1, E4M3 and BF16 converters and the Q8 prompt product of src/backend/arch/ampere, and what the
+turing, volta and pascal folders beside it took from them, are adapted from this patch; each file names it.
+================================================================================
 Basalt-Ampere (https://github.com/dunkman/Basalt-Ampere), commit ccb4bc08f
 A fork of Basalt under Basalt's MIT License. The float conversion guards for cards without FP8 and FP4 units in
 src/backend/arch/{ampere,turing,volta,pascal} (kernels/*cvt*.cuh, quant_math.hpp, capabilities.cpp) are adapted
