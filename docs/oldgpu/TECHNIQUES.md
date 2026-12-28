@@ -191,7 +191,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   the buffers push experts out.
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk and Qwen4 (one card) read 8,192 rows, Flash-Next 4,096, 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
-- **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes.
+- **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes. A kernel that
+  computes neighbouring rows together names their number in `Conversation::block_rows()`, and chunks are multiples of it.
 - **Not done:** the sizes are constants. No flag sets them (`--prefill` has no effect here), and `tegel tune` does not try others.
 
 ### 7 Expert swaps and a start profile
@@ -501,6 +502,11 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   7,400 tokens for Inkling, 3,100 for Qwen4, 1,600 for NemoChonk (fp16 K/V, calculated). Where two system prompts part early (a date, a folder), the second one's checkpoint is taken there, so the third chat gains
   first. Replaying that log (calculated): text read again, in % of all, falls from 116 to 54 for NemoChonk with 6.6 GB for parked chats,
   and from 93 to 38 for Qwen4 with fp16 K/V and 17 GB. Tegel's own.
+- **A start ends where the kernels' blocks do:** a chat that begins from a start must get the bits of one read from its first token.
+  Qwen4's and Flash-Next's long prompts are computed in blocks of neighbouring rows (the recurrence 16 on FP16 tensor cores, the attention 8
+  on every card), counted from where a read begins, so their prompts may be divided only at multiples of 16. The runtime says so
+  (`Conversation::block_rows()`, from the kernels' own constants), and the server ends a start there: at most 15 tokens are read again.
+  The other models' kernels give a row the same bits wherever a prompt is divided, which their kernel tests check.
 - **Gap:** a chat read back from disk has its cells to itself, and so has one that read the same words on its own.
 
 ## Drafting

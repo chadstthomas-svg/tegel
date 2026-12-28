@@ -80,11 +80,11 @@ void check(const std::string& what, const Floats& got, const std::vector<double>
     failures += !ok;
     std::printf("  %s %-52s max abs %.2e  max rel %.2e  (room %.1e)%s\n", ok ? "ok  " : "FAIL", what.c_str(), worst, rel, tol, finite ? "" : "  not finite");
 }
-void same(const std::string& what, const Floats& a, const Floats& b) {
+void same(const std::string& what, const Floats& a, const Floats& b, const char* how = ", rows alone") {
     size_t differ = a.size() == b.size() ? 0 : 1;
     for (size_t i = 0; i < a.size() && i < b.size(); ++i) differ += std::memcmp(&a[i], &b[i], 4) != 0;
     failures += differ != 0;
-    std::printf("  %s %-52s %zu of %zu values differ\n", differ ? "FAIL" : "ok  ", (what + ", rows alone").c_str(), differ, a.size());
+    std::printf("  %s %-52s %zu of %zu values differ\n", differ ? "FAIL" : "ok  ", (what + how).c_str(), differ, a.size());
 }
 Floats join(std::vector<Floats> v) {
     Floats out;
@@ -498,12 +498,19 @@ void test_attend(int64_t pos, int rows, int window, Kv kv = Kv::Fp16) {
         for (int t = 0; t < rows; ++t) run(y1.p, t, 1, Way::Rows);
         check("attention, " + what, picked(y), ref, 2e-5), same("attention, " + what, y.host(), y1.host());
     }
+    const auto divided = [&](Way way, const std::string& name) {   // the rows of y in two calls, at an odd one
+        const int m = rows / 2 | 1;
+        run(y1.p, 0, m, way), run(y1.p, m, rows - m, way);
+        same(name + what, y.host(), y1.host(), ", in two calls");
+    };
     run(y.p, 0, rows, Way::Chunk);
     check("prompt attention, " + what, picked(y), ref, 7.5e-3);
+    divided(Way::Chunk, "prompt attention, ");
     if (kv == Kv::Fp16) chunk_bits = fold(chunk_bits, y.host());
     if (!basalt::oldgpu::attention::has_cores()) return;
     run(y.p, 0, rows, Way::Cores);   // rounds queries, weights and values to FP16
     check("prompt attention on tensor cores, " + what, picked(y), ref, 7.5e-3);
+    divided(Way::Cores, "prompt attention on tensor cores, ");
 }
 
 }  // namespace

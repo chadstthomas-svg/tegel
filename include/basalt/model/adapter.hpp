@@ -368,6 +368,9 @@ public:
     virtual int64_t prompt_fold_turn_limit() const { return 0; }
     /// Whether a prompt read can keep checkpoints on its way (PrefillRequest::keep).
     virtual bool checkpoints_in_read() const { return false; }
+    /// A prompt may be read in parts that end at multiples of so many tokens without a change of its bits; the server ends the
+    /// start that chats share at one.
+    virtual int64_t prompt_block_rows() const { return 1; }
     /// The most rows a prompt read may run past a checkpoint position before the checkpoint is saved there: the model's
     /// running state stays valid at that position up to that far behind the read's end (0: no lag). The server reads the
     /// rows after a turn checkpoint in the same part and saves the checkpoint when the part ends.

@@ -123,9 +123,12 @@ inline int64_t root_boundary(const std::vector<int64_t>& ids, int64_t below, int
 /// Where a prompt takes the checkpoint that other chats begin from. `root`: the end of its system prompt (root_boundary);
 /// `fixed`: the place the user gave (0: none), for a prompt that is longer; `common`: how far it begins like a chat that is
 /// kept. Clients put the date or a folder into their system prompt: where two part inside it, what they share ends there.
-inline int64_t start_boundary(int64_t root, int64_t fixed, int64_t common, int64_t below, int64_t min_tokens) {
-    if (fixed > 0 && fixed < below) return fixed;
-    return root > 0 && common < root && common >= min_tokens ? common : root;
+/// It ends at a multiple of `block` tokens (ModelSession::prompt_block_rows): a prompt then has the same bits with and without
+/// this division, and read from a shared start.
+inline int64_t start_boundary(int64_t root, int64_t fixed, int64_t common, int64_t below, int64_t min_tokens, int64_t block) {
+    const auto whole = [block](int64_t at) { return at > 0 ? at - at % block : at; };
+    if (whole(fixed) > 0 && fixed < below) return whole(fixed);
+    return whole(root > 0 && common < root && common >= min_tokens ? common : root);
 }
 
 /// The exact edge of the final projected media block, using the same pad run as prefill.

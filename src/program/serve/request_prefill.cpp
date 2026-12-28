@@ -81,10 +81,11 @@ Flow Request::read_prompt() {
         basalt::log::info("basalt serve", "chat: a system prompt of %lld tokens, the first %lld of them as in a chat or start kept in RAM",
                           (long long) system_end, (long long) common);
     }
+    const int64_t block = prompt_block_rows();
     root_at = start_boundary(system_end, runtime_.o.prompt_cache > 0 ? runtime_.o.prompt_cache_root_at : 0, common, turn_at,
-                             runtime_.o.prompt_cache_root);
+                             runtime_.o.prompt_cache_root, block);
     // a read that goes on from a kept checkpoint has its root behind it, unless it parts from what is kept before that root
-    if (!whole && (root_at <= read_from || root_at != common)) root_at = -1;
+    if (!whole && (root_at <= read_from || root_at != common - common % block)) root_at = -1;
     // A prompt with pictures also stops right after the last picture's rows before the new turn: another question
     // about the same pictures (a new chat, or the turn asked again) then finds them read, in a checkpoint that
     // ends where the question begins.

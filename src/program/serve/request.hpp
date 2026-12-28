@@ -220,6 +220,8 @@ protected:
     virtual Flow prompt_end() { return Flow::proceed; }
     /// A template whose turn token opens the user's turn: the turn's checkpoint sits before the prompt's last token.
     virtual bool turn_checkpoint_at_last_token() const { return false; }
+    /// ModelSession::prompt_block_rows of the request's session.
+    virtual int64_t prompt_block_rows() const { return 1; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
     virtual bool cvec_wanted() const { return req_cvec != 0; }

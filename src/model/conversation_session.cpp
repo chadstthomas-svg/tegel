@@ -278,6 +278,7 @@ public:
     }
     bool streams_cells() const override { return !c_.cells(1).empty(); }
     int64_t disk_row_cells() const override { return c_.pooled_cells(); }
+    int64_t prompt_block_rows() const override { return c_.block_rows(); }
     std::string stored_form() const override {
         std::string words;
         for (const ConversationCells& l : c_.cells(std::max<int64_t>(1, c_.pooled_cells()))) {

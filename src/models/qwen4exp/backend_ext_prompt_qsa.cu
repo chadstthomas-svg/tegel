@@ -23,7 +23,7 @@ namespace {
 
 using backend::Result;
 
-constexpr int kRows = 8;            // rows of a tile, one a warp
+constexpr int kRows = kPromptQsaRows;   // rows of a tile, one a warp
 constexpr int kHeads = 8;           // query heads of a block, the columns of a product
 constexpr int kDim = 256;           // head width
 constexpr int kKeys = 32;           // keys of a stage

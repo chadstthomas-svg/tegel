@@ -236,6 +236,7 @@ public:
     int64_t position() const override { return position_; }
     bool reset() override;
     int feed_rows() const override { return static_cast<int>(long_feed() ? long_rows_ : usual_rows_); }
+    int block_rows() const override { return backend_ext::cuda::kPromptBlockRows; }
     int next_rows(int64_t left) const override;
     void reading(int64_t tokens) override { reading_ = tokens, read_from_ = -1; }
     void coming(std::span<const int32_t> tokens) override;
@@ -624,6 +625,7 @@ private:
     static constexpr int64_t kSplitChunkRows = shape::kSplitChunkRows;
     static constexpr int64_t kSplitUploadRows = 4096;   // for prompts that save enough uploads by them
     static constexpr int64_t kPieceRows = shape::kPieceRows;    // rows the dense stages take at a time, which bounds their scratch
+    static_assert(kPieceRows % backend_ext::cuda::kPromptBlockRows == 0, "a chunk ends where its kernels' blocks do");
     static constexpr int kCpuRows = backend_ext::kFewRows;           // feeds up to this may leave experts to the CPU
     int64_t reading_ = 0;      // tokens the feeds read together
     int64_t read_from_ = 0;    // the position of the first of them, -1 before they start

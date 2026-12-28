@@ -1,6 +1,6 @@
 // tests/models/qwen4exp/oldgpu_stopped_read_test.cpp - a Qwen4 prompt chunk that ends in a checkpoint is stopped between two
 // layers, the state before it comes back, and the next feed is a decode window of which one row is kept: the row after it has
-// the logits of a run that was never stopped.
+// the logits of a run that was never stopped. And a prompt divided where block_rows() allows it has the undivided one's.
 //
 //   qwen4exp_stopped_read_test --model PACK [--gpu 0 ...]     (the program's own flags; needs the model and an old card)
 //
@@ -66,6 +66,18 @@ std::vector<float> after(basalt::model::Conversation& c, const std::vector<int32
     return logits;
 }
 
+/// The logits of the last of `tokens`, read whole or in two parts of which the first has `cut` tokens.
+std::vector<float> divided(basalt::model::Conversation& c, const std::vector<int32_t>& tokens, int cut) {
+    const std::string name = cut > 0 ? "divided at " + std::to_string(cut) : "whole";
+    const int all = static_cast<int>(tokens.size());
+    std::vector<float> logits;
+    check(all <= c.feed_rows() && c.reset(), name + ": reset");
+    c.reading(all);
+    if (cut > 0) check(c.feed(tokens.data(), cut, true), name + ": the first part: " + c.error());
+    check(c.feed(tokens.data() + cut, all - cut, true) && c.settle() && c.logits(all - cut - 1, logits), name + ": " + c.error());
+    return logits;
+}
+
 }  // namespace
 
 namespace basalt::models::qwen4exp::oldgpu {
@@ -80,6 +92,13 @@ int serve(Options&, core::ModelFile&, const core::ModelGeometry&, model::Convers
     check(same(after(c, tokens, 0)), "two runs that are not stopped agree");
     for (const int at : {1, 2, 7, 20}) check(same(after(c, tokens, at)), "stopped at layer " + std::to_string(at) + ": the next row is that of a run without the stop");
     check(same(after(c, tokens, 0)), "and nothing is left behind");
+    const std::vector<float> whole = divided(c, tokens, 0);
+    const int block = c.block_rows();
+    for (const int cut : {block * (700 / block), block * (700 / block + 1)}) {   // of two neighbours one is no multiple of twice the block
+        const std::vector<float> got = divided(c, tokens, cut);
+        check(got.size() == whole.size() && !got.empty() && std::memcmp(got.data(), whole.data(), got.size() * 4) == 0,
+              "a prompt divided at " + std::to_string(cut) + " has the bits of the undivided one");
+    }
     return 0;
 }
 
