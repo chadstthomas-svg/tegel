@@ -816,6 +816,8 @@ private:
         DraftHead head;
         int most = 0;                        // rows of a chunk that join the context, its last ones
         int64_t from = 0, at = 0;            // the context holds the positions from `from` up to `at`
+        /// The first position whose cells no later row took: a draft's block, the anchor and its drafts, follows the context's rows.
+        int64_t oldest() const { return at + 1 + drafter.drafts() - drafter.cells(); }
         std::vector<int32_t> tokens;         // of the rows of a part of the head that is scored without a list
     };
     std::unique_ptr<Block> block_;
@@ -5382,7 +5384,7 @@ bool OldGpuQwen4Runtime::block_follow(int64_t pos0, int rows, bool prompt) {
     const int n = std::min(rows, b.most);
     const int64_t first = pos0 + rows - n;
     if (first > b.at || first < b.from) b.from = first;   // rows are missing before these, or none is held
-    else b.from = std::min(first, std::max(b.from, b.at - b.drafter.cells()));   // later rows took the oldest cells
+    else b.from = std::min(first, std::max(b.from, b.oldest()));
     b.at = first + n;
     b.drafter.forget(b.from);
     if (prompt && !note_tokens(b.head, chunk_tokens_.data(), rows)) return false;
@@ -5410,7 +5412,7 @@ void OldGpuQwen4Runtime::forget_context(int64_t from) {
     if (next_ != nullptr) return next_->forget_context(from);
     if (block_ == nullptr) return;
     Block& b = *block_;
-    b.from = std::max(b.from, b.at - b.drafter.cells());   // later rows took the oldest cells
+    b.from = std::max(b.from, b.oldest());
     b.at = std::min(b.at, std::max<int64_t>(from, 0));
     b.from = std::min(b.from, b.at);
     b.drafter.drop(b.at);
