@@ -64,7 +64,7 @@ measured = [
 
 [[models.sizes]]
 quant = "UD-IQ1_S"
-revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"   # the newer file has gate rows in IQ1 and up rows in IQ2_XS, which old cards' code does not read
+revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"   # the accuracy of the newer file, with gate rows in IQ1 and up rows in IQ2_XS, is not measured yet
 pack-bytes = 21984255228
 expert-types = [["IQ1_M", "IQ1_M", "IQ2_XXS"], ["IQ1_S", "IQ1_S", "IQ2_XXS"], ["IQ2_XXS", "IQ2_XXS", "IQ2_XS"]]
 memory = { card = 1531040256, table = 286064640, experts = 7398752256, mlp = 0, ngram = 11520258048 }
