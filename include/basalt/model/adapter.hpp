@@ -496,6 +496,9 @@ public:
     virtual int64_t disk_min_tokens() const { return 8192; }
     /// Positions per pooled indexer row in the conversation disk store (1 when the model has no pooled rows).
     virtual int64_t disk_row_cells() const { return 1; }
+    /// How a conversation's K/V rows and running state are laid out here, as words. The disk store keeps the conversations
+    /// of another layout apart as those of another model (empty: every session of this model lays them out alike).
+    virtual std::string stored_form() const { return {}; }
     /// The routed experts of decode so far: `lookups` the main card or the CPU served, `hits` the main card's share of
     /// those, `offloaded` what a bus copy or another card served, `files` those of `lookups`
     /// read from the file.

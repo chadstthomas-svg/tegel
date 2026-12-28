@@ -263,6 +263,14 @@ public:
     }
     bool streams_cells() const override { return !c_.cells(1).empty(); }
     int64_t disk_row_cells() const override { return c_.pooled_cells(); }
+    std::string stored_form() const override {
+        std::string words;
+        for (const ConversationCells& l : c_.cells(std::max<int64_t>(1, c_.pooled_cells()))) {
+            for (const int64_t v : {(int64_t) l.shape.format, l.shape.heads, l.shape.head_dim, l.shape.page_size, l.shape.idx_dim}) words += std::to_string(v) + ' ';
+            for (const ConversationCells::Part& p : l.parts) words += std::to_string(p.bytes) + ' ';
+        }
+        return words + "state " + std::to_string(running_bytes());
+    }
     Result cells_source(std::vector<core::ConversationKvSource>& kv, int64_t positions) override {
         std::vector<ConversationCells> layers;
         if (Result r = settled_cells(positions, layers); !r.ok()) return r;

@@ -75,6 +75,7 @@ public:
     // session_engine.cpp
     int init_before_input() override;
     std::string identity_words() const;
+    uint64_t stored_identity() const;
     int init_after_input() override;
     void print_info() override;
     bool prompt_window_ready();
