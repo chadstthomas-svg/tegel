@@ -6,6 +6,7 @@
 // Reading the weights is row_block.cuh's.
 #pragma once
 
+#include "basalt/kernels/dp4a.hpp"
 #include "oldgpu/int_rows.hpp"
 #include "oldgpu/row_grid.cuh"
 
@@ -165,7 +166,7 @@ __global__ void __launch_bounds__(T) int_block_kernel(const uint8_t* __restrict_
 #pragma unroll
                 for (int m = 0; m < M; ++m) {
                     const int v0 = static_cast<int>(v[m][0]), v1 = static_cast<int>(v[m][1]);
-                    high[m][k] += f[m] * __dp4a(v1, h1, __dp4a(v0, h0, 0)), low[m][k] += f[m] * __dp4a(v1, o1, __dp4a(v0, o0, 0));
+                    high[m][k] += f[m] * DP4A(v1, h1, DP4A(v0, h0, 0)), low[m][k] += f[m] * DP4A(v1, o1, DP4A(v0, o0, 0));
                 }
             }
         }
