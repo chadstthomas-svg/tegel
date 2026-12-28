@@ -286,7 +286,7 @@ class Setup:
         if state == USE:
             out["chosen"] = self._size(self.model, self._fit(self.model), self._pack().exists())
             out["uses"] = words.uses(self.model["drafter"].get("measured") and table.gains(self.model, self._cards()))
-            out["drafter"] = {**words.DRAFTER, "downloads": [self._download_text(on) for on in (False, True)]}
+            out["drafter"] = {**words.drafter(self.model["drafter"].get("source")), "downloads": [self._download_text(on) for on in (False, True)]}
         if state in WORKING and self.progress:
             out["progress"] = self.progress.view()
             out["progress"]["numbers"] = words.progress(out["progress"])

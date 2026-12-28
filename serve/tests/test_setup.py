@@ -109,7 +109,8 @@ def test_what_fits_and_what_does_not():
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "15 GB VRAM, 14 GB RAM", "Slower: 7.4 GB run from RAM")
     assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
     assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
-    assert [fit("inkling2/IQ4_NL", report(c))[0] for c in (R3070, G1660)] == [table.GOOD, table.NO] and fit("qwen38-27b/UD-IQ3_XXS", report(R3070))[0] == table.NO
+    assert [fit("inkling2/IQ4_NL", report(c))[0] for c in (R3070, G1660)] == [table.GOOD, table.NO]
+    assert fit("qwen38-27b/UD-IQ3_XXS", report(R3070))[0] == table.NO
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", f"Does not fit: needs 15 GB RAM {chat}, 6.0 GB are free")
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
 
@@ -348,7 +349,7 @@ def drafts(pc, monkeypatch):
     files = [{**file_of(0), "to": "D/0"}, {**file_of(1), "to": "D/1"}]
     measured = [{"on": "a card", "cards": 1, "code": [10, 20], "chat": [5, 5], "stories": [-3, -1]}]
     monkeypatch.setitem(table.load()[0], "drafter", {"pack": "d.basalt", "pack-bytes": 1000, "convert": [], "on": {"mtp": "d.basalt"}, "off": {},
-                                                     "source": {"repo": "a/d", "revision": "r", "files": files}, "measured": measured})
+                                                     "source": {"repo": "a/d", "revision": "r", "licence": "mit", "files": files}, "measured": measured})
     monkeypatch.setattr(guided.setup_packs, "whole", lambda path: path.read_bytes() == DATA[0])
     pc.check()
     arrive(pc, "choose")
@@ -395,6 +396,7 @@ def test_a_drafter_is_downloaded_and_set_where_it_is_wanted(drafts, tmp_path):
     json.dumps(view)
     assert view["state"] == "use" and not folder.exists() and [u["drafts"] for u in view["uses"]] == [True, True, False, True]
     assert view["uses"][0]["text"] == "With the drafter 10 to 20 % faster, measured on a card"
+    assert view["drafter"]["text"].endswith("a/d on Hugging Face. Licence: mit") and "Hugging Face" not in words.drafter(None)["text"]
     without, with_it = view["drafter"]["downloads"]
     assert without.startswith("Downloads 1 MB and makes a file of") and with_it.startswith("Downloads 3 MB and makes files of")
     for bad in (("poems", True), ("", False)):

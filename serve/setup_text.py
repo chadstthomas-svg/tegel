@@ -19,8 +19,6 @@ LINK = {"title": "Another model from Hugging Face", "text": "A link to a reposit
         "button": "Look at it"}
 HERE, NOT_HERE, NO = "On this PC", "Does not fit this PC", "Does not fit: "     # the packs in the folder; the models that cannot be chosen
 USES = {"code": "Coding", "chat": "Chat", "stories": "Writing stories", "mix": "A mix"}
-DRAFTER = {"title": "Use the drafter", "text": "This model has a drafter: a small extra model that proposes the next words. The model checks each of them, so "
-           "the answers stay the same and only the speed changes."}
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
 
 
@@ -81,6 +79,15 @@ def takes(f: dict) -> str:
     return f"{memory(f['total'])} VRAM and RAM without the chat" if "total" in f else f"{memory(f['vram'])} VRAM, {memory(f['ram'])} RAM"
 
 
+def drafter(source: dict | None) -> dict:
+    """`source`: where a drafter with a file of its own comes from."""
+    text = ("This model has a drafter: a small extra model that proposes the next words. The model checks each of them, so the answers stay the "
+            "same and only the speed changes.")
+    if source:
+        text += f" It is a download of its own, {source['repo']} on Hugging Face. {licence(source.get('licence'))}"
+    return {"title": "Use the drafter", "text": text}
+
+
 def tokens(n: int) -> str:
     return f"{n >> 10}K" if n % 1024 == 0 else f"{n:,}"
 
@@ -107,7 +114,8 @@ def uses(gains: dict | None) -> list[dict]:
 def preset(p: dict) -> str:
     """What a choice of settings does; `p` is one of setup_models.presets."""
     if p["id"] == "roomy":
-        return (f"Also up to {tokens(p['settings']['max-context'])} tokens. " + (f"Keeps 1 GB of {'the' if len(p['fit']['cards']) == 1 else 'each'} card free and u" if p["spare"] else "U")
+        card = "the" if len(p["fit"]["cards"]) == 1 else "each"
+        return (f"Also up to {tokens(p['settings']['max-context'])} tokens. " + (f"Keeps 1 GB of {card} card free and u" if p["spare"] else "U")
                 + "nloads the model after 10 minutes without a question")
     text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'])}" + (", with the chat in RAM" if p["fit"]["history"] else "")
     return text + ("" if p["fit"]["fit"] == "good" else f". {verdict(p['fit'])}")
