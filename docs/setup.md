@@ -51,9 +51,8 @@ The numbers are calculated from the sizes of the model's parts, for a chat of 12
 - **RAM:** the experts that are not in VRAM, and 4 GB beside them: 2 GB for the program and 2 GB that it leaves free. It is compared with what
   is free now, so closing other programs can change the answer.
 - **Slower: ... read from the SSD:** the experts do not all fit in RAM, and the missing ones are read when they are needed.
-- **Slower: ... leaves no room for experts:** the chat takes the VRAM that would hold them, and the CPU computes them. Inkling 2 Mini on one
-  RTX 3070 wrote 15 tok/s with `max-context` 131,072 and 24 to 25 with 65,536 (measured: 128 tokens after a new prompt of 8,297, two starts each,
-  commit 84850e978).
+- **Slower: ... leaves no room for experts:** a chat that fills `max-context` takes the VRAM that would hold them, and the CPU computes them.
+  In [Inkling 2 Mini](oldgpu/INKLING2.md#kv) the chat grows into that VRAM, so a short one still has them.
 - **Slower: ... run from RAM:** a model without experts does not fit in VRAM, and a part of its layers is computed from RAM.
 - **Not recommended: ... does not fit, ... does:** the file runs only with chats of up to the second length, and the numbers are for that one.
 - **Does not fit:** even that is not enough, and the size cannot be chosen. About 0.6 GB of each card count as taken by the driver and a desktop.
