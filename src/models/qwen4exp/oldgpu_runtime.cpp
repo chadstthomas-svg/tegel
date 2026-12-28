@@ -816,6 +816,7 @@ private:
         DraftHead head;
         int most = 0;                        // rows of a chunk that join the context, its last ones
         int64_t from = 0, at = 0;            // the context holds the positions from `from` up to `at`
+        bool asked = false;                  // for a draft since the last rows came
         /// The first position whose cells no later row took: a draft's block, the anchor and its drafts, follows the context's rows.
         int64_t oldest() const { return at + 1 + drafter.drafts() - drafter.cells(); }
         std::vector<int32_t> tokens;         // of the rows of a part of the head that is scored without a list
@@ -5388,7 +5389,8 @@ bool OldGpuQwen4Runtime::block_follow(int64_t pos0, int rows, bool prompt) {
     b.at = first + n;
     b.drafter.forget(b.from);
     if (prompt && !note_tokens(b.head, chunk_tokens_.data(), rows)) return false;
-    if (!b.drafter.commit(n, first, half_cores_, err_) || !mark(kStageHost)) return false;
+    // while drafts are asked for, the rows join behind the head at work on them, before the next draft is asked for
+    if (!b.drafter.commit(n, first, half_cores_, err_) || (std::exchange(b.asked, false) && !prompt && !b.drafter.settle(err_)) || !mark(kStageHost)) return false;
     book_draft(before);
     return true;
 }
@@ -5399,6 +5401,7 @@ bool OldGpuQwen4Runtime::block_draft(int32_t anchor, int64_t position, int n, in
     n = static_cast<int>(std::min<int64_t>(n, o_.max_context - 1 - position));
     // the context ends at the anchor, or a few dropped rows later, which the block writes over
     if (n < 1 || position > b.at || position <= b.from || b.at - position >= b.pack.shape().block) return true;
+    b.asked = true;
     stage_t0_ = std::chrono::steady_clock::now();
     double before[kStageCount];
     std::copy(std::begin(stage_ms_), std::end(stage_ms_), before);
