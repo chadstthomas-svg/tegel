@@ -644,6 +644,8 @@ static __global__ void mul_mat_q(
     if (has_x_ptrs && gridDim.y > 1) {
         // The compact grid owns whole tiles. Expert e starts at slot e + floor(bounds[e]/J).
         const int slot = blockIdx.y;
+        // A lane an expert: the launch has a warp in x, and takes this grid for no more experts than a warp has lanes.
+        static_assert(warp_size == 32);
         const int lane = threadIdx.x;
         const int n = nchannels_y.z;
         const int end = lane < n ? expert_bounds[lane + 1] : 0;

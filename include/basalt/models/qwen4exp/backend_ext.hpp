@@ -843,14 +843,25 @@ struct RowHcOpenArgs {
     backend::Stream stream;
 };
 
+/// How far a read in one launch is, on the card: its parts of work taken, its streams open, its shares of the down product done.
+struct RowHcReadCounts { uint32_t taken, opened, summed; };
+/// The counts of a stream's reads.  They take the two places by turns and each clears the other's, so every launch has its own
+/// and finds them at 0.
+struct RowHcReadTurns {
+    RowHcReadCounts* card = nullptr;   ///< [2], zeros before the first read
+    int now = 0;
+    bool alone = false;                ///< the only stream of its card with this set: its reads are about 1 us shorter
+};
+
 /// A hyper-connection read: row_hc_open, then the products down and inject over its xn, then the product up over down's out.
-/// The shapes of the released models take one launch for one token; a device has these on one stream.
+/// The shapes of the released models take one launch for one token, if there are turns.
 struct RowHcReadArgs {
     const RowHcOpenArgs* open = nullptr;   ///< host [tokens], with xn
     int tokens = 1;
     RowProduct down;     ///< RowPost::ScaledSilu
     RowProduct inject;   ///< RowPost::Plain, or no rows
     RowProduct up;       ///< RowPost::HcMix
+    RowHcReadTurns* turns = nullptr;   ///< of open's stream
 };
 
 /// The GDN step between its input and output projections: head norms of q and k, the recurrence, the closing norm and gate.

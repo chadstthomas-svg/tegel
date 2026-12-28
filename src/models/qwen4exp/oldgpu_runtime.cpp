@@ -53,6 +53,7 @@
 #include "program/cli/tokens.hpp"
 #include "oldgpu/file_stream.hpp"
 #include "oldgpu/growing_kv.hpp"
+#include "oldgpu/one_on_card.hpp"
 #include "oldgpu/ram_experts.hpp"
 #include "basalt/program/conv_cache.hpp"
 #include "models/qwen4exp/meta.hpp"
@@ -697,6 +698,8 @@ private:
     backend::mx::Item* d_items_ = nullptr;
     float* d_ple_emb_ = nullptr;
     float* d_hc_lo_ = nullptr;
+    backend_ext::RowHcReadTurns hc_turns_;   // of stream_
+    basalt::oldgpu::OneOnCard hc_alone_;
     float* d_hc_rs_ = nullptr;
     float* d_hc_inject_ = nullptr;
     float* d_hc_inject2_ = nullptr;
@@ -1059,6 +1062,8 @@ void OldGpuQwen4Runtime::cleanup() {
     d_route_src_ = nullptr;
     d_items_ = nullptr;
     d_hc_lo_ = d_hc_rs_ = d_hc_inject_ = d_hc_inject2_ = nullptr;
+    hc_turns_ = {};
+    hc_alone_.leave();
     d_head_mixed_ = d_router_logits_ = d_logits_ = d_cos_ = d_sin_ = nullptr;
     d_scratch_ = nullptr;
     d_page_table_ = nullptr;
@@ -2425,6 +2430,13 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
     }
     own_.hc_lo = alloc_dev<float>(P * static_cast<size_t>(gm_.hc_lr), "hc lo");
     own_.hc_rs = alloc_dev<float>(P * static_cast<size_t>(gm_.hc), "hc rs");
+    hc_turns_.card = alloc_dev<backend_ext::RowHcReadCounts>(2, "hc read counts");
+    if (hc_turns_.card == nullptr) return false;
+    hc_turns_.alone = hc_alone_.take(dev_index_);
+    if (const cudaError_t e = cudaMemsetAsync(hc_turns_.card, 0, 2 * sizeof(backend_ext::RowHcReadCounts), stream_); e != cudaSuccess) {
+        err_ = std::string("hc read counts: ") + cuda_text(e);
+        return false;
+    }
     d_head_mixed_ = alloc_dev<float>(kRowTokens * N, "head mixed");
     d_logits_ = alloc_dev<float>(kRowTokens * static_cast<size_t>(std::max<int64_t>(head_rows_, 1)), "logits");
     d_best_ = alloc_dev<backend_ext::RowBest>(kRowTokens, "likeliest tokens");
@@ -3494,6 +3506,7 @@ bool OldGpuQwen4Runtime::row_hc_read(float* R, const HcPlan& plan, float* mixed,
     backend_ext::RowHcReadArgs a;
     a.open = row_write_;
     a.tokens = rows;
+    a.turns = &hc_turns_;
     a.down = product(plan.down, xn, d_hc_lo_, rows, backend_ext::RowPost::ScaledSilu);
     if (inject != nullptr) a.inject = product(plan.inject, xn, inject, rows);
     a.up = product(plan.up, d_hc_lo_, mixed, rows, backend_ext::RowPost::HcMix);
