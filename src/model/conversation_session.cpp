@@ -25,8 +25,9 @@ public:
     Result prefill_chunk(const PrefillRequest& r) override {
         if (r.stop) c_.stop_when(r.stop);
         Result read = read_chunk(r);
-        if (!read.ok() && c_.error() == kReadStopped && r.stop && r.stop()) {   // as at a chunk's end, only that the state is lost: the caller sees its own stop
-            lost_ = true;
+        const bool ended = read.status == Status::Error && r.stop && r.stop();   // (a refused read has moved nothing)
+        if (ended) lost_ = true;   // whatever else was found: it may be inside a chunk
+        if (ended && c_.error() == kReadStopped) {   // as at a chunk's end: the caller sees its own stop
             read = c_.settle() || c_.error() == kReadStopped ? Result{} : Result{Status::Error, c_.error()};   // a card's own fault stays one
         }
         if (r.stop) c_.stop_when(nullptr);

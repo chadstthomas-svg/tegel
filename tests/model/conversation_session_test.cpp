@@ -666,7 +666,7 @@ public:
     void stop_when(std::function<bool()> stop) override { stop_ = std::move(stop); }
     bool feed(const int32_t* t, int n, bool prompt) override {
         for (int l = 0; l < kLayers; ++l) {
-            if (prompt && stop_ && stop_()) return why = kReadStopped, false;
+            if (prompt && stop_ && stop_()) return why = faulty ? "the second card" : kReadStopped, false;
             state += n;
         }
         return Counting::feed(t, n, prompt);
@@ -677,7 +677,7 @@ public:
     const std::string& error() const override { return why; }
     int64_t state = 0;
     std::string why;
-    bool broken = false;   // the next settle() finds a fault of another card
+    bool broken = false, faulty = false;   // a fault of another card: the next settle() finds it, or a stopped feed() names it
 
 private:
     std::function<bool()> stop_;
@@ -721,6 +721,12 @@ static void stopped_reads() {
         q.stop = [&] { return asked++ >= 7; };
         const auto read = t->prefill_chunk(q);
         check(read.status == Status::Error && read.message == "the second card", "a fault found while a read stops stays one");
+        two.faulty = true;   // the feed itself says so
+        q.stop = [&] { return asked++ >= 17; };   // inside the second chunk
+        asked = 0;
+        const auto again = t->prefill_chunk(q);
+        q.pos = two.position(), q.stop = nullptr, two.faulty = false;
+        check(again.message == "the second card" && q.pos == 3 && !t->prefill_chunk(q).ok(), "and the state is lost then, too");
     }
     Layers c;
     const auto s = make_conversation_session(c, "none");
