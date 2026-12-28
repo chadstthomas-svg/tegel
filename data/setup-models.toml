@@ -37,6 +37,7 @@ repo = "unsloth/Qwen4-35B-A3B-GGUF"
 revision = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
 licence = "apache-2.0"
 takes = { context-kib = 21.9, history-kib = 20, card-mib = 584, lent-mib = 410 }
+disk = { state-mib = 63 }
 convert = ["--compat-bf16", "--no-vision", "--name", "Qwen4-35B-A3B"]
 two-cards = "split"
 context = 1048576
@@ -134,6 +135,7 @@ repo = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
 revision = "230bd63684ec5070de38c6feecec8ce2767de429"
 licence = "mistral-5-ecosystem-open-weight-license"
 takes = { context-kib = 9, card-mib = 1280, lent-mib = 1380 }
+disk = { state-mib = 14 }
 convert = []
 two-cards = "auto"
 context = 1048576

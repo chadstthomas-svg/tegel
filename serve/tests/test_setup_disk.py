@@ -60,7 +60,7 @@ def test_the_kind_of_a_drive(tmp_path, monkeypatch, below, rotating, kind):
 
 
 def test_what_the_chats_write():
-    model = {**by_id("qwen4/UD-IQ4_XS"), "disk": {"state-mib": 63}}
+    model = by_id("qwen4/UD-IQ4_XS")
     full, less = (disk.writes(model, {**report(R3070), "kv": {"qwen4exp": kv}}) for kv in ("fp16", "int8"))
     assert full["heavy"] == pytest.approx(225e9, rel=.02) and less["heavy"] == pytest.approx(116e9, rel=.02)
     assert full["chat"] == pytest.approx(100_000 * 20 * 1024 + 3 * 63 * 2**20)

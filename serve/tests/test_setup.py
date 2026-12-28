@@ -361,7 +361,7 @@ def pc(hub, tmp_path, monkeypatch):
     monkeypatch.setattr(guided, "CONVERTER", tmp_path / "convert.py")
     model = {**by_id("qwen4/UD-IQ4_XS"), "pack": "p.basalt", "pack-bytes": 1000, "convert": [],
              "source": {"repo": "a/b", "revision": "r", "files": [file_of(0), {**file_of(1), "role": "drafter"}]}}
-    del model["drafter"]                        # `drafts` puts it back
+    del model["drafter"], model["disk"]         # `drafts` and `offered` put them back
     monkeypatch.setattr(table, "load", lambda: [model])
     monkeypatch.setattr(guided, "SPARE", 0)
     s = guided.Setup(str(engine), tmp_path / "models", tmp_path / "basalt_config.json")
