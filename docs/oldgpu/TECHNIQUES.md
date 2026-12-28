@@ -483,6 +483,14 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   cards. With 4 cells ahead on a GTX 1080, 16 rows: 0.461 to 0.398 ms in a window layer at position 5,000 and 1.352 to 1.096 ms in a global layer
   at 6,000, same bits; the drafter's layers (4 query heads a key head) get slower, 0.563 to 0.623 ms, and must keep the old loop. In
   a model run there a prompt was read 2 to 3 % faster, no more than two runs can differ by: not merged (see "Tried, no gain").
+- **Shared memory, Inkling 2:** timing variants that leave one stage out showed the bias taking 17 % of a window layer's time for 4.5 % of its
+  instructions: a warp's lanes read rows of the staged table 64 bytes apart, 16 lanes on the same bank of shared memory. The table now lies by
+  quads, a warp's reads beside each other. And the staged keys stay as the cache has them (8 bytes for four FP16 values, 4 for four INT8
+  codes), which takes a block from 37 to 30 KB: three blocks an SM on a GTX 10, two on an RTX 20. Kernel alone, 512 rows, GTX 1080: a
+  window layer 4.68 to 3.69 ms, a full layer over 8,000 keys 30.0 to 25.7 ms, over 32,000 keys 114.7 to 99.0 ms; RTX 2070 SUPER 4.15 to 3.01,
+  26.6 to 21.2 and 103 to 81.7 ms; RTX 3070 2.04 to 1.66, 13.3 to 11.8 and 50.9 to 45.5 ms. Same bits. Inkling 2 Mini on the GTX 1080, a cold
+  prompt of 8,190 tokens: 15.6 and 15.4 s to 14.5 and 14.4 s. Twice the threads a block were slower (5.3 ms for the window layer).
+  What the kernel still is: 37 % of its instructions are multiply-adds, and it runs them at about a fifth of the card's FP32 rate.
 - **How to find it** on a card without counters: time the kernel alone with the reads moved, bits frozen by a hash of the old kernel's outputs.
 - **Addresses and the bias table, Inkling 2 (855325e68):** the same kernel computed every cell's address as a 64-bit product, ten instructions on
   sm_61, which has no 32-bit multiplier, and its relative bias read 16 table values from the card's memory for every row and key, each lane of a
