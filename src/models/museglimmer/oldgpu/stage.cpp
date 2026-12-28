@@ -301,6 +301,7 @@ bool Stage::forward(int rows, int64_t pos0, bool cores, const Tap& tap, std::str
     if (s_.first == 0) add_norm(x_, nullptr, layers_.front().attn_norm, rows, g_.n_embd, g_.rms_eps, xn_, stream_);
     for (size_t i = 0; i < layers_.size(); ++i) {
         const Layer& l = layers_[i];
+        if (rows > s_.window && !stop_.go_on(stream_, err)) return false;
         if (!pieces([&](size_t at, int n, int64_t p) { return attention(l, xn_ + at, y_ + at, n, p, cores, err); })) return false;
         end(l.post_attn, l.ffn_norm);
         if (!pieces([&](size_t at, int n, int64_t) { return mlp(l, xn_ + at, y_ + at, n, cores, err); })) return false;

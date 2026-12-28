@@ -48,6 +48,7 @@
 #include "oldgpu/miss_share.hpp"
 #include "oldgpu/pack_form.hpp"
 #include "oldgpu/parts.hpp"
+#include "oldgpu/read_stop.hpp"
 #include "oldgpu/row_experts.hpp"
 #include "oldgpu/top_logits.hpp"
 #include "basalt/spec/draft_policy.hpp"
@@ -240,6 +241,9 @@ public:
     bool refused() const override { return refused_; }
     bool feed(const int32_t* tokens, int n, bool prompt) override;
     bool settle() override;
+    void stop_when(std::function<bool()> stop) override {
+        for (OldGpuQwen4Runtime* r = this; r != nullptr; r = r->next_.get()) r->stop_.when(stop);
+    }
     int window_rows() const override { return windows_ ? std::min(o_.spec, kRowTokens) : 1; }
     bool keep(int64_t position) override;
     bool drafts() const override { return !o_.mtp.empty(); }
@@ -1004,6 +1008,7 @@ private:
     // at once is done here, while the card runs the launches up to the chunk's first routing.
     std::function<bool()> beside_;
     bool run_beside() { return beside_ == nullptr || std::exchange(beside_, nullptr)(); }
+    basalt::oldgpu::ReadStop stop_;
     cudaEvent_t layers_done_ = nullptr;      // the last launch that reads an expert
     bool layers_ended(int rows);
     bool set_aside();
@@ -3023,10 +3028,14 @@ bool OldGpuQwen4Runtime::run_stage(int rows, int64_t pos0, bool prompt) {
     bool ok = block_ == nullptr || block_->drafter.begin(std::min(rows, block_->most), half_cores_, nullptr, d_mixed_, tap_slot_, err_);
     for (int64_t l = lo_; ok && l < hi_; ++l) {
         const int li = static_cast<int>(l);
-        ok = few ? run_row_layer(li, rows, prompt) : run_layer(li, rows, prompt);
+        ok = few ? run_row_layer(li, rows, prompt) : stop_.go_on(stream_, err_) && run_layer(li, rows, prompt);
     }
     if (helped_) ok = help_->settle(err_) && ok;   // after a failure too: the memory is the other card's again
-    if (!ok) return false;
+    if (!ok) {   // a stopped read, too: its copies from this card's host buffers end before the next chunk fills them
+        (void) cudaStreamSynchronize(stream_);
+        cold_.clear(), cpu_misses_.clear();
+        return false;
+    }
     if (window_open_) std::swap(d_gdn_state_all_, d_gdn_state_before_);
     if (few && next_ != nullptr) return row_open(d_R_, rows) && hand_on(rows, pos0, prompt, std::exchange(aside_next_, false));
     if (const cudaError_t e = cudaEventRecord(layers_done_, stream_); e != cudaSuccess) {

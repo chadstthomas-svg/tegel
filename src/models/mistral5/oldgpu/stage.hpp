@@ -76,7 +76,8 @@ public:
     static constexpr int kFewRows = 64;        ///< a prompt of at most this many has the bits of single rows
     /// The blocks over `rows` rows from position pos0, moving the state past them. `cores`: by the prompt's products, whose
     /// sums round otherwise than a single row's; a longer prompt has them for all its rows, so its chunks leave no trace.
-    bool forward(int rows, int64_t pos0, bool prompt, bool cores, std::string& err);
+    /// `stops`: a stopped read may end it between two blocks.
+    bool forward(int rows, int64_t pos0, bool prompt, bool cores, std::string& err, bool stops = true);
     /// The recurrent state after the first `kept` rows of the last forward, a decoded one. The cells past them are written
     /// again by the rows that come.
     bool keep(int kept, std::string& err);

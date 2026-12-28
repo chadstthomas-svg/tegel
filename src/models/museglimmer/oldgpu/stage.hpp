@@ -8,6 +8,7 @@
 #include "oldgpu/dense.hpp"
 #include "oldgpu/memory.hpp"
 #include "oldgpu/host_mlp.hpp"
+#include "oldgpu/read_stop.hpp"
 
 #include "basalt/core/checkpoint_regions.hpp"
 
@@ -59,6 +60,8 @@ public:
     ~Stage();
     /// Device bytes open() takes, and the server for its copy of the rings.
     static bool need(const Setup& s, uint64_t& bytes, std::string& err);
+    /// See Conversation::stop_when.
+    void stop_when(const std::function<bool()>& stop) { stop_.when(stop); }
     bool open(const Setup& s, std::string& err);
 
     /// The rows' residual and their first layer's input: the tokens' embeddings, normed, or as the stage before left both
@@ -111,6 +114,7 @@ private:
     Geometry g_;
     basalt::oldgpu::Tensors pack_;
     Memory mem_;
+    basalt::oldgpu::ReadStop stop_;
     cudaStream_t stream_ = nullptr;
     std::vector<Layer> layers_;
     basalt::oldgpu::HostMlps host_;

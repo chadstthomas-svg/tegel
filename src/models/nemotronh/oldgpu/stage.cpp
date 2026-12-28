@@ -399,12 +399,11 @@ bool Stage::forward(int rows, int64_t pos0, Rows how, std::string& err) try {
     const auto ahead = [&](int moe) { return !prompt || moe >= n_moe_ || experts_.read_ahead(moe, rows, err); };
     if (!ahead(0)) return false;
     for (const Layer& l : layers_) {
-        if (prompt && !stop_.go_on(stream_, err)) return false;
         rms_norm(x_, l.norm, rows, g_.n_embd, g_.rms_eps, h_, stream_);
         if (l.kind == 'E') {
             if (!moe(l, rows, how, err)) return false;
             add(x_, upd_, routed_, values, stream_);
-            if (!ahead(l.state + 1)) return false;
+            if ((prompt && !stop_.go_on(stream_, err)) || !ahead(l.state + 1)) return false;   // before the next experts are sent
             continue;
         }
         for (int r = 0; r < rows; r += kPiece) {

@@ -560,7 +560,7 @@ bool Stage::experts_done(const Block& b, int rows, bool prompt, bool cores, std:
     return dense_.run(stream_, b.lat_up, lat_, routed_, rows, cores, err);
 }
 
-bool Stage::forward(int rows, int64_t pos0, bool prompt, bool cores, std::string& err) try {
+bool Stage::forward(int rows, int64_t pos0, bool prompt, bool cores, std::string& err, bool stops) try {
     const core::OnDevice on(s_.device);
     if (rows < 1 || rows > rows_ || pos0 + rows > s_.context) return err = "rows outside the stage's chunk or context", false;
     if (!prompt && rows > s_.window) return err = "more decoded rows than the window holds", false;
@@ -592,7 +592,7 @@ bool Stage::forward(int rows, int64_t pos0, bool prompt, bool cores, std::string
         return r;
     };
     for (const Block& b : blocks_) {
-        if (prompt && !stop_.go_on(stream_, err)) return false;
+        if (prompt && stops && !stop_.go_on(stream_, err)) return false;
         if (prompt && b.moe >= 0 && !experts_.read_ahead(b.moe, rows, err)) return false;
         if (b.kind != Kind::Mlp) {
             if (b.moe >= 0) {
