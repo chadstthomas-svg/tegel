@@ -126,7 +126,7 @@ struct PlanOptions {
 namespace shape {
 inline constexpr int64_t kChunkRows = 8192, kSplitChunkRows = 2048;   ///< the most rows of a prompt chunk, on one card and on two
 inline constexpr int64_t kPieceRows = 512;    ///< rows the dense stages take at a time
-/// The same inside a chunk whose buffers lie in lent expert places, where the stages' own buffers lie too
+/// The same inside a chunk of more rows than this whose buffers lie in lent expert places, where the stages' buffers lie too
 inline constexpr int64_t kLongPieceRows = 2048;
 /// Whether a long prompt's dense products take their rows in 8-bit codes: the 35B-A3B (32 GDN value heads), whose outputs
 /// it left where they were (docs/precision/qwen4-35b-a3b.md). Flash-Next keeps 16-bit codes until its own outputs are

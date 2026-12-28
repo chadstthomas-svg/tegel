@@ -2186,7 +2186,8 @@ OldGpuQwen4Runtime::ChunkBuffers OldGpuQwen4Runtime::chunk_buffers(uint8_t* at, 
         b.scratch = own_.scratch, b.scratch_bytes = own_.scratch_bytes;
         return b;
     }
-    const int64_t P = b.piece = std::min(rows, long_piece_rows_);
+    // a chunk of one long piece or less keeps the short ones: the longer loan would send more of its experts to the CPU than the piece gains
+    const int64_t P = b.piece = rows > long_piece_rows_ ? long_piece_rows_ : piece_rows_;
     if (has_ple_) floats(b.ple_emb, P * gm_.n_embd);
     floats(b.hc_lo, P * gm_.hc_lr);
     floats(b.hc_rs, P * gm_.hc);
