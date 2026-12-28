@@ -2311,6 +2311,7 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
         pa.dense8 = shape::dense_rows_8bit(gm_.ssm_v_heads);
         pa.gdn_chunks = shape::gdn_in_chunks(gm_.ssm_v_heads);
         pa.hc_cores = shape::hc_on_cores(gm_.ssm_v_heads);
+        pa.bf16_cores = shape::bf16_on_cores(gm_.ssm_v_heads);
         const backend::Result r = ext_.prompt_products(device_, pa);
         if (!r.ok() && r.status != backend::Status::Refused) return check_result(r, "prompt products");
         prompt_products_ = r.ok();
@@ -4808,6 +4809,7 @@ double OldGpuQwen4Runtime::product_speed() {
     pa.dense8 = shape::dense_rows_8bit(gm_.ssm_v_heads);
     pa.gdn_chunks = shape::gdn_in_chunks(gm_.ssm_v_heads);
     pa.hc_cores = shape::hc_on_cores(gm_.ssm_v_heads);
+    pa.bf16_cores = shape::bf16_on_cores(gm_.ssm_v_heads);
     backend_ext::LinearPlan plan;
     plan.weight.source_fmt = plan.weight.device_fmt = w.fmt;
     plan.weight.rows = plan.out_rows = static_cast<int>(w.rows);

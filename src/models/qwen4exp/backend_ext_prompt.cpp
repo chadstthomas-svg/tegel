@@ -1,5 +1,6 @@
 // src/models/qwen4exp/backend_ext_prompt.cpp - see backend_ext_prompt.hpp.
 #include "models/qwen4exp/backend_ext_prompt.hpp"
+#include "models/qwen4exp/backend_ext_bf16_cores.hpp"
 #include "models/qwen4exp/backend_ext_gdn_chunk.hpp"
 #include "models/qwen4exp/backend_ext_gemm.hpp"
 #include "models/qwen4exp/backend_ext_hc_chunk.hpp"
@@ -37,6 +38,8 @@ struct Products {
     PromptProductsArgs size;
     bool gdn_chunks = false;       ///< size.gdn_chunks on a card with FP16 tensor cores, when no card of the run lacks them
     bool hc_cores = false;         ///< size.hc_cores likewise
+    /// size.bf16_cores likewise, where `low` holds a BF16 product's partial sums: 8-bit rows leave it to them
+    bool bf16_cores = false;
 
     ~Products() {
         for (void* p : {activations, static_cast<void*>(spans), static_cast<void*>(identity)})
@@ -97,6 +100,7 @@ void load_prompt(const Products& p) {
     load_block_kernels();
     if (p.gdn_chunks) load_gdn_chunk();
     if (p.hc_cores) load_hc_chunk();
+    if (p.bf16_cores) load_bf16_cores();
     load_qsa_kernels(a.kv_mode);
     load_prompt_qsa(a.kv_mode, core::device_tensor_cores() && !a.fp32);
 }
@@ -125,6 +129,8 @@ Result prompt_products_op(backend::Device&, const PromptProductsArgs& args) {
     for (int32_t r = 0; r <= args.rows; ++r) spans[2 * static_cast<size_t>(r) + 1] = r;
     for (int32_t i = 0; i < most; ++i) identity[static_cast<size_t>(i)] = i;
     p->activation_bytes = mmq::q8_bytes(most, args.cols);
+    p->bf16_cores = args.bf16_cores && args.dense8 && core::device_tensor_cores() && !args.fp32 &&
+                    static_cast<size_t>(args.rows) * kBf16WorkFloats * sizeof(float) <= p->activation_bytes;
     e = cudaMalloc(&p->activations, 2 * p->activation_bytes);
     if (e == cudaSuccess) p->low = static_cast<uint8_t*>(p->activations) + p->activation_bytes;
     if (e == cudaSuccess) e = cudaMalloc(reinterpret_cast<void**>(&p->spans), spans.size() * sizeof(int32_t));
@@ -155,6 +161,17 @@ bool prompt_gdn_chunks() {
 bool prompt_hc_cores() {
     const Products* p = prompt_arithmetic() ? products_here() : nullptr;
     return p != nullptr && p->hc_cores;
+}
+
+bool prompt_bf16_cores(const detail::MatView& w, const float* x, int64_t rows) {
+    const Products* p = prompt_arithmetic() ? products_here() : nullptr;
+    return p != nullptr && p->bf16_cores && w.fmt == QuantFormat::BF16 && rows <= p->size.rows && bf16_cores_covers(w.rows, w.cols) &&
+           w.row_bytes == 2 * w.cols && (reinterpret_cast<uintptr_t>(w.data) | reinterpret_cast<uintptr_t>(x)) % 16 == 0;
+}
+
+void prompt_bf16_product(cudaStream_t stream, const detail::MatView& w, const float* x, float* out, int64_t rows) {
+    bf16_cores_product(stream, {reinterpret_cast<const uint16_t*>(w.data), x, out, static_cast<float*>(products_here()->low), static_cast<int>(rows),
+                                static_cast<int>(w.rows), static_cast<int>(w.cols)});
 }
 
 bool prompt_covers(const detail::MatView& w, int64_t rows) {

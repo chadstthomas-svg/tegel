@@ -1115,6 +1115,43 @@ void test_prompt_hc_cores() {
     bench_prompt_hc("FP16 rows on the tensor cores");
 }
 
+/// A long prompt's products with BF16 matrices on the FP16 tensor cores: few outputs (the inputs divided among blocks)
+/// and many, against FP32.
+void test_prompt_bf16_cores() {
+    if (!core::device_tensor_cores()) return;
+    const int rows = 130, wide = 512, cols = 2048;
+    ext::PromptProductsArgs sizes{512, 4096, 2048};
+    sizes.dense8 = sizes.bf16_cores = true;
+    if (!ops->prompt_products(*device, sizes).ok()) return;
+    for (const int outs : {32, 256, 500, 2048}) {
+        const auto w = mat(QuantFormat::BF16, outs, cols);
+        ext::LinearPlan p;
+        p.weight = w->d, p.in_cols = cols, p.out_rows = outs;
+        ext::LinearArgs a;
+        a.x = dev(randn(static_cast<size_t>(wide) * cols)), a.out = dev_zero<float>(static_cast<size_t>(wide) * outs), a.stream = bstream(), a.rows = rows;
+        const size_t n = static_cast<size_t>(rows) * outs;
+        run(ops->linear(*device, p, a), "linear with a BF16 matrix");
+        const std::vector<float> want = fetch(a.out, n);
+        ext::cuda::prompt_arithmetic(true);
+        run(ops->linear(*device, p, a), "prompt linear with a BF16 matrix");
+        const std::vector<float> got = fetch(a.out, n);
+        const std::string name = "prompt linear BF16 " + std::to_string(outs) + "x" + std::to_string(cols);
+        check(got != want, name + " took the tensor cores");
+        compare_rounded(name, got, want, 1e-6, 2e-3);
+        a.rows = 3;
+        run(ops->linear(*device, p, a), "fewer prompt rows");
+        same(name, fetch(a.out, static_cast<size_t>(3) * outs), std::vector<float>(got.begin(), got.begin() + 3 * outs));
+        a.rows = wide;
+        double us[2];
+        for (const bool on : {true, false}) {
+            ext::cuda::prompt_arithmetic(on);
+            us[on] = micros([&] { ops->linear(*device, p, a); }, 10);
+        }
+        std::printf("  bench %s rows %d: %9.1f us on the tensor cores, %9.1f us in FP32\n", name.c_str(), wide, us[1], us[0]);
+        free_all();
+    }
+}
+
 /// The recurrence of a long prompt, in chunks of 16 rows on the FP16 tensor cores, against the row form on the same
 /// products; rows fed in parts that end with a chunk leave the same bits.  `HK`, `HV`: key and value heads.
 void test_prompt_gdn(int HK, int HV) {
@@ -1998,6 +2035,7 @@ int main(int argc, char** argv) {
     test_qsa_select();
     for (const bool coarse : {false, true}) test_prompt_products(coarse);
     test_prompt_hc_cores();
+    test_prompt_bf16_cores();
     test_prompt_gdn(16, 32);
     test_prompt_gdn(8, 24);
     test_row_products();

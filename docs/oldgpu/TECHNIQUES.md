@@ -38,6 +38,7 @@ The last two are dense: they have no experts.
 | [16 Recurrence beside the next products](#16-recurrence-beside-the-next-products) | **COULD** | **COULD** | yes | **COULD** | - | **COULD** | - |
 | [30 Recurrence in chunks on tensor cores](#30-recurrence-in-chunks-on-tensor-cores) (RTX) | yes | **COULD** | **COULD** | - | - | **COULD** | - |
 | [31 Hyper-connection products on tensor cores](#31-hyper-connection-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
+| [32 BF16 products on tensor cores](#32-bf16-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
 | [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | **COULD** | - | - |
@@ -302,6 +303,20 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
 - **Tried:** the codes exact in FP16 with their scales on the FP32 sums: 553 us, error 4.2e-4. The card's fast exponential in the gate:
   no gain.
 - **Gap:** Flash-Next keeps the integer products until its outputs are measured.
+
+### 32 BF16 products on tensor cores
+- **What:** the matrices a pack keeps in BF16 (router, the recurrence's gates, the n-gram embedding's keys, and others of
+  few outputs) were multiplied in FP32 a row group at a time. In a long prompt rows and weights are rounded to FP16 and
+  multiplied on the FP16 tensor cores with FP32 sums, in the tile of 31; a matrix of few outputs has its inputs divided
+  among blocks, at most 2,048 partial sums a row, which lie in the half of the activation buffer that 8-bit rows leave
+  unused.
+- **When:** RTX cards, feeds in the prompt arithmetic, matrices whose inputs are a multiple of 256. Not with a GTX card in
+  the run. Changes the output.
+- **Where:** `src/models/qwen4exp/backend_ext_bf16_cores.*`, chosen by `shape::bf16_on_cores`.
+- **Measured:** 512 rows, kernels alone, RTX 2070 SUPER, us in FP32 and on the cores: 32x2048 32 and 19, 256x2048 130
+  and 54, 500x2048 220 and 90, 2048x2048 977 and 303; error 2.1e-4 of the rms.
+  Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md).
+- **Gap:** Flash-Next keeps FP32 until its outputs are measured.
 
 ### 17 Short list of logits from the card
 - **What:** the card finds the highest logits. The host copies and searches these, not the whole vocabulary.

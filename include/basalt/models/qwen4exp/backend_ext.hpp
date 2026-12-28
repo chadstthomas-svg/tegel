@@ -711,6 +711,7 @@ struct PromptProductsArgs {
     bool dense8 = false;   ///< dense products take their rows in 8-bit codes, not 16-bit ones
     bool gdn_chunks = false;   ///< the GDN recurrence takes 16 rows at once on FP16 tensor cores, where every card has them
     bool hc_cores = false;     ///< the hyper-connections' products take FP16 rows on those cores, not integer codes
+    bool bf16_cores = false;   ///< products with BF16 matrices run there too, in FP16, not in FP32; with dense8 only
 };
 
 ///   out[i] = down_e @ (silu(gate_e @ x) * (up_e @ x))   for item i, the items grouped by expert.  A down matrix is read

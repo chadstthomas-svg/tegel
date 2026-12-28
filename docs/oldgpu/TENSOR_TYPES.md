@@ -134,7 +134,7 @@ decoder.
 | Q2_K | fast; prompts over 64 tokens on GTX 10 in FP32 rows, which is slow | fast | refused | yes, one question of 36 tokens |
 | Q4_0, Q4_1, Q5_0, Q5_1 | fast | fast | fast | not run |
 | MXFP4 | fast | fast | refused | not run |
-| F32, F16, BF16 | FP32 rows: slow in prompts over 64 tokens | one value at a time: slow | fast | BF16, dense only |
+| F32, F16, BF16 | FP32 rows: slow in prompts over 64 tokens (the 35B-A3B's BF16 matrices: FP16 on the tensor cores of RTX cards) | one value at a time: slow | fast | BF16, dense only |
 | IQ1_S, IQ1_M | fast | fast | refused | yes |
 | NVFP4 | fast | fast | refused | yes, short texts |
 | MXFP8 | fast in generation; prompts over 64 tokens on the FP16 tensor cores, and slow in FP32 rows when a card of the run is a GTX 10 or GTX 16 | fast | refused | yes, 1,000 tokens |

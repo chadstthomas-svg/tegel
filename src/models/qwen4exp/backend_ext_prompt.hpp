@@ -26,6 +26,10 @@ bool prompt_arithmetic();
 bool prompt_gdn_chunks();
 /// The same for the hyper-connections' products on the FP16 tensor cores (backend_ext_hc_chunk.hpp, PromptProductsArgs::hc_cores).
 bool prompt_hc_cores();
+/// Whether a product of `rows` rows with the BF16 matrix runs on the FP16 tensor cores (backend_ext_bf16_cores.hpp,
+/// PromptProductsArgs::bf16_cores), and that product, a pure enqueue.
+bool prompt_bf16_cores(const detail::MatView& w, const float* x, int64_t rows);
+void prompt_bf16_product(cudaStream_t stream, const detail::MatView& w, const float* x, float* out, int64_t rows);
 
 /// Whether prompt_product() takes this product now: the device is in the prompt arithmetic, prompt_products_op() readied it,
 /// and the format, the matrix and the row count suit it.
