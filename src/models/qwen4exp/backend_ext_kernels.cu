@@ -497,17 +497,18 @@ Result gdn_forward(backend::Device&, const GdnPlan& plan, const GdnArgs& args) {
     if (!grid_blocks(C, kThreads, conv_blocks, e, "gdn conv")) return e;
     if (!grid_blocks(rows * 2 * HK, kWarps, norm_blocks, e, "gdn norm")) return e;
     if (!grid_blocks(rows * HV, kWarps, close_blocks, e, "gdn close")) return e;
-    gdn_conv_kernel<<<conv_blocks, kThreads, 0, stream>>>(conv, qkv_buf, args.state + S * HV * S, rows, C);
-    gdn_qk_norm_kernel<<<norm_blocks, kThreads, 0, stream>>>(qkv_buf, C, S, 2 * HK, rows * 2 * HK, plan.eps);
-    if (cuda::prompt_gdn_chunks() && cuda::gdn_chunk_covers(static_cast<int>(S), static_cast<int>(HK), static_cast<int>(HV))) {
+    if (cuda::prompt_gdn_chunks() && cuda::gdn_chunk_covers(static_cast<int>(S), static_cast<int>(HK), static_cast<int>(HV)) && K == 4) {
         static_assert(gdn_scratch_bytes(16, 64 * 128, 32, 128) - gdn_scratch_bytes(0, 64 * 128, 32, 128) ==
                           16 * (64 * 128 + 2 * 32 * 128 + 2 * 32) * 4 + cuda::gdn_chunk_bytes(16, 16, 32),
                       "the scratch holds the chunks' packets");
         uint8_t* work = reinterpret_cast<uint8_t*>(beta_buf + rows * HV);
         work += (256 - reinterpret_cast<uintptr_t>(work) % 256) % 256;
-        cuda::gdn_chunk_solve(stream, {qkv_buf, alpha_buf, beta_buf, plan.dt_bias, plan.ssm_a, args.state, y_buf, work, static_cast<int>(rows),
-                                       static_cast<int>(HK), static_cast<int>(HV)});
+        // the convolution and the norm of q and k run inside
+        cuda::gdn_chunk_solve(stream, {qkv_buf, conv, args.state + S * HV * S, plan.eps, alpha_buf, beta_buf, plan.dt_bias, plan.ssm_a, args.state, y_buf, work,
+                                       static_cast<int>(rows), static_cast<int>(HK), static_cast<int>(HV)});
     } else {
+        gdn_conv_kernel<<<conv_blocks, kThreads, 0, stream>>>(conv, qkv_buf, args.state + S * HV * S, rows, C);
+        gdn_qk_norm_kernel<<<norm_blocks, kThreads, 0, stream>>>(qkv_buf, C, S, 2 * HK, rows * 2 * HK, plan.eps);
         GdnRecurrenceArgs ra{qkv_buf, alpha_buf, beta_buf, plan.dt_bias, plan.ssm_a, args.state, y_buf, rows, C, HK, HV, S};
         const dim3 grid(static_cast<unsigned>(kGdnState / kGdnColumns), static_cast<unsigned>(HV));
         gdn_recurrence_kernel<kGdnState><<<grid, kGdnColumns, 0, stream>>>(ra);

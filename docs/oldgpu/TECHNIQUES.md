@@ -296,6 +296,13 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
   `src/kernels/cuda/gdn_prompt.cu` for newer cards, here with FP16 products of 8 values a step, which RTX 20 has.
 - **Measured:** the 35B-A3B's GDN of 512 rows, kernels alone: RTX 2070 SUPER 2,795 to 2,493 us, RTX 3070 1,807 to 1,459 us; against
   the row form 2.9e-4 of the output's rms. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md).
+- **Convolution inside:** the convolution over a channel's last four rows and the norm of the q and k rows were passes of their own
+  over the projections, each bound by the card's memory traffic (365 us for reading and writing 2 x 67 MB of 2,048 rows on an RTX 3070).
+  The chunk's kernels now convolve what they read: the first kernel q and k, which it also normalizes, the second the values. The idea
+  is Basalt's (`gdn_prepare_kernel` and `gdn_chunk_kernel` convolve their inputs, Basalt-Ampere 4aaccf2ab); written new with the
+  arithmetic of the kernels it replaces, so the bits are the same. Measured, RTX 3070, 8,192 tokens, synced stages: GDN 0.058 to
+  0.052 ms a token, the read 3,241 to 3,279 and 3,304 tok/s. The row form of GTX cards keeps its passes: it reads the projections
+  while it writes its output, so there is no second buffer for convolved rows.
 - **Gap:** Flash-Next has the kernels (3 value heads a key head are tested) and keeps the row form until its outputs are measured.
   NemoChonk's and 27B's recurrences have other forms.
 
@@ -524,6 +531,7 @@ it. The CPU's experts in 3 use AVX2 at most.
 | NemoChonk's split cut by the cards' measured rates (11) | 27 of 44 blocks on the RTX 3070: cold 60,000 tokens read 19 % sooner, a turn of 285 new tokens 3.5 to 6.6 % later (83de5c715) | the card with more layers holds a smaller part of their experts, and writing misses more |
 | NemoChonk's prompt recurrence with 8 or 16 threads for a state row in place of 4 | alone, 2,048 rows: RTX 3070 4.20 ms, 2.82 with 8 and 3.43 with 16; RTX 2070 SUPER 4.10, 3.81 and 4.84. In the engine with 8, RTX 3070 with RTX 2070 SUPER, two runs each: split at 262,144, cold 12,000 tokens read in 9.96 against 9.89 s and 60,000 in 36.15 against 35.99 s; helper at 175,000, cold 16,000 in 14.28 against 14.37 s (763daa5a9 against 724ef32f0) | not traced. In a long chunk the recurrence runs beside the next piece's products (16); the sums change order, so a prompt's last bits would change |
 | 16 rows in one pass of a window kernel | slower on RTX 20 and RTX 30 | not traced |
+| Qwen4's GDN projections (Q5_K, 8,192 and 4,096 outputs) as FP16 products on weights dequantized once a piece, as Basalt's prompt path does, on the 128 x 128 kernel of `backend_ext_wide_gemm.*` (RTX 3070, 8,192 tokens) | GDN 0.075 against 0.058 ms a token, the read 3,090 against 3,220 tok/s, two runs | the integer products on 8-bit rows are the faster ones: 1,204 + 632 us for 2,048 rows against 2 x 929 + 929 us; Basalt's own FP16 products take 0.037 ms a token for the two matrices, ours 0.027 |
 | Qwen4's GDN recurrence on a second stream beside the gate's product (prompt pieces of 512 rows) | same bits; RTX 2070 SUPER 2,915 -> 3,091 us a piece, RTX 3070 1,851 -> 1,978 us | likely: the recurrence's few warps lose their turns to the product's on the same SM |
 | A tile of 128 x 128 for the FP16 tensor-core product (`weights_mma_kernel`), rows in cache-sized groups | same bits; 8192 x 2048 with 512 rows: RTX 2070 SUPER nothing beyond its drift (815 to 882 us), RTX 3070 608 -> 547 us but 256 x 8192 346 -> 1,500 us | not traced |
 | Qwen4's hyper-connection products as cuBLAS FP16 GEMMs on RTX 20 | 8,192 tokens: 0.540 against 0.541 ms a token; KLD -0.0015 ± 0.0007 against 16-bit rows | the FP32 to FP16 copy of the rows (43 us) and a dequantized copy for each read ate what cuBLAS won (74 + 114 us against 162 + 186); its sums depend on the row count; the own kernels of 31 came of it |
