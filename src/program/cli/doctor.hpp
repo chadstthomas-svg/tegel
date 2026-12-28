@@ -39,6 +39,7 @@ struct MachineReport {
     std::vector<DoctorCard> cards;
     std::vector<int> kernel_archs;      ///< TEGEL: as check_gpus takes them
     std::vector<std::string> models;    ///< TEGEL: the architectures it runs on these cards
+    std::vector<std::string> kv;        ///< TEGEL: the format in which each of them keeps a chat where --kv does not say
     std::vector<std::vector<std::string>> expert_types;   ///< TEGEL: as oldgpu::expert_type_groups gives them
     bool cublas_loaded = false;
     std::string cublas_path, cublas_version;

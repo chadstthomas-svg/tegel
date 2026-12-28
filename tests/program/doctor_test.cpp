@@ -82,6 +82,8 @@ int main() {
         r.expert_types = {{"Q8_0", "IQ4_XS"}, {"NVFP4"}};
         check(has(machine_json(r), "\"models\":[\"qwen4exp\",\"mistral5\"],\"expert_types\":[[\"Q8_0\",\"IQ4_XS\"],[\"NVFP4\"]]"),
               "json: the models it runs on them, and their experts' types");
+        r.kv = {"int8", "fp16"};
+        check(has(machine_json(r), "\"kv\":{\"qwen4exp\":\"int8\",\"mistral5\":\"fp16\"}"), "json: the format of each model's chats");
     }
 #endif
     // TEGEL-END

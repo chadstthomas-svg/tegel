@@ -25,6 +25,8 @@ MAPPED = 1 / 512                            # the card's table of it (pin_mappin
 BARE = 0.02                                 # a card that holds less of the experts than this holds none that matter
 CONTEXT, LONGER = 128 << 10, 256 << 10      # the tokens a chat can have: what every choice is judged by and offers, and the longer choice
 CONTEXT_MIN = 2048                          # what a person can type
+# bytes of a stored value: the 8-bit formats have a 16-bit scale for 64 values, and one that is not listed counts as fp16
+KV_BYTES = {"fp16": 2.0, "int8": 1 + 2 / 64, "fp8": 1 + 2 / 64}
 SHORTEST, STEP = 8 << 10, 4 << 10           # the shortest longest chat that is offered at all, and the steps in which it is looked for
 RESIDENT = 20480                            # tokens of a history in RAM that stay on the card (KV streaming's smallest window)
 CLASS = 4                                   # bits: no file above this class is recommended
@@ -122,6 +124,17 @@ def vram(model: dict, cards: list[dict], context: int) -> float:
     return held["card"] + context * takes["context-kib"] * 1024 + len(cards) * takes["card-mib"] * MIB + held["experts"] * MAPPED
 
 
+def stored(model: dict, report: dict) -> dict:
+    """The entry with a chat in the format that the program takes for this model by itself, as doctor says; the table has the sizes for fp16."""
+    part = KV_BYTES.get((report.get("kv") or {}).get(model.get("arch")), 2.0) / 2
+    if part == 1 or "takes" not in model:
+        return model
+    takes = model["takes"]
+    chat = takes.get("history-kib", takes["context-kib"])
+    less = {k: takes[k] - chat * (1 - part) for k in ("context-kib", "history-kib") if k in takes}
+    return {**model, "takes": {**takes, **less}}
+
+
 def placed(model: dict, cards: list[dict], context: int, spare: int = 0) -> tuple[float, float]:
     """Card memory as vram() has it, and the RAM of a history that the program keeps there since the cards cannot hold it. `spare`: bytes of
     each card to be left free."""
@@ -153,6 +166,7 @@ def fits(model: dict, report: dict, disk_needed: int, disk_free: int | None, con
     `disk_needed`: bytes still to be written, `keep`: bytes of each card to be left free. Too little RAM for the experts is never a no: the others are read from the SSD."""
     cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
     room = sum(map(free_vram, cards)) - keep * len(cards)
+    model = stored(model, report)
     out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0, "vram_free": room, "context": context,
            "cards": [round((c.get("vram_mib") or 0) / 1024) for c in cards]}
 

@@ -109,7 +109,7 @@ def test_what_fits_and_what_does_not():
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "7.4 GB VRAM, 14 GB RAM", "Slower: 7.4 GB run from RAM")
     assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
     assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
-    assert fit("inkling2/IQ4_NL", report(R3070))[2] == "Slower: a chat of this length leaves no room for experts on the card, so the CPU computes them"
+    assert fit("inkling2/IQ4_NL", report(R3070))[2] == "Slower: a full chat leaves no room for experts on the card, so the CPU computes them"
     assert [fit("inkling2/IQ4_NL", report(*c))[0] for c in ((R3070, R2070), (G1660,))] == [table.GOOD, table.SHORT]
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", f"Does not fit: needs 15 GB RAM {chat}, 6.0 GB are free")
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
@@ -127,6 +127,16 @@ def test_a_model_that_runs_only_with_short_chats_is_offered_and_not_recommended(
     assert [p["id"] for p in presets] == ["recommended", "roomy"] and {p["settings"]["max-context"] for p in presets} == {f["context"]}
     assert presets[0]["title"] == "The longest chat that fits" and "vram-reserve-mib" not in presets[1]["settings"]
     assert table.fit(by_id("qwen38-27b/UD-Q3_K_XL"), report(G1660))["fit"] == table.NO                     # not even a short one
+
+
+def test_a_chat_counts_in_the_format_that_the_program_takes():
+    pc = report(R3070)
+    for name in ("qwen4/UD-IQ4_XS", "inkling2/IQ4_NL"):
+        a, b = by_id(name), table.stored(by_id(name), {**pc, "kv": {by_id(name)["arch"]: "int8"}})
+        chat = a["takes"].get("history-kib", a["takes"]["context-kib"])
+        assert a["takes"]["context-kib"] - b["takes"]["context-kib"] == pytest.approx(chat * (1 - 66 / 128))
+        assert table.stored(a, pc) is a and table.stored(a, {**pc, "kv": {a["arch"]: "new"}}) is a
+    assert table.fit(by_id("inkling2/IQ4_NL"), {**pc, "kv": {"inkling2": "int8"}})["fit"] == table.GOOD
 
 
 def test_ram_in_use_is_named():

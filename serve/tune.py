@@ -212,7 +212,7 @@ def ngram_table(model: dict, entry: dict, report: dict, _folder: Path, _state) -
 
 def long_chats(model: dict, entry: dict, report: dict, _folder: Path, _state) -> Choices | str:
     """Whether the conversation lies in VRAM, or in RAM so that the card holds more experts."""
-    f = fit_of(model, entry, report, card_list(entry))
+    f, model = fit_of(model, entry, report, card_list(entry)), table.stored(model, report)
     context = f["context"]
     if "history-kib" not in model["takes"]:
         return "the model keeps them in VRAM"

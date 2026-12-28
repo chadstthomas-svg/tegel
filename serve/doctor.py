@@ -229,7 +229,7 @@ def json_report(machine: dict, argv: list[str], models_dir: str | None) -> dict:
     return {"schema": 1, "ok": all(c["status"] != "fail" for c in checks),
             "python": {"version": ".".join(str(v) for v in sys.version_info[:3]), "executable": sys.executable},
             "driver": machine.get("driver"), "gpus": machine.get("gpus"), "usable_gpus": machine.get("usable_gpus"),
-            "models": machine.get("models"), "expert_types": machine.get("expert_types"), "cpu": machine.get("cpu"), "cuda": machine.get("cuda"),
+            "models": machine.get("models"), "expert_types": machine.get("expert_types"), "kv": machine.get("kv"), "cpu": machine.get("cpu"), "cuda": machine.get("cuda"),
             "ram": machine.get("ram"), "disk": disk, "checks": checks}
 
 

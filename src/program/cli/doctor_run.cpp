@@ -8,6 +8,7 @@
 // TEGEL-BEGIN: old-GPU profile build code (0 in legacy/modern; 120/121 upstream)
 #include "basalt/core/cuda_cc.hpp"
 #if defined(BASALT_TEGEL_OLDGPU)
+#include "basalt/model/adapter.hpp"
 #include "basalt/models/builtin.hpp"
 #include "oldgpu/blocks.hpp"
 #include "oldgpu/row_types.hpp"
@@ -110,6 +111,7 @@ MachineReport machine_report() {
     r.kernel_archs = basalt::oldgpu::kernel_archs();
     basalt::models::register_builtin_models();
     r.models = basalt::models::models_before_sm80(true);
+    for (const std::string& m : r.models) r.kv.push_back(basalt::model::kv_default(basalt::model::find_adapter(m.c_str())->kv_formats()));
     r.expert_types = basalt::oldgpu::expert_type_groups();
 #endif
     r.findings.push_back(check_gpus(r.cards, r.cards_known, basalt::core::kCudaCC, r.kernel_archs));

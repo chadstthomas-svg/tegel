@@ -142,7 +142,7 @@ def verdict(f: dict) -> str:
         "fits": "Should fit" if "total" in f else "Fits",
         "together": f"May not fit: {memory(f.get('free', 0))} are free",
         "ssd": f"Slower: {over} are read from the SSD",
-        "bare": f"Slower: a chat of this length leaves no room for experts on the card{'s' if len(f['cards']) > 1 else ''}, so the CPU computes them",
+        "bare": f"Slower: a full chat leaves no room for experts on the card{'s' if len(f['cards']) > 1 else ''}, so the CPU computes them",
         "mlp": f"Slower: {over} run from RAM",
         "vram": f"{NO}needs {memory(f.get('vram', 0), up=True)} VRAM {chat}, {memory(f['vram_free'])} of {cards} are usable",
         "ram": f"{NO}needs {memory(f.get('ram', 0), up=True)} RAM {chat}, {memory(f['ram_free'])} are free",
