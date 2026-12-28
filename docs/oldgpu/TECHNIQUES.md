@@ -56,6 +56,7 @@ The last two are dense: they have no experts.
 | [29 Fixed places in a RAM too small for all experts](#29-fixed-places-in-a-ram-too-small-for-all-experts) | yes | yes | (k) | (k) | (k) | - | - |
 | [35 Small tables on the card, not in host memory](#35-small-tables-on-the-card-not-in-host-memory) | yes | yes | yes | yes | yes | - | - |
 | [37 Written rows in 16 bits](#37-written-rows-in-16-bits) | (m) | (m) | (m) | (m) | (m) | (m) | yes |
+| [38 Windows of 16-bit rows on the int8 tensor cores](#38-windows-of-16-bit-rows-on-the-int8-tensor-cores) | (m) | (m) | (m) | (m) | (m) | (m) | yes |
 
 - (a) Not in chunks of over 2,048 rows on one card: see the limits of 2.
 - (b) Windows of up to 64 rows. From 8 or 9 rows the CPU was too slow on the two machines measured, and the window crosses the link whole.
@@ -375,6 +376,28 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
   without this and without 27 in Muse, had 47.6 and 47.8, with the drafter 32.2 and 35.8.
 - **Output:** changes it. The same 72 conversations, 9,216 rows, KL divergence to the BF16 model: 0.11499 with either, one-sided bound of the
   difference +0.00001, first choice right 89.87 and 89.85 %. With 8-bit codes, on 36 of them: +0.00275 over FP32, more than the limit of +0.002.
+
+### 38 Windows of 16-bit rows on the int8 tensor cores
+- **What:** a drafted window is several rows of activations against the same weights, and 37 pays a byte dot product for each row. The int8
+  tensor cores take 16 rows at once: a thread decodes its 8 weights straight into the product's weight registers, the window's codes of a
+  span wait in shared memory, and a group of 32 values is one product for each of the two bytes of a code. The sums are those of 37, exact
+  in integers, so the bits are the same and a drafted text stays the plain one.
+- **When:** 37 applies and the window has 5 rows or more (`kTileFrom` in `int_rows.cu`); below that the rows are cheaper.
+- **Where:** `row::int_tile_kernel` in `src/oldgpu/int_block.cuh`, chosen inside `int_product`; RTX 30 `m16n8k32`, RTX 20 four `m8n8k16`.
+  The shape (activations staged once, weights decoded into registers, 16 rows a product) is that of Strata's 16-row tiles (Niko1221/Strata
+  #10799, MIT) and of Basalt's `window_gemm`; the arithmetic and the code are Tegel's.
+- **Kernel alone,** ms a product, rows of 37 and the tile. RTX A4000, IQ3_S 19,968 x 6,656 (Muse's MLP): 4 rows 0.392 and 0.398, 8 rows 0.444
+  and 0.401, 16 rows 0.807 and 0.406, 32 rows 1.615 and 0.80; 6,656 x 19,968: 8 rows 0.542 and 0.454, 16 rows 0.889 and 0.465.
+  RTX 3070, IQ3_S 4,096 x 4,096: 8 rows 0.070 and 0.051, 16 rows 0.096 and 0.052. RTX 2070 SUPER, the same: 8 rows 0.116 and 0.103, 16 rows
+  0.205 and 0.103. The tile costs about 1.85 single rows whatever the window: the group's factor and the two bytes of a code cost as much
+  arithmetic as decoding the weights.
+- **In the engine,** Muse GSQ-RCO-IQ3_S with its drafter (`--spec 16`), wholly on one RTX A4000, context 16,896, FP16 keys and values, greedy,
+  prompt read cold, 128 tokens written, old new new old (eb87981ae754 of 14f05f2d6 against 84be8de9177e): after 2,048 tokens 31.9 and 31.2 ms
+  a token before, 25.8 and 27.0 with it (-16 %); after 8,192 tokens 34.8 and 32.0 before, 33.6 and 28.9 with it (-6 %, less than the two
+  runs of an arm differ: the planner offers 142 to 217 drafts for the same text from load to load). Texts unchanged.
+- **Output:** same bits. `oldgpu_int_rows_test` compares rows and tile with the definition for 7 types and 1 to 64 rows (RTX A4000, RTX 3070,
+  RTX 2070 SUPER).
+- **Gap:** K types and IQ4_XS (a quarter of a window's product time) still take FP32 rows. GTX 10 has no tensor cores.
 
 ### 16 Recurrence beside the next products
 - **What:** a recurrence has few threads and long waits. On a second stream the next piece's products fill the card.
@@ -786,6 +809,8 @@ it. The CPU's experts in 3 use AVX2 at most.
 | A prompt tile's next activations (and, for Q8_0, Q4_K, Q5_K and IQ4_XS, its next weights) read into registers before the dots of the tile it has, so that the card's memory answers while they run | same bits (22 formats, every launch of prefill_mmq_tiles_test). 4096 x 4096 with 512 rows, 8 bits, ms without and with: RTX 2070 SUPER Q8_0 0.449-0.456 / 0.460, Q4_K 0.498-0.505 / 0.537, Q5_K 0.534-0.545 / 0.541, IQ4_XS 0.422-0.437 / 0.435; RTX 3070 Q8_0 0.269-0.281 / 0.305-0.321, Q4_K 0.291-0.314 / 0.288-0.310, Q5_K 0.305-0.316 / 0.311-0.325, IQ4_XS 0.261-0.278 / 0.260-0.272; GTX 1080 (activations only, 16 experts of 1280 x 2560, 256 rows) Q8_0 1,799 / 1,830-1,841 us, Q4_0 1,738-1,796 / 1,782-1,798. The GTX 16 kernels on an RTX 2070 SUPER, activations only: Q8_0 0.887-0.905 / 0.852-0.868, IQ4_XS 0.874-0.888 / 0.845-0.854, Q4_K 0.968-0.977 / 0.930-0.948, Q5_K 0.973-0.997 / 0.962-0.972: 2 to 4 %, not taken | the tiles of a launch run with the activation tile varying fastest, so the blocks that run together read few weight tiles and one column block: the card's cache answers, there is no wait to hide, and the held values cost registers. A model kernel that walked the weight tiles first had gained 25 % (RTX 2070 SUPER) and 14 % (RTX 3070) and misled. On a GTX 1080 a tile loaded once is no faster than one loaded every step |
 | Qwen4's GDN recurrence on a second stream beside the gate's product (prompt pieces of 512 rows) | same bits; RTX 2070 SUPER 2,915 -> 3,091 us a piece, RTX 3070 1,851 -> 1,978 us | likely: the recurrence's few warps lose their turns to the product's on the same SM |
 | A tile of 128 x 128 for the FP16 tensor-core product (`weights_mma_kernel`), rows in cache-sized groups | same bits; 8192 x 2048 with 512 rows: RTX 2070 SUPER nothing beyond its drift (815 to 882 us), RTX 3070 608 -> 547 us but 256 x 8192 346 -> 1,500 us | not traced |
+| The 16-bit rows of 37 with weights and codes read where they lie, nothing copied to shared memory (four threads a row walk its spans) | same bits; RTX A4000, IQ3_S 19,968 x 6,656, one row 0.216 -> 0.407 ms, 8 rows 0.437 -> 0.653 | each span waits for its own cache misses: the committed kernel loads the next span while it sums one |
+| The tile of 38 in blocks of 256 or 512 threads | same bits; RTX A4000, IQ3_S 16 rows: 4,096 x 4,096 0.063 -> 0.072 and 0.073 ms; 19,968 x 6,656 0.406 -> 0.398 and 0.462 | staging the window's codes is not what the tile waits for |
 | Qwen4's hyper-connection products as cuBLAS FP16 GEMMs on RTX 20 | 8,192 tokens: 0.540 against 0.541 ms a token; KLD -0.0015 ± 0.0007 against 16-bit rows | the FP32 to FP16 copy of the rows (43 us) and a dequantized copy for each read ate what cuBLAS won (74 + 114 us against 162 + 186); its sums depend on the row count; the own kernels of 31 came of it |
 | Qwen4's block drafter gives the further drafts of its last block while the text follows it, instead of a new block each window | RTX 2070 SUPER, 128 tokens after 1,610 to 1,846, one start each: code 102.6 to 100.8 tok/s, chat 83.4 to 83.7, story 75.3 to 76.8 | a block's later drafts are kept less often than a new block's first ones, and a draft costs only 2.6 ms |
 | One launch for the three steps of a shared expert | 13.3 to 20.8 us, RTX 3070 | not traced |
