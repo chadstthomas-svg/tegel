@@ -756,7 +756,8 @@ private:
     // the list lacks, the newest ones; all of the head without a list.
     struct DraftHead {
         WeightPlan weight;
-        std::vector<int32_t> ids;            // the token of each row; empty: the row is the token
+        std::vector<int32_t> ids;            // the token of each row; empty: `first` and the tokens after it
+        int32_t first = 0;
         std::vector<int32_t> row;            // of each token, -1: not among them
         size_t listed = 0, noted = 0;        // the list's rows, and the context's tokens given one after them
         uint8_t *d_rows = nullptr, *h_context = nullptr;
@@ -816,6 +817,10 @@ private:
         DraftHead head;
         int most = 0;                        // rows of a chunk that join the context, its last ones
         int64_t from = 0, at = 0;            // the context holds the positions from `from` up to `at`
+        bool asked = false;                  // for a draft since the last rows came
+        /// The first position whose cells no later row took: a draft's block, the anchor and its drafts, follows the context's rows.
+        int64_t oldest() const { return at + 1 + drafter.drafts() - drafter.cells(); }
+        std::vector<int32_t> tokens;         // of the rows of a part of the head that is scored without a list
     };
     std::unique_ptr<Block> block_;
     int tap_slot_ = 0;                       // which of the two sets of rows between the cards this stage fills, or reads
@@ -5138,6 +5143,7 @@ bool OldGpuQwen4Runtime::load_mtp() {
 /// The rows of the main head for the tokens the pack lists, so that a draft reads a part of it, and room for the context's.
 bool OldGpuQwen4Runtime::load_draft_head(const core::ModelFile& file, DraftHead& h) {
     h.weight = head_plan_.weight;
+    h.first = static_cast<int32_t>(head_from_);
     const auto source = meta_tensors_.find("output.weight");
     if (file.find("mtp/draft_vocab") == nullptr || source == meta_tensors_.end() || source->second.fmt != stored_format(h.weight)) return true;
     std::vector<uint8_t> list;
@@ -5313,7 +5319,7 @@ bool OldGpuQwen4Runtime::mtp_cells(const float* R, const int32_t* next, int64_t 
     for (int64_t i = 0; i < m.head.weight.rows; ++i)
         if (m.h_logits[i] > *best - 16.0f) sum += std::exp(m.h_logits[i] - *best);
     *id = static_cast<int32_t>(best - m.h_logits);
-    if (!m.head.ids.empty()) *id = m.head.ids[static_cast<size_t>(*id)];
+    *id = m.head.ids.empty() ? m.head.first + *id : m.head.ids[static_cast<size_t>(*id)];
     *chance = static_cast<float>(1.0 / sum);
     return true;
 }
@@ -5391,10 +5397,14 @@ bool OldGpuQwen4Runtime::load_block() {
     s.shape = shape, s.pack = b.pack.tensors(), s.context = o_.max_context, s.chunk = b.most, s.piece = static_cast<int>(std::min<int64_t>(piece_rows_, b.most));
     s.hold = std::min(s.piece, 8 * shape.block);   // while the policy asks for no drafts, the context is brought up to date once in so many rows
     if (!load_draft_head(*b.file, b.head)) return false;
+    if (b.head.ids.empty() && b.head.first > 0) {
+        b.tokens.resize(static_cast<size_t>(head_rows_));
+        std::iota(b.tokens.begin(), b.tokens.end(), b.head.first);
+    }
     s.half_cores = half_cores_, s.device = dev_index_, s.stream = stream_, s.head_rows = b.head.ids.empty() ? head_rows_ : static_cast<int64_t>(b.head.listed) + kContextRows;
     for (const int layer : b.pack.layers()) s.crossing += layer < lo_;
     s.score = [this, &b](const float* x, int rows, float* logits, int64_t& n, const int32_t*& ids, std::string& err) {
-        n = b.head.weight.rows, ids = b.head.ids.empty() ? nullptr : b.head.ids.data();
+        n = b.head.weight.rows, ids = !b.head.ids.empty() ? b.head.ids.data() : b.head.first > 0 ? b.tokens.data() : nullptr;
         for (int r = 0; r < rows; r += kRowTokens)
             if (!row_products({product(b.head.weight, x + r * gm_.n_embd, logits + r * n, std::min(kRowTokens, rows - r))}, "draft head")) return err = err_, false;
         return true;
@@ -5437,11 +5447,12 @@ bool OldGpuQwen4Runtime::block_follow(int64_t pos0, int rows, bool prompt) {
     const int n = std::min(rows, b.most);
     const int64_t first = pos0 + rows - n;
     if (first > b.at || first < b.from) b.from = first;   // rows are missing before these, or none is held
-    else b.from = std::min(first, std::max(b.from, b.at - b.drafter.cells()));   // later rows took the oldest cells
+    else b.from = std::min(first, std::max(b.from, b.oldest()));
     b.at = first + n;
     b.drafter.forget(b.from);
     if (prompt && !note_tokens(b.head, chunk_tokens_.data(), rows)) return false;
-    if (!b.drafter.commit(n, first, half_cores_, err_) || !mark(kStageHost)) return false;
+    // while drafts are asked for, the rows join behind the head at work on them, before the next draft is asked for
+    if (!b.drafter.commit(n, first, half_cores_, err_) || (std::exchange(b.asked, false) && !prompt && !b.drafter.settle(err_)) || !mark(kStageHost)) return false;
     book_draft(before);
     return true;
 }
@@ -5452,6 +5463,7 @@ bool OldGpuQwen4Runtime::block_draft(int32_t anchor, int64_t position, int n, in
     n = static_cast<int>(std::min<int64_t>(n, o_.max_context - 1 - position));
     // the context ends at the anchor, or a few dropped rows later, which the block writes over
     if (n < 1 || position > b.at || position <= b.from || b.at - position >= b.pack.shape().block) return true;
+    b.asked = true;
     stage_t0_ = std::chrono::steady_clock::now();
     double before[kStageCount];
     std::copy(std::begin(stage_ms_), std::end(stage_ms_), before);
@@ -5465,7 +5477,7 @@ void OldGpuQwen4Runtime::forget_context(int64_t from) {
     if (next_ != nullptr) return next_->forget_context(from);
     if (block_ == nullptr) return;
     Block& b = *block_;
-    b.from = std::max(b.from, b.at - b.drafter.cells());   // later rows took the oldest cells
+    b.from = std::max(b.from, b.oldest());
     b.at = std::min(b.at, std::max<int64_t>(from, 0));
     b.from = std::min(b.from, b.at);
     b.drafter.drop(b.at);
