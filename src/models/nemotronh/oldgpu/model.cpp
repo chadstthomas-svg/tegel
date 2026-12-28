@@ -72,22 +72,30 @@ bool Model::lay(const model::LoadRequest& req, const Pack& pack, const uint8_t* 
         out.stages[1].head_rows = HeadPart::first(g.n_vocab);
         out.head = HeadPart::bytes(Stage::output_matrix(pack, file, s.window));
     }
-    for (size_t i = 0; i < devices.size(); ++i) {
-        Stage::Setup& t = out.stages[i];
-        t.device = devices[i];
-        // the count leaves out what the driver rounds each of the tier's allocations up to
-        const auto room = [&](const Stage::Need& n) { return n.all() + (i == 0 ? out.head : 0) + 8 * backend::WeightMemory::kPage + t.keep_free; };
-        Stage::Need& n = out.needs.emplace_back();
-        // lending takes rows of the stage's own beside a long chunk's: a card without room for both keeps the chunk's alone
-        for (const bool lends : {t.chunk > Stage::kPiece, false}) {
-            t.lends = lends;
-            if (!Stage::need(t, n, err)) return false;
-            if (room(n) <= free[i]) break;
+    // the longest prompt chunk with which every card holds its layers: a shorter one's buffers take less, and a long prompt more time
+    bool read = true;
+    (void) basalt::oldgpu::halve_to_fit(s.chunk, Stage::kPiece, [&](int rows) {
+        out.needs.clear(), out.why.clear();
+        for (size_t i = 0; i < devices.size() && read && out.why.empty(); ++i) {
+            Stage::Setup& t = out.stages[i];
+            for (Stage::Setup& all : out.stages) all.chunk = rows;
+            t.device = devices[i];
+            // the count leaves out what the driver rounds each of the tier's allocations up to
+            const auto room = [&](const Stage::Need& n) { return n.all() + (i == 0 ? out.head : 0) + 8 * backend::WeightMemory::kPage + t.keep_free; };
+            Stage::Need& n = out.needs.emplace_back();
+            // lending takes rows of the stage's own beside a long chunk's: a card without room for both keeps the chunk's alone
+            for (const bool lends : {rows > Stage::kPiece, false}) {
+                t.lends = lends;
+                read = read && Stage::need(t, n = {}, err);
+                if (!read || room(n) <= free[i]) break;
+            }
+            if (read && room(n) > free[i])
+                out.why = "layers " + std::to_string(t.first) + " to " + std::to_string(t.last - 1) + " take " + gib(room(n)) + " on card " + std::to_string(t.device) + " with a context of " +
+                          std::to_string(context) + " and " + std::to_string(rows) + " rows of a prompt at a time, and " + gib(free[i]) + " are free";
         }
-        if (room(n) > free[i] && out.why.empty())
-            out.why = "layers " + std::to_string(t.first) + " to " + std::to_string(t.last - 1) + " take " + gib(room(n)) + " on card " + std::to_string(t.device) + " with a context of " +
-                      std::to_string(context) + ", and " + gib(free[i]) + " are free";
-    }
+        return !read || out.why.empty();
+    });
+    if (!read) return false;
     return true;
 }
 
@@ -111,7 +119,7 @@ void Model::plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     if (!lay(ask.req, read.pack, nullptr, p.context, free, laid, err)) return (void) (p.reason = "nemotronh: " + err);
     p.why = laid.why;
     if (g.context_length > 0 && p.context > g.context_length) p.why = "--max-context " + std::to_string(p.context) + " is over the model's " + std::to_string(g.context_length);
-    for (size_t i = 0; i < laid.stages.size(); ++i) {
+    for (size_t i = 0; i < laid.needs.size(); ++i) {   // where the plan does not fit, up to the first card that lacks room
         const Stage::Setup& s = laid.stages[i];
         const Stage::Need& n = laid.needs[i];
         model::CardMemory& c = p.cards.emplace_back();
@@ -167,6 +175,9 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         return fail(laid.why + (longest > 0 ? "; --max-context " + std::to_string(longest) + " is the most that fits" : "; no context fits"));
     }
     const Stage::Setup& s = laid.stages.front();
+    if (s.chunk < std::min<int64_t>(kChunk, context_))
+        basalt::log::warn("basalt nemotronh", "a context of %lld tokens leaves VRAM for %d tokens of a prompt at a time, not %d: a longer prompt takes longer; a smaller --max-context keeps the speed",
+                          static_cast<long long>(context_), s.chunk, kChunk);
     chunk_ = s.chunk, window_ = s.window;
     if (laid.stages.size() > 1) {
         int moe = 0;
