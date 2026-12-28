@@ -156,14 +156,14 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   On an RTX 3070 alone (PCIe 4.0 x8), same commits and context: 600 tokens after 1,999 written 10.7 % faster, 256 after 159 8.3 % faster, the
   1,999 tokens read as before.
 - **Longer pieces (Qwen4, Flash-Next):** the dense stages take a chunk in pieces, whose buffers and scratch were the stages' own for 512 rows.
-  In a chunk of over 2,048 rows those lie in the lent places too, for pieces of 2,048 rows (`shape::kLongPieceRows`; halved where the tier is
-  too small for the chunk), so the kernels' launches fill the card better and no place is taken for good. A chunk of up to 2,048 rows keeps
-  pieces of 512: with the longer loan an RTX 2070 SUPER read 2,048 tokens 1.6 % slower (1,697 against 1,722 tok/s), more of the prompt's
-  experts going to the CPU. Same bits.
-  Measured, 35B-A3B UD-IQ4_XS, a read of 8,192 tokens: RTX 2070 1,798 to 1,877 tok/s (16,384 tokens: 1,722 to 1,810),
-  GTX 1080 988 to 1,043, RTX 3070 3,178 to 3,314, the pair of an RTX 3070 and an RTX 2070 SUPER 3,495 to 3,624. The expert places are as
-  before on each. The longer loan costs after the read: the first 32 tokens after 8,192 take 551 ms in place of 544 on the RTX 2070, and the
-  GTX 1080 writes the same text at 41.5 tok/s in place of 41.6.
+  In a chunk with lent places those lie there too, for pieces of 2,048 rows (`shape::kLongPieceRows`; halved where the tier is too small for
+  the chunk), so the kernels' launches fill the card better and no place is taken for good. Same bits.
+  Measured, 35B-A3B UD-IQ4_XS, a read of 8,192 tokens: RTX 2070 1,798 to 1,877 tok/s (16,384 tokens: 1,722 to 1,810; 2,048: no gain),
+  GTX 1080 988 to 1,043; of 8,492 tokens without a start profile: RTX 3070 3,178 to 3,314, the pair of an RTX 3070 and an RTX 2070 SUPER
+  3,495 to 3,624. The expert places are as before on each. The longer loan costs after the read: the first 32 tokens after 8,192 take 551 ms
+  in place of 544 on the RTX 2070, and the GTX 1080 writes the same text at 41.5 tok/s in place of 41.6. It also costs one case: a cold read
+  of 2,048 tokens on an RTX 2070 SUPER alone, 1,697 against 1,727 tok/s (4,096 tokens: level), more of the chunk's experts going to the CPU.
+  Keeping the pieces of 512 for chunks of up to 2,048 rows mends that case and loses more elsewhere (see "Tried, no gain").
 - **Cost:** a chunk over 512 rows empties the lent places, and their experts come back over the link while it is read. Where the card is
   the limit of a read this is hidden; Inkling's read above pays 0.1 s for it.
 - **Check the profile first:** without the recorded start profile the same change gave Inkling 1.8 % (the extra places took experts that are
@@ -506,6 +506,7 @@ it. The CPU's experts in 3 use AVX2 at most.
 | CPU share limit raised from 512 to 1,024 pairs | no change (f231390a3) | not traced |
 | A short chat gets a long one's K/V room back after 64 tokens although the server closed its thinking in between (Qwen4 split, context 262,144) | writing 0 to 1 % faster with 7,067 experts' places in place of 4,556 or 6,391; each visit 33 ms longer and the long chat's next first token 41 ms later (11e42a6b0) | the places that come back held the least used experts and start empty |
 | Flash-Next on a split: the CPU also takes experts the tier wants but the other card computes, or any | turns of 134 to 704 new tokens 0 to 3 % faster, or 3 to 9 % slower; one run each (6addbdbee) | few are left on the second card, and the CPU is no faster than the two links |
+| Chunks of up to 2,048 rows keep the pieces of 512 and the stages' own buffers (5, longer pieces) | RTX 2070 SUPER, 2,048 tokens cold: 1,729 against 1,697 tok/s. But the pair with an RTX 3070, whose chunks have 2,048 rows: 8,192 tokens 3,680 3,619 3,691 against 3,791 3,797 3,797, 2,048 tokens 2,420 2,409 2,338 against 2,465 2,514 2,472; RTX 2070, 1,109 new tokens after 8,191 kept: 803 against 755 ms, 4 runs each (fed0eed73, taken back) | the longer pieces gain more on the card than the longer loan costs on the CPU, except in the one case |
 | Flash-Next on a split reads 3,048 tokens in one chunk instead of two | 4,314 against 3,606 to 3,614 ms, one run (6addbdbee) | a chunk of over 2,048 rows has neither the CPU's part nor the other card's help |
 | Nemotron's split cut by measured rates (11): 30 + 22 layers in place of 28 + 24, RTX 3070 with RTX 2070 SUPER | cold reads 8 % faster, but a turn of 600 new tokens and 500 written in a kept chat took 4,129 ms against 4,080 at 8,000 tokens and 3,661 against 3,611 at 16,000 (two runs each) | the second card keeps fewer of its experts, and writing is most of a turn; not merged (f4c270b48) |
 | A long prompt's expert product by columns, skipping the 91 % of hidden values that round to zero (1) | 512 rows: 0.99 (RTX 3070) and 1.25 (RTX 2070 SUPER) of today's time; 2,048: 2.2 and 2.0; 4,096: 2.4 and 2.2 (kernel bench, not merged) | today's product runs on the int8 tensor cores; the scales alone cost the column product as much |

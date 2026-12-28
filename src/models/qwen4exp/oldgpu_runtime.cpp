@@ -2178,9 +2178,7 @@ OldGpuQwen4Runtime::ChunkBuffers OldGpuQwen4Runtime::chunk_buffers(uint8_t* at, 
     floats(b.router_logits, rows * gm_.n_expert);
     b.parts = parts;
     part(b.stream, static_cast<int64_t>(static_cast<uint64_t>(parts * kStreamBlobs) * stream_blob_ + core::ExpertCache::kReadPast));
-    // a chunk of one long piece or less keeps the stages' own buffers and their short pieces, as does a tier too small for longer ones:
-    // the longer loan would send more of the chunk's experts to the CPU than the piece gains
-    if (rows <= long_piece_rows_ || long_piece_rows_ <= piece_rows_) {
+    if (rows <= piece_rows_) {   // with the stages' own buffers
         b.piece = own_.piece, b.select_rows = own_.select_rows;
         b.ple_emb = own_.ple_emb, b.hc_lo = own_.hc_lo, b.hc_rs = own_.hc_rs;
         b.q_full = own_.q_full, b.qcur = own_.qcur, b.kcur = own_.kcur, b.vcur = own_.vcur, b.attn = own_.attn, b.attn_gated = own_.attn_gated;
@@ -2188,7 +2186,7 @@ OldGpuQwen4Runtime::ChunkBuffers OldGpuQwen4Runtime::chunk_buffers(uint8_t* at, 
         b.scratch = own_.scratch, b.scratch_bytes = own_.scratch_bytes;
         return b;
     }
-    const int64_t P = b.piece = long_piece_rows_;
+    const int64_t P = b.piece = std::min(rows, long_piece_rows_);
     if (has_ple_) floats(b.ple_emb, P * gm_.n_embd);
     floats(b.hc_lo, P * gm_.hc_lr);
     floats(b.hc_rs, P * gm_.hc);
