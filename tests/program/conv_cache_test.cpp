@@ -182,6 +182,15 @@ int run_conv_cache_test() {
         check(one.checkpoints == 1 && one.every == 393216 && share_ram(8 * gib, 32 * gib, state, 262144, gib, 0).checkpoints == 0, "one: at the turn's end");
         using basalt::program::conv_cache::file_cache;
         check(file_cache(40 * gib, 6 * gib) == 6 * gib && file_cache(12 * gib, 17 * gib) == 6 * gib, "weights read from their file keep half the free RAM at most");
+        using basalt::program::conv_cache::parked_victims;
+        const std::vector<int64_t> marks = {2000, 8000, 16000, 20000, 28000, 30000, 30500};
+        const auto left = [&](const std::vector<size_t>& gone) { return marks.size() - gone.size(); };
+        check(parked_victims(marks, 7, 0, state, 7 * state).empty(), "a chat whose K/V is larger than its checkpoints parks them all");
+        check(parked_victims(marks, 7, 0, state, 7 * state - 1) == std::vector<size_t>{4}, "else the one closest to its neighbours stays behind");
+        check(parked_victims(marks, 7, 0, state, 0) == std::vector<size_t>{4, 3, 2, 1}, "at the least the first and the last two are parked, listed last first");
+        check(left(parked_victims(marks, 3, 0, state, 0)) == 4 && parked_victims(marks, 3, 0, state, 0) == std::vector<size_t>{4, 2, 1}, "and the anchor");
+        check(parked_victims(marks, 7, 16000, state, 0) == std::vector<size_t>{4, 3}, "what the next chat goes on from is not touched");
+        check(parked_victims({}, 0, 0, state, 0).empty() && parked_victims({5}, 1, 0, state, 0).empty() && parked_victims({5, 6, 7}, 3, 0, state, 0).empty(), "short chains stay");
         int64_t gap = 0;
         for (size_t i = 1; i < chain.size(); ++i) gap = std::max(gap, chain[i] - chain[i - 1]);
         check(chain.size() == 24 && chain.front() == 0 && chain[20] == 118500 && gap <= 2 * 120000 / 19, "a long chat's checkpoints stay spread");

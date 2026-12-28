@@ -58,6 +58,27 @@ inline size_t spaced_victim(const std::vector<int64_t>& lengths, const std::vect
     return v;
 }
 
+/// Which checkpoints a conversation that leaves the card for RAM gives up, as indices into `lengths` (ascending), the last
+/// first: while they take more than its K/V of `cells` bytes, `state` bytes each, the one whose neighbours are closest
+/// together. The first one, the last two and `anchor` (an index, or the size) stay, and those up to `kept`, which the next
+/// conversation goes on from. Where a state is large a parked conversation is otherwise mostly checkpoints.
+inline std::vector<size_t> parked_victims(const std::vector<int64_t>& lengths, size_t anchor, int64_t kept, uint64_t state, uint64_t cells) {
+    constexpr size_t kLatest = 2;
+    std::vector<size_t> stay(lengths.size()), gone;
+    for (size_t i = 0; i < stay.size(); ++i) stay[i] = i;
+    while (stay.size() * state > cells) {
+        size_t v = 0;
+        const auto gap = [&](size_t i) { return lengths[stay[i + 1]] - lengths[stay[i - 1]]; };
+        for (size_t i = 1; i + kLatest < stay.size(); ++i)
+            if (stay[i] != anchor && lengths[stay[i]] > kept && (v == 0 || gap(i) < gap(v))) v = i;
+        if (v == 0) break;
+        gone.push_back(stay[v]);
+        stay.erase(stay.begin() + (std::ptrdiff_t) v);
+    }
+    std::sort(gone.rbegin(), gone.rend());
+    return gone;
+}
+
 /// The checkpoints a batch slot keeps between its requests: its shortest (the system prompt, which other chats share)
 /// and its latest turn ends.  At least kSlotCheckpoints, so a client's side request between two turns leaves the turn
 /// before it, and up to `prompt_cache` when `--prompt-cache` is larger so a client that shortens older messages keeps

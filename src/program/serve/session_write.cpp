@@ -5,6 +5,7 @@
 #include "park_mount.hpp"
 #include "session_runtime.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -236,6 +237,22 @@ bool SessionRuntime::write_streamed(const std::vector<int32_t>& ids, const std::
     return true;
 }
 
+/// The checkpoints past `kept`, which the conversation leaves behind when the next one takes the session, are thinned out to
+/// what parked_victims keeps for its `cells` bytes of K/V.
+void SessionRuntime::thin_checks(int64_t kept, uint64_t cells) {
+    std::sort(checks.begin(), checks.end(), [](const ConvCheckpoint& a, const ConvCheckpoint& b) { return a.ids.size() < b.ids.size(); });
+    std::vector<int64_t> lengths;
+    size_t anchor = checks.size();
+    uint64_t state = 0;
+    for (size_t i = 0; i < checks.size(); ++i) {
+        lengths.push_back((int64_t) checks[i].ids.size());
+        state = std::max<uint64_t>(state, checks[i].bytes());
+        if (checks[i].anchor) anchor = i;
+    }
+    for (const size_t i : basalt::program::conv_cache::parked_victims(lengths, anchor, kept, state, cells))
+        checks.erase(checks.begin() + (std::ptrdiff_t) i);
+}
+
 // The outgoing conversation leaves the session for the RAM tier, or the disk tier when there is no RAM tier or
 // no room in it.  One written from the session has the batch slots decode beside it (write_beside).
 bool SessionRuntime::park_current(size_t held, int64_t kept) {
@@ -266,6 +283,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     bool to_disk = !ram_on;
     if (to_disk && !disk_wants) return true;
     const int64_t positions = (int64_t) live.size();
+    if (const size_t cells = session().cells_bytes(positions); cells > 0) thin_checks(kept, cells);
     size_t warm_credit = park_warm_credit(positions, active_slot());
     if (conversations->peek_reuse(&session())) {
         // Restored buffers save D2H copies. Do not credit warm segments they will not consume.
