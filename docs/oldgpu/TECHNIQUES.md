@@ -57,6 +57,7 @@ The last two are dense: they have no experts.
 | [35 Small tables on the card, not in host memory](#35-small-tables-on-the-card-not-in-host-memory) | yes | yes | yes | yes | yes | - | - |
 | [36 FP32 prompt attention in tiles](#36-fp32-prompt-attention-in-tiles) | (n) | (n) | (n) | (n) | (n) | yes | yes |
 | [37 Written rows in 16 bits](#37-written-rows-in-16-bits) | (m) | (m) | (m) | (m) | (m) | (m) | yes |
+| [38 The first of two cards works ahead on drafts](#38-the-first-of-two-cards-works-ahead-on-drafts) | tried | (o) | (o) | (o) | (o) | (o) | yes |
 
 - (a) Not in chunks of over 2,048 rows on one card: see the limits of 2.
 - (b) Windows of up to 64 rows. From 8 or 9 rows the CPU was too slow on the two machines measured, and the window crosses the link whole.
@@ -72,6 +73,7 @@ The last two are dense: they have no experts.
 - (l) Only in a run whose cards have no tensor cores (GTX 10, GTX 16): see 1.
 - (m) Not tried. It pays only for weights of the types IQ1 to IQ3, and needs a KL comparison for each model.
 - (n) Kernels of their own, not compared with this one.
+- (o) Not tried. It needs a split and a drafter that makes more drafts at once than a window takes.
 
 ## Experts and the link
 
@@ -390,6 +392,22 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
   without this and without 27 in Muse, had 47.6 and 47.8, with the drafter 32.2 and 35.8.
 - **Output:** changes it. The same 72 conversations, 9,216 rows, KL divergence to the BF16 model: 0.11499 with either, one-sided bound of the
   difference +0.00001, first choice right 89.87 and 89.85 %. With 8-bit codes, on 36 of them: +0.00275 over FP32, more than the limit of +0.002.
+
+### 38 The first of two cards works ahead on drafts
+- **What:** two cards hold a model's layers one after the other, so the first one is idle while the second verifies a window and drafts again. A block
+  drafter gives more drafts than a window takes. The first card goes on with the next one to four of them. When the whole window holds and the next
+  token is the block's too, the next window has its first part behind it and needs no new block. Else the rows are overwritten like rejected drafts.
+- **When:** a split over two cards, a drafter that makes a block at once, and no MLP in RAM. The window and the rows ahead must be chosen together: with
+  the window as wide as before, simulated rounds gained nothing. `WorkAhead` weighs both by the times each card took for each width and by what
+  drafts with such a stated chance turned out to be worth.
+- **Where:** `src/oldgpu/work_ahead.hpp`, `Model::go_ahead` in `src/models/museglimmer/oldgpu/model.cpp`.
+- **Measured,** Muse GSQ-RCO-IQ3_S, RTX 3070 with RTX 2070 SUPER, one text a length, 128 tokens written with the drafter, two runs each in mirrored
+  order, against the same program without it: after 2,048 tokens 31.5 and 31.6 to 30.5 and 31.5 ms a token, after 8,192 35.0 and 35.0 to 32.8
+  and 31.8. Simulated over 995 recorded blocks of 11 texts with this pair's times: 9 % less. Two RTX A4000 with 26 layers each, where the
+  second one also drafts, gain less: 16 texts of 878 to 25,461 tokens, one run each, 36.1 to 34.9 ms a token, 11 texts faster and 5 slower
+  (-17 to +8 %).
+- **Cost:** the first card computes rows that are thrown away in about two rounds of three (simulated), so it draws more power.
+- **Output:** unchanged. A row has the same bits in any window. The 16 texts are the ones written without a drafter, in two runs each.
 
 ### 16 Recurrence beside the next products
 - **What:** a recurrence has few threads and long waits. On a second stream the next piece's products fill the card.
