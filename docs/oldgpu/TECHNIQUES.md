@@ -176,8 +176,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   In a chunk with lent places those lie there too, for pieces of 2,048 rows (`shape::kLongPieceRows`; halved where the tier is too small for
   the chunk), so the kernels' launches fill the card better and no place is taken for good. Same bits.
   Measured, 35B-A3B UD-IQ4_XS, a read of 8,192 tokens: RTX 2070 1,798 to 1,877 tok/s (16,384 tokens: 1,722 to 1,810; 2,048: no gain),
-  GTX 1080 988 to 1,043; of 8,492 tokens without a start profile: RTX 3070 3,178 to 3,314, the pair of an RTX 3070 and an RTX 2070 SUPER
-  3,495 to 3,624. The expert places are as before on each. The longer loan costs after the read: the first 32 tokens after 8,192 take 551 ms
+  GTX 1080 988 to 1,043; of 8,492 tokens without a start profile, one run each: RTX 3070 3,178 to 3,314, the pair of an RTX 3070 and an
+  RTX 2070 SUPER 3,495 to 3,624. The expert places are as before on each. The longer loan costs after the read: the first 32 tokens after 8,192 take 551 ms
   in place of 544 on the RTX 2070, and the GTX 1080 writes the same text at 41.5 tok/s in place of 41.6. It also costs one case: a cold read
   of 2,048 tokens on an RTX 2070 SUPER alone, 1,697 against 1,727 tok/s (4,096 tokens: level), more of the chunk's experts going to the CPU.
   Keeping the pieces of 512 for chunks of up to 2,048 rows mends that case and loses more elsewhere (see "Tried, no gain").
@@ -392,8 +392,7 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
 - **When:** RTX cards, feeds in the prompt arithmetic. Not with a GTX card in the run. Changes the output, as 13 does.
 - **Where:** `src/models/qwen4exp/backend_ext_hc_chunk.*`, chosen by `shape::hc_on_cores`.
 - **Measured:** a read of 512 rows, kernels alone, RTX 2070 SUPER: 722 us with 8-bit rows, 475 us; against FP32 the error is 5.7e-4
-  of the rms, 1.3e-2 with 8-bit rows. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md), the only step that brought them
-  closer to the reference.
+  of the rms, 1.3e-2 with 8-bit rows. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md).
 - **The norm before them:** the kernel that takes the pending write, norms the streams and rounds them had a block for each
   stream of a row and passed the values through shared memory. In the prompt arithmetic a block now has a row's four streams
   (1,024 threads, as the read of Basalt's prompt path has, `hc_read_kernel` at Basalt-Ampere 4aaccf2ab; written new) and a thread

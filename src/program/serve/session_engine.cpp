@@ -127,7 +127,7 @@ void SessionRuntime::share_host_ram() {
     const auto share = basalt::program::conv_cache::share_ram(
         usable > in_file ? usable - in_file : 0,
         ram.capacity(basalt::platform::total_physical_memory()).available, state, o.max_context,
-        session().cells_bytes(o.max_context), o.prompt_cache_given ? o.prompt_cache : -1, locked > 0 ? (int64_t) locked - 1 : 0);
+        session().cells_bytes(o.max_context), o.prompt_cache_given ? o.prompt_cache : -1, locked > 0 ? (int64_t) locked - 1 : 0, o.batch);
     check_every = o.prompt_cache_every_given ? o.prompt_cache_every : share.every;
     o.prompt_cache = share.checkpoints;
     if (!o.conversation_cache_mib_given && session().streams_cells()) o.conversation_cache_mib = (int64_t) ((share.parked + (1u << 20) - 1) >> 20);

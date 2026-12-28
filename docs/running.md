@@ -69,8 +69,9 @@ parked chat before the server acts, and that chat then comes back more slowly. A
 `parking refused` or names the evicted ones. A long chat that is read again can go on with slightly other words than one that was resumed: read
 again, its last turn is part of one long read, which rounds its sums; resumed, a turn of up to 64 tokens is computed exactly. What chats begin with alike, a system prompt with its tools, is stored once
 (`--prompt-cache-root`); put what changes, such as the date, at the end of a system prompt. The log line `chat:` says for each request how much was
-reused, and from where. A short parked chat keeps fewer of its checkpoints, so that they take no more RAM than its K/V: after an edit
-far back in it more is read again. NemoChonk's and Flash-Next's experts take most of a 64 GB PC, so few chats fit there.
+reused, and from where. A parked chat keeps fewer of its checkpoints, until they take no more RAM than its K/V: after an edit
+far back in it more is read again. Its first one and its last two stay, so a short chat can still be mostly checkpoints: with Inkling, whose
+checkpoints take 244 MiB, one of 1,500 tokens takes 1 GiB. NemoChonk's and Flash-Next's experts take most of a 64 GB PC, so few chats fit there.
 
 A park the RAM tier has no room for sheds parked conversations first, the ones the eviction policy picks, until its own physical-RAM
 check passes; it is refused only when even an empty tier leaves too little free. The same shed serves an idle slot's conversation
