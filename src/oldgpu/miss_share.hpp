@@ -131,8 +131,8 @@ private:
     /// The CPU's experts beside the card's.
     double layer_us(int64_t layer, int on_cpu, int held) const { return std::max(on_cpu * cpu_us_[at(layer)], held * kHeldUs); }
     static size_t at(int64_t layer) { return static_cast<size_t>(layer); }
-    /// One slow run counts as twice the usual at most.
-    static void follow(double& usual, double us) { usual += (std::min(us, 2.0 * usual) - usual) / 8.0; }
+    /// One slow run counts as four times the usual at most.
+    static void follow(double& usual, double us) { usual += (std::min(us, 4.0 * usual) - usual) / 8.0; }
     bool link_ = false;
     std::vector<double> cpu_us_, link_us_, stages_us_;   // an expert's by layer, and a layer's
     std::vector<double> saves_us_;                       // by layer: one miss less
