@@ -624,12 +624,13 @@ private:
     // Runtime geometry / sizing
     // Rows a layer's experts see together: one upload serves them all, so one card takes long chunks.  Of two cards one
     // waits during the first chunk and the other during the last, which short chunks keep short: plan_chunks() weighs the two.
-    // A prompt's last chunk may have a piece more.
+    // Without a plan a prompt's last chunk may have a piece more.
     static constexpr int64_t kChunkRows = shape::kChunkRows;
     static constexpr int64_t kSplitChunkRows = shape::kSplitChunkRows;
     static constexpr int64_t kPieceRows = shape::kPieceRows;    // rows the dense stages take at a time, which bounds their scratch
     static_assert(kPieceRows % backend_ext::cuda::kPromptBlockRows == 0, "a chunk ends where its kernels' blocks do");
     static constexpr int kCpuRows = backend_ext::kFewRows;           // feeds up to this may leave experts to the CPU
+    static_assert(kCpuRows == kExactRows, "exact and rounded part where the kernels do");
     int64_t reading_ = 0;      // tokens the feeds read together
     bool rounded_ = false;     // in a long prompt's arithmetic
     int64_t read_from_ = 0;    // the position of the first of them, -1 before they start
@@ -2028,6 +2029,7 @@ bool OldGpuQwen4Runtime::setup_layers() {
             L.qsa_attn_plan.gated_output = true;
             L.qsa_attn_plan.eps = eps_;
             L.qsa_attn_plan.fp32 = fp32_attention_;
+            L.qsa_attn_plan.one_rounding = shape::attention_rounds_once(gm_.ssm_v_heads);
         } else {
             L.gdn_slot = n_gdn_++;
             GdnPlan& g = L.gdn;
@@ -2437,6 +2439,7 @@ bool OldGpuQwen4Runtime::allocate_runtime() {
         }
         pa.kv_mode = o_.kv == "int8" ? QsaKvMode::INT8 : QsaKvMode::F16;
         pa.fp32 = fp32_attention_;
+        pa.one_rounding = shape::attention_rounds_once(gm_.ssm_v_heads);
         pa.dense8 = shape::dense_rows_8bit(gm_.ssm_v_heads);
         pa.gdn_chunks = shape::gdn_in_chunks(gm_.ssm_v_heads);
         pa.hc_cores = shape::hc_on_cores(gm_.ssm_v_heads);
@@ -5040,6 +5043,7 @@ double OldGpuQwen4Runtime::product_speed() {
     pa.rows = pa.items = kPieceRows;
     pa.cols = w.cols;
     pa.dense8 = shape::dense_rows_8bit(gm_.ssm_v_heads);
+    pa.one_rounding = shape::attention_rounds_once(gm_.ssm_v_heads);
     pa.gdn_chunks = shape::gdn_in_chunks(gm_.ssm_v_heads);
     pa.hc_cores = shape::hc_on_cores(gm_.ssm_v_heads);
     pa.bf16_cores = shape::bf16_on_cores(gm_.ssm_v_heads);
@@ -6012,7 +6016,8 @@ core::CutPart OldGpuQwen4Runtime::one_card() {
 }
 
 /// The most rows a chunk may have: from as many on as a card computes while the experts it lacks arrive, longer chunks save
-/// nothing.  Beyond kChunkRows only with RAM to spare, since a row's tables are page-locked.
+/// nothing, and by the same times one of so many takes no longer than one of kChunkRows, which waits for those experts too.
+/// Beyond kChunkRows only with RAM to spare, since a row's tables are page-locked.
 int64_t OldGpuQwen4Runtime::longest_chunk(const RamRoom& ram, uint64_t experts) const {
     double rows = 0.0;
     for (const core::CutPart& part : {cut_.here, cut_.there})

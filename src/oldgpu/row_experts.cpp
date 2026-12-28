@@ -58,11 +58,13 @@ size_t rounded_bytes(const ExpertShape& s, int most) {
     return std::max(mmq::q8_bytes(most, width), on_half(s) ? static_cast<size_t>(most) * static_cast<size_t>(width) * 2 : 0);
 }
 
-/// A rounded launch's tables, for `total` pairs: two pointers and a bound an expert and one more bound, two rows and a scale
-/// tail a pair; and the rows of the pairs the CPU has.
+/// A layer's rounded launches' tables, for `total` pairs in launches of `n_expert` experts together: two rows and a scale tail a
+/// pair, two pointers and a bound an expert, one more bound a launch (4 bytes, and no launch is without an expert), and what a
+/// launch leaves unused: up to 4 bytes before the next one's pointers, or up to 12 before its MXFP8 parts, which begin at a
+/// multiple of 16 and end at one.
 size_t table_bytes(const ExpertShape& s, int total) {
     const size_t parts = on_half(s) ? 2 * sizeof(mx::Part) * (static_cast<size_t>(total) / mx::Part::kMostRows + static_cast<size_t>(s.n_expert)) : 0;
-    return parts + static_cast<size_t>(total) * 12 + static_cast<size_t>(s.n_expert) * (20 + 4 + 8);
+    return parts + static_cast<size_t>(total) * 12 + static_cast<size_t>(s.n_expert) * (20 + 4 + (on_half(s) ? 12 : 4));
 }
 size_t card_table_bytes(const ExpertShape& s, int most, int total) { return (table_bytes(s, total) + 15) / 16 * 16 + std::min(static_cast<size_t>(most), static_cast<size_t>(kBeside)) * 4; }
 
@@ -102,7 +104,7 @@ public:
         };
         take(items_d_, n[0]), take(hidden_, n[1]), take(sums_, n[2]), take(rounded_, n[3]), take(same_, n[4]), take(b_hidden_, n[5]), take(tables_card_, n[6]);
         if (rounded) {
-            const size_t bytes = table_bytes(s_, total);
+            const size_t bytes = table_room_ = table_bytes(s_, total);
             if (e == cudaSuccess) e = cudaHostAlloc(reinterpret_cast<void**>(&tables_), bytes, cudaHostAllocMapped);
             b_from_card_ = reinterpret_cast<int32_t*>(tables_card_ + (bytes + 15) / 16 * 16);
         }
@@ -164,6 +166,7 @@ public:
         const size_t first = used_;
         auto** up = reinterpret_cast<const void**>(tables_ + used_);
         used_ += n * 16 + (n + 1) * 4 + pairs * 12;
+        if (used_ > table_room_) return err = "internal: a layer's launches have more experts or pairs than their tables were counted for", false;
         const void** down = up + n;
         auto* bounds = reinterpret_cast<int32_t*>(down + n);
         int32_t *from = bounds + n + 1, *to = from + pairs, *scales = to + pairs;
@@ -290,6 +293,9 @@ private:
         }
         used_ = (used_ + 15) / 16 * 16;
         auto* parts = reinterpret_cast<mx::Part*>(tables_ + used_);
+        size_t most = 0;
+        for (int e = 0; e < m.n; ++e) most += static_cast<size_t>(in_host(m.bounds)[e + 1] - in_host(m.bounds)[e] + mx::Part::kMostRows - 1) / mx::Part::kMostRows;
+        if (used_ + most * sizeof(mx::Part) > table_room_) return err = "internal: a layer's launches have more MXFP8 parts than their tables were counted for", false;
         const std::array<int, 3> of = mx::order_parts(in_host(m.w_ptrs), in_host(m.bounds), m.n, parts);
         const size_t bytes = static_cast<size_t>(of[0] + of[1] + of[2]) * sizeof(mx::Part);
         fetch(tables_ + used_, tables_card_ + used_, (bytes + 3) / 4 * 4, s);
@@ -341,7 +347,7 @@ private:
     uint8_t* tables_ = nullptr;   ///< page-locked: the host writes a launch's tables there, and a kernel brings them over (fetch)
     uint8_t* tables_card_ = nullptr;   ///< where the products read them: in host memory every block of a product waited for the link
     int32_t* b_from_card_ = nullptr;   ///< b_from_ there
-    size_t used_ = 0;
+    size_t used_ = 0, table_room_ = 0;   ///< bytes of the tables written since begin(), and how many there are
     // the experts the CPU computes beside the link
     struct Held {
         const uint8_t* blob;      ///< in host memory

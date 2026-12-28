@@ -22,7 +22,7 @@ computes with them. A second card can take part of the work.
 
 | Model | Cards | Good to know |
 |---|---|---|
-| [Inkling 2 Mini](docs/oldgpu/INKLING2.md) | GTX 10, RTX 20 and RTX 30; two RTX cards together | Two cards write about a quarter faster than one. Tested with prompts up to 8,200 tokens |
+| [Inkling 2 Mini](docs/oldgpu/INKLING2.md) | GTX 10, RTX 20 and RTX 30; two RTX cards together | Two cards write about a quarter faster than one. Tested with prompts up to 32,000 tokens |
 | [Qwen3.8-27B](docs/oldgpu/QWEN38_27B.md) | GTX 10, RTX 20 and RTX 30 | Not a mixture of experts, so it should fit in VRAM: two 8 GB cards wrote 21 tok/s, 34 with drafting; one wrote 5 to 8 |
 | [Muse Glimmer 1.5](docs/models/museglimmer.md#cards-without-fp4-tensor-cores) | GTX 10, RTX 20 and RTX 30 | The same: two 8 GB cards wrote 21 tok/s, 37 with drafting on code; one wrote 4 to 8 |
 
@@ -44,6 +44,10 @@ has never run on a card.
 - 70 GB of free disk for that model: 32 GB of downloads and Tegel's own file made from them. The downloads can go afterwards.
 
 ### Start
+
+This page describes the next release. The archives of v0.10.0-tegel.1 have no setup and no Python of their own: for them follow
+[the page of that release](https://github.com/inferometer/tegel/blob/v0.10.0-tegel.1/README.md#quickstart), or build this version
+[from source](#build-from-source).
 
 1. Download the archive for your card from the [releases](https://github.com/inferometer/tegel/releases): `gtx16-rtx20-rtx30` or `gtx10`,
    for Linux or Windows.

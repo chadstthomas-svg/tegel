@@ -206,6 +206,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 
   Measured once, on an RTX 3070 whose uploads a test build held to a quarter: Flash-Next, 12,000 new tokens, 25.1 s in chunks of up to 8,192 rows
   and 13.5 s in the one chunk `chunk_plan()` chose, with the same bits.
+  A GTX 1080 (PCIe 3.0 x8) with Qwen4 IQ4_XS, 3,207 of 10,240 experts on the card: by the start's times 2,560 rows hide the uploads, so its chunks
+  stay at 8,192 rows at any length.
 
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk, Qwen4 and Flash-Next read up to 8,192 rows (on two cards from 2,048 on), 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
@@ -327,6 +329,22 @@ Qwen4's index of block keys is appended for a whole chunk at once: one block of 
 ends in the chunk, with the sums in the order of the appends one by one, so the bits are the same. An 8,192-token read
 on an RTX 3070 spends 0.055 ms a token in attention where it spent 0.065. The idea is Basalt's (its prompt path appends a
 chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are written new. Code: `backend_ext_qsa_select.cu`.
+
+Qwen4's long-chunk attention rounds queries and softmax weights to FP16 once, as Basalt's does. For four days each was
+the sum of two FP16 halves, which matched the FP32 attention to 2e-5 at four products a key where one suffices. With
+one rounding the output is within 5e-3 of its rms (2.5e-3 for queries a half holds exactly, where only the weights are
+rounded), and attention takes 0.044 ms a token of an 8,192-token read on an RTX 3070 where it took 0.055. Checked
+against a fixed exact arm (the released build fed in parts of 64 tokens) on 136 conversations, 17,408 rows: KLD
+difference -0.00026, one-sided 95 % bound +0.00077 (limit +0.002), top-1 +0.07 points. At depth, the last 200 rows of
+nine texts against the same code with FP32 attention, one rounding minus two halves: -0.0054 +- 0.0036 at 16,000
+tokens, -0.0023 +- 0.0012 at 32,000, -0.0019 +- 0.0027 at 60,000; two codes hidden at 25 % and 75 % of 32,000 and
+60,000 tokens are found by both. Two things about the depth figures: their level (0.06 at 16,000) comes from one text
+that is many chats in a row, so only the paired difference says something; and the FP32 reference has the new code's
+order of the softmax stages, which may be why one rounding is nearer to it than two halves were. The kernel serves
+every model of this runtime with 256-wide heads, and the runtime says which form a model takes
+(`shape::attention_rounds_once`): the figures here are Qwen4's, which rounds once. Flash-Next keeps the two halves: with
+one rounding its KLD held (upper bound +0.0004 over eight reads) but its best token did not at 32,000 tokens (-0.67
+points, lower bound -1.11 over 597 rows, against a limit of -0.3).
 
 ### 15 One read of the weights for a few rows
 - **What:** two to four rows of a draft window, or a short turn, are multiplied in one pass over the weights.
@@ -548,7 +566,8 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   could move with the place of a cut, and both are fixed by the prompt alone now. (a) The arithmetic: up to 64 tokens exact, longer rounded.
   It goes by the piece of the prompt (the system prompt, the rest up to the turn's end, the tokens after that; `PromptPieces`), not by what is left
   of it to read, and the session tells the runtime (`Conversation::reading(tokens, rounded)`). A read is divided between the first two only
-  where one of them is short. (b) Blocks: Qwen4 and Flash-Next compute neighbouring rows of a long prompt together (the recurrence 16 on FP16
+  where one of them is short. The tokens after the turn's checkpoint stay a piece of their own: a reply that is asked again reads only those,
+  and must come out as the first time. (b) Blocks: Qwen4 and Flash-Next compute neighbouring rows of a long prompt together (the recurrence 16 on FP16
   tensor cores, the attention 8 on every card), counted from where a read begins. The runtime says so (`Conversation::block_rows()`, from the
   kernels' own constants), and a start ends at a multiple of it: at most 15 tokens are read again. The other models' kernels give a row the
   same bits wherever a prompt is divided, which their kernel tests check. `shared_start_bits_test` sends whole requests to a model whose rows
@@ -651,6 +670,16 @@ the ones it copies, not for a whole chunk: a system short of RAM drops pages bef
 ### 26 Page-locked memory, huge pages
 The link is fast only from page-locked RAM: `src/oldgpu/ram_experts.*` for experts, `HostMlps` for MLPs. No huge pages there: locking can take ten
 times as long, and reading is hardly faster. Parked chats do use them.
+The driver takes a page fault for each page it locks, on one thread, and that is most of a lock's time. So at the start threads fault the pages in just
+ahead of it (`core::PagesAhead`): Linux 5.14 and later. Qwen4-35B-A3B, start of the program until ready, without and with it (1771b06e3, averages of two
+starts, on the GTX 1080 with little free RAM of seven):
+
+| Cards, context | Pack | Without | With |
+|---|---|---|---|
+| RTX 3070 with an RTX 2070 SUPER, 262,144 | in the page cache | 17.1 s | 13.7 s |
+| the same | read from the drive | 16.4 s | 15.8 s |
+| GTX 1080, 36,864, until the first token | read from the drive | 24.9 s | 23.3 s |
+| the same, RAM nearly full | read from the drive | 24.3 s | 23.7 s |
 AVX-512: technique 2 uses it where the CPU has it, for every type it covers, with the same bits (5eeccecb8, 49764483a). No model run has measured
 it. The CPU's experts in 3 use AVX2 at most.
 

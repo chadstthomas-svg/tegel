@@ -66,6 +66,7 @@ private:
     int64_t position() const override { return pos_; }
     bool reset() override;
     int feed_rows() const override { return chunk_; }
+    static_assert(Stage::kFewRows == model::Conversation::kExactRows, "exact and rounded part where the kernels do");
     void reading(int64_t tokens, bool rounded) override { reading_ = tokens, rounded_ = rounded; }
     void stop_when(std::function<bool()> stop) override {
         for (Stage* s : stages_) s->stop_when(stop);

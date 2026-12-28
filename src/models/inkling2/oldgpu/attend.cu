@@ -783,6 +783,7 @@ void attend(const Attend& c, const float* q, const RelBias& rel, const float* si
             float* out, float* work, Way way, cudaStream_t st) {
     if (rows <= 0) return;
     if (c.n_head != c.kv_heads * AT_PER || rel.n_rel != AT_REL || reinterpret_cast<uintptr_t>(rel.table) % 16 != 0) throw std::invalid_argument("inkling2 attend: not the model's shape");
+    if (static_cast<int64_t>(c.ring) * static_cast<int64_t>(kv_cell_bytes(c.kv, c.kv_heads)) > INT32_MAX) throw std::invalid_argument("inkling2 attend: a window's ring is longer than the kernel's 32-bit offsets reach");
     AttnArgs a{};
     a.q = q, a.kc = c.k, a.vc = c.v;
     a.rel = rel, a.sinks = sinks, a.pos = pos, a.rows = rows, a.n_head = c.n_head, a.kv_heads = c.kv_heads;
