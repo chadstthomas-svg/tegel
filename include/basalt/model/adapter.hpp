@@ -492,6 +492,9 @@ public:
     virtual std::vector<CardExperts> experts_by_card() const { return {}; }
     /// Share of routed experts currently off all GPUs (0 when every expert is on a card).
     virtual double off_card_expert_share() const { return 0.0; }
+    /// By how much drafting must beat plain rounds to go on (0.03: by 3 %). For a drafter whose context costs every
+    /// written token something while it drafts and nothing while it rests: a gain that small is not told from none.
+    virtual double draft_gain() const { return 0.0; }
     /// The VRAM the session's KV cache maps now on each card it uses (CUDA ordinal, bytes); empty when the session does
     /// not say.
     struct CardKv { int device = 0; uint64_t bytes = 0; };

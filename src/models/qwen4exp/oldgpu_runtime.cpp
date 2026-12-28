@@ -261,6 +261,7 @@ public:
     model::ModelSession::ExpertCounts expert_counts() const override;
     std::vector<model::ModelSession::CardExperts> card_experts() const override;
     double off_card_expert_share() const override;
+    double draft_gain() const override;
     std::vector<model::ModelSession::CardKv> card_kv() const override;
     model::WeightPlaces weight_places() const override;
     const std::string& error() const override { return err_; }
@@ -390,6 +391,7 @@ private:
     /// A chunk whose outputs fill several sums runs its experts in ascending order, none before the routes are known: its buffer
     /// holds all a layer may lack, so that the link works through the layer's other stages.
     int stream_parts(int64_t rows) const { return one_sum(rows) || !ram_held_ ? kStreamParts : kMostParts; }
+    static constexpr double kDraftGain = 0.03;   // what the windows' times, as they vary, do not tell from no gain
     static constexpr int kReadAheadRows = 128;   // a chunk this long uses at least half of a layer's hottest experts
     static constexpr int kStreamRows = 3;     // rows an expert must average before its upload beats the CPU
     uint8_t* d_stream_buf_ = nullptr;
@@ -5625,6 +5627,13 @@ std::vector<model::ModelSession::CardExperts> OldGpuQwen4Runtime::card_experts()
     return all;
 }
 
+/// The block drafter's context is kept up only while it drafts.
+double OldGpuQwen4Runtime::draft_gain() const {
+    const OldGpuQwen4Runtime* last = this;
+    while (last->next_ != nullptr) last = last->next_.get();
+    return last->block_ != nullptr ? kDraftGain : 0.0;
+}
+
 double OldGpuQwen4Runtime::off_card_expert_share() const {
     int64_t all = 0, placed = 0;
     for (const OldGpuQwen4Runtime* r = this; r != nullptr; r = r->next_.get()) {
@@ -5861,7 +5870,7 @@ int OldGpuQwen4Runtime::generate() {
     }
     produced.push_back(next);
     int64_t windows = 0, drafts = 0, drafts_kept = 0;
-    spec::DraftPolicy policy(kRowTokens, 0.03, !o_.reproducible);
+    spec::DraftPolicy policy(kRowTokens, 0.03, !o_.reproducible, 1.0, draft_gain());
     int32_t ids[kRowTokens] = {};
     float chance[kRowTokens] = {};
     int made = 0;   // drafts for the next window

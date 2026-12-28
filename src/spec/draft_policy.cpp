@@ -56,11 +56,12 @@ constexpr int kDraftStretch = 64;
 constexpr int kPauseFirst = 16, kPauseMost = 256;
 constexpr long kPlainStale = 512;
 constexpr double kPlainSure = 1.5;
+constexpr double kFarBehind = 0.9;   // of the plain rate: below it half a probe is enough to end it
 
 }  // namespace
 
-DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_share)
-    : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin), timed_(timed), retry_wait_(kRetryFirst) {
+DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_share, double gain)
+    : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin), gain_(gain), timed_(timed), retry_wait_(kRetryFirst) {
     const double w = std::clamp(off_card_share * 2.5, 0.0, 1.0);
     shape_[0] = 0.0;
     shape_[1] = 1.0;
@@ -156,6 +157,13 @@ double DraftPolicy::mtp_tokens(int t) const {
 }
 
 void DraftPolicy::new_reply() {
+    if (gain_ > 0.0 && !drafting_ && !probing_plain_) left_ = 0;   // another text may draft well: its first rounds probe
+    if (gain_ > 0.0 && drafting_ && !probe_) {                     // or badly: its first rounds are watched, a probe's length of them
+        probe_ = true;
+        probe_at_ = kProbeRounds;
+        probe_tok_ = probe_ms_ = 0.0;
+        probe_n_ = 0;
+    }
     for (LookupCount& n : lookups_)
         for (int b = 0; b < kBuckets; ++b) {
             const double all = n.ok[b] + n.bad[b];
@@ -338,26 +346,41 @@ void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double ro
 bool DraftPolicy::draft_next() {
     if (!timed_) return true;
     ++regime_round_;
-    if (left_ > 0) {
+    const double pl = plain_rate();
+    // with a gain asked for: a probe ends early when it is far behind plain rounds (half a probe's rate is rough), and
+    // a reply's first rounds end drafting when they are behind at all
+    const bool behind = probe_ && probe_n_ >= probe_at_ && probe_tok_ < (probe_n_ < kProbeRounds ? kFarBehind : 1.0) * pl * probe_ms_;
+    if (probe_ && drafting_ && probe_at_ == kProbeRounds && probe_n_ >= probe_at_ && !behind) probe_ = false;   // a reply began well
+    if (left_ > 0 && !behind) {
         --left_;
         return drafting_;
     }
     // a phase ended: judge it
     const bool d_known = d_n_ >= kProbeRounds / 2, p_known = p_n_ >= kProbeRounds / 2;
-    const double d = drafting_rate(), pl = plain_rate();
-    if (!drafting_ && !probing_plain_) {   // a plain stretch ended: draft a probe to measure drafting again
+    const double d = drafting_rate();
+    const bool rested = !drafting_ && !probing_plain_, was = drafting_;
+    if (rested) {   // a plain stretch ended: draft a probe to measure drafting again
         drafting_ = true;
         d_n_ = 0;
         left_ = kProbeRounds;
+    } else if (behind) {
+        drafting_ = false;
+        probing_plain_ = false;
+        pause_ = pause_ == 0 ? kPauseFirst : std::min(2 * pause_, kPauseMost);
+        left_ = pause_;
+    } else if (gain_ > 0.0 && !p_known) {   // before the first draft: what a plain round takes, so that the first probe can end early too
+        drafting_ = false;
+        probing_plain_ = true;
+        left_ = kProbeRounds / 2 - p_n_;   // a start's untimed rounds are made up for, not begun again
     } else if (!d_known) {
         drafting_ = true;
         left_ = kProbeRounds;
-    } else if (!p_known || (regime_round_ - p_at_ > kPlainStale && d < kPlainSure * pl)) {   // measure plain rounds
+    } else if (!p_known || (regime_round_ - p_at_ > kPlainStale && (gain_ > 0.0 || d < kPlainSure * pl))) {   // measure plain rounds
         drafting_ = false;
         probing_plain_ = true;
         p_n_ = 0;
         left_ = kProbeRounds;
-    } else if (d >= pl) {
+    } else if (d >= (1.0 + gain_) * pl) {
         drafting_ = true;
         probing_plain_ = false;
         pause_ = 0;
@@ -368,6 +391,10 @@ bool DraftPolicy::draft_next() {
         pause_ = pause_ == 0 ? kPauseFirst : std::min(2 * pause_, kPauseMost);
         left_ = pause_;
     }
+    probe_ = gain_ > 0.0 && !was && drafting_ && left_ == kProbeRounds;
+    probe_at_ = kProbeRounds / 2;
+    probe_tok_ = probe_ms_ = 0.0;
+    probe_n_ = 0;
     if (left_ > 0) --left_;
     return drafting_;
 }
@@ -379,6 +406,7 @@ void DraftPolicy::observe_round(bool verified, bool drafted, int t, int tokens, 
         ema(d_tok_, d_n_, (double) tokens);
         ema(d_ms_, d_n_, round_ms);
         ++d_n_;
+        if (probe_) probe_tok_ += tokens, probe_ms_ += round_ms, ++probe_n_;
     } else if (!verified && !drafted && t == 1) {
         ema(p_ms_, p_n_, round_ms);
         ++p_n_;
