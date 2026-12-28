@@ -167,6 +167,7 @@ private:
     struct ChunkRows {
         float* rows[kRows] = {};
         float *ffn_in = nullptr, *ffn_out = nullptr, *logit = nullptr, *weights = nullptr, *pairs = nullptr;
+        uint8_t* off = nullptr;   ///< off_h_ on the card
         int n = 0;
         uint64_t bytes = 0;
     };
@@ -214,6 +215,7 @@ private:
     size_t base_ = 0;                    ///< its first row's float in the buffers
     const float* across_ = nullptr;
     float *ffn_in_ = nullptr, *logit_ = nullptr, *weights_ = nullptr, *pairs_ = nullptr, *ffn_out_ = nullptr;
+    uint8_t* off_ = nullptr;
     // a piece's rows
     float *in_[4] = {}, *msg_[4] = {}, *ctl_[4] = {}, *control_work_ = nullptr;
     struct Projected {

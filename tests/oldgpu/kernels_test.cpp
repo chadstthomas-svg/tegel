@@ -131,6 +131,21 @@ void rows_from_the_host() {
     check(equal, "1, 5 and 1000 rows from host memory in their places");
 }
 
+void a_table_from_the_host() {
+    bool equal = true;
+    for (const int words : {1, 255, 256, 70001}) {
+        int32_t* host = nullptr;
+        cudaHostAlloc(reinterpret_cast<void**>(&host), static_cast<size_t>(words) * 4, cudaHostAllocMapped);
+        for (int i = 0; i < words; ++i) host[i] = static_cast<int32_t>(rng());
+        Dev<int32_t> out(std::vector<int32_t>(static_cast<size_t>(words) + 1, 7));   // one word more, which stays
+        fetch(host, out.p, static_cast<size_t>(words) * 4, nullptr);
+        const std::vector<int32_t> got = out.host();
+        equal &= std::memcmp(got.data(), host, static_cast<size_t>(words) * 4) == 0 && got.back() == 7;
+        cudaFreeHost(host);
+    }
+    check(equal, "tables of 1 to 70,001 words from host memory, and nothing behind them");
+}
+
 /// Rows of random codes with scales of about 0.01: hidden values reach thousands, and a sum of 32 is beyond FP16.
 void random_rows(QuantFormat f, uint8_t* to, int rows, int cols) {
     const int bytes = backend::lowbit::block_bytes(f);
@@ -273,6 +288,7 @@ int main() {
         router(512, 10), router(128, 6);
         pairs_sum();
         rows_from_the_host();
+    a_table_from_the_host();
         for (const QuantFormat f : kTypes) {
             experts(f, f, true, {});
             if (f != QuantFormat::NVFP4) experts(f, QuantFormat::Q8_0, false, {});
