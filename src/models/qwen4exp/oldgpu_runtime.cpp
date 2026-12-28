@@ -424,6 +424,7 @@ private:
     cudaStream_t up_stream_ = nullptr;
     cudaEvent_t routed_at_ = nullptr;    // a layer's routes, or its router logits, are on the host
     bool card_routes_ = true;            // until the card's kernel refuses the model's experts
+    int64_t routes_ = 0, routes_left_ = 0;   // since the last report: rows the card routed, and those of them it left to the host
     cudaEvent_t chunk_sent_ = nullptr;   // the chunk's rows are on the card: they go before the first layer's experts
     cudaEvent_t up_done_[kMostParts] = {}, use_done_[kMostParts] = {};
     int64_t ahead_layer_ = -1;                      // whose experts are read ahead
@@ -1140,6 +1141,9 @@ void OldGpuQwen4Runtime::report_stages(const char* phase, int64_t tokens) {
                       static_cast<long long>(tokens), line.c_str(), total / static_cast<double>(tokens));
     if (history_.on())
         basalt::log::info("basalt generate", "attention history, %s: %.1f blocks a token from RAM", phase, static_cast<double>(history_.fetched()) / static_cast<double>(tokens));
+    if (routes_ > 0)
+        basalt::log::info("basalt generate", "routes, %s: the card left %lld of %lld rows to the host", phase, static_cast<long long>(routes_left_), static_cast<long long>(routes_));
+    routes_ = routes_left_ = 0;
     report_host(phase);
 }
 
@@ -4618,18 +4622,29 @@ bool OldGpuQwen4Runtime::launch_calls(LayerRuntime& L, int rows, const CardItems
 /// The rows the card left to the host are routed from their logits, a few in a million.
 bool OldGpuQwen4Runtime::route_left(int rows, std::vector<int32_t>& ids, std::vector<float>& weights) {
     const int n_expert = static_cast<int>(gm_.n_expert), top_k = static_cast<int>(gm_.n_expert_used);
-    std::vector<float> logits;
-    std::vector<int32_t> id;
-    std::vector<float> w;
+    int left = 0;
+    for (int r = 0; r < rows; ++r) left += static_cast<int>(ids[static_cast<size_t>(r) * top_k] == backend_ext::kRouteOnHost);
+    routes_ += rows, routes_left_ += left;
+    if (left == 0) return true;
+    // many of them: all logits in one copy, which the routes on the host no longer need room beside
+    const bool all = left > rows / 64;
+    if (all && !copy_d2h_sync(h_router_logits_, d_router_logits_, static_cast<size_t>(rows) * static_cast<size_t>(n_expert) * sizeof(float), "router logits D2H"))
+        return false;
+    std::vector<float> one(all ? 0 : static_cast<size_t>(n_expert));
+    std::vector<int32_t> id(static_cast<size_t>(top_k));
+    std::vector<float> w(static_cast<size_t>(top_k));
     for (int r = 0; r < rows; ++r) {
         if (ids[static_cast<size_t>(r) * top_k] != backend_ext::kRouteOnHost) continue;
-        logits.resize(static_cast<size_t>(n_expert)), id.resize(static_cast<size_t>(top_k)), w.resize(static_cast<size_t>(top_k));
-        if (const cudaError_t e = cudaMemcpy(logits.data(), d_router_logits_ + static_cast<int64_t>(r) * n_expert, logits.size() * sizeof(float), cudaMemcpyDeviceToHost);
-            e != cudaSuccess) {
-            err_ = std::string("router logits: ") + cuda_text(e);
-            return false;
+        const float* logits = h_router_logits_ + static_cast<int64_t>(r) * n_expert;
+        if (!all) {
+            if (const cudaError_t e = cudaMemcpy(one.data(), d_router_logits_ + static_cast<int64_t>(r) * n_expert, one.size() * sizeof(float), cudaMemcpyDeviceToHost);
+                e != cudaSuccess) {
+                err_ = std::string("router logits: ") + cuda_text(e);
+                return false;
+            }
+            logits = one.data();
         }
-        if (!router_topk_rows(logits.data(), 0, 1, n_expert, top_k, gm_.norm_topk, id, w, err_)) {
+        if (!router_topk_rows(logits, 0, 1, n_expert, top_k, gm_.norm_topk, id, w, err_)) {
             err_ += " (row " + std::to_string(r) + " of the chunk)";
             return false;
         }
