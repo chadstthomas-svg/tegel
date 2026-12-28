@@ -60,6 +60,8 @@ public:
 
     /// Device bytes on card `i`, the main card, then the helper: open()'s, and what long chunks borrow, which fill() finds room for.
     static uint64_t bytes(const Setup& s, size_t i);
+    /// How many experts of the ranking, from the `first` on, have places in `room` bytes of a card, and what those take.
+    static void places(const Setup& s, int64_t first, int64_t room, int64_t& n, uint64_t& bytes);
     /// The staging buffers; the resident experts come after everything else has its memory (fill).
     bool open(const Setup& s, std::string& err);
     /// Loads the first experts of the ranking into what the card has free beyond `keep_free` bytes.

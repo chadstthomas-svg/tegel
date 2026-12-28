@@ -31,7 +31,8 @@ A config file is one JSON object. Outside a quoted string, `//` starts a comment
   `engine` block, which sets it for every model whose entry does not set its own; `entry only` is a model entry only.
 - **Flash-Next** in the rows below names the `qwen4exp` engine, which also runs Qwen4-35B-A3B: a row for Flash-Next applies to both unless it names a value for one.
 - Keys are flag names without dashes. Switches are `true`. A repeatable option (`allowed-host`, `cors-origin`, `image-url-host`,
-  `image-dir`) takes a list. `model` paths are relative to the file.
+  `image-dir`) takes a list. The paths of `model` and `mtp` are relative to the file.
+- A model's runtime for cards before RTX 40 does not read every flag that the model takes. The start then says `--X has no effect on this card`.
 - Numbers are strict. An integer flag or config value takes a whole number only: `8k`, `1e9`, `0x10` and `32768.0` are refused
   with `--X needs an integer within range`. A real-valued flag refuses `nan` and `inf`.
 - [`basalt_config.schema.json`](basalt_config.schema.json) is the file's JSON Schema: the keys of each block and the type of each
@@ -61,6 +62,9 @@ measurement compares only those two counts and does not try a count between them
 the two is faster than both, so the automatic pick need not land on the fastest count for a given CPU, model and
 quantization;
 there it can pay to try a few values of `--pool-workers` with `basalt-bench`.
+
+On cards before RTX 40 the experts are computed by one thread on each physical core, or by as many as a container's CPU quota allows.
+Nothing is measured there: `tegel tune` tries [other counts](../setup.md#tune) on a CPU whose cores are not alike.
 
 ## Server
 
@@ -191,7 +195,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `resident-cpu-experts` | entry or engine | switch | off (implied by `resident-experts`) | Qwen3.8-Flash-Next and Qwen4-35B-A3B. With `mmap-experts`: keep RAM-resident experts in ordinary RAM. |
 | `vram-elastic` | entry or engine | switch | off | Flash-Next only. Hold the expert cache in segments so `POST /v1/vram` can lend VRAM between requests ([queued while a request runs](../running.md#lending-vram-post-v1vram)). |
 | `vram-segment-mib` | entry or engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |
-| `ple-io` | entry or engine | `direct`, `ram` | `direct` | Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it. |
+| `ple-io` | entry or engine | `direct`, `ram` | `direct` | Qwen4-35B-A3B, DeepSeek and Hy4-flash (the models with an n-gram table). `direct`: rows are read from the SSD in 4 KiB reads, so the table takes no RAM of its own. On cards before RTX 40 `direct` reads through the system's page cache, which keeps in RAM what was read for as long as nothing else needs the room; `ram`: the whole table is locked in RAM at start (in transparent huge pages where the system gives them), which reads its rows faster and takes the RAM. A rotational disk needs `ram`. On Linux the GPU driver holds the lock, so the process's locked-memory limit (`ulimit -l`, systemd `LimitMEMLOCK`) does not cap it. On cards before RTX 40 a start with `ram` is refused when the table does not fit into the free RAM. |
 | `ple-row-cache` | entry or engine | rows | 1048576 (`0` = off) | Qwen4-35B-A3B. Bounded cache of fetched n-gram rows, 90 bytes each. |
 | `ple-inflight` | entry or engine | integer, at least 1 | 256 | Qwen4-35B-A3B. Outstanding SSD reads of the n-gram table with `ple-io direct`. |
 | `expert-cache` | entry or engine | `auto` or a count | `auto` | Expert blobs kept in VRAM. `auto` takes what fits after weights, session and reserve. A count is honoured exactly or the start is refused with a one-line message (what fits, the free VRAM, the reserve); it is never trimmed. |

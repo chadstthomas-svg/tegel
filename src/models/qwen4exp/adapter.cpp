@@ -39,7 +39,13 @@ public:
 
     model::KvFormats kv_formats() const override { return qwen4exp::kv_formats(); }
 
+// TEGEL-BEGIN: the dry run knows the start of cards from RTX 40 on; on older ones it refused splits that do start
+#if defined(BASALT_TEGEL_OLDGPU)
+    void plan_memory(const model::MemoryAsk&, model::MemoryPlan& out) const override { out.reason = "qwen4exp: no dry run for this card's runtime"; }
+#else
     void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& out) const override { qwen4exp::plan_memory(ask, out); }
+#endif
+// TEGEL-END
 
     int max_slots() const override { return kernels::kMaxBatchSlots; }   // a round of more slots runs several batch windows
     // The slots are state slots while the K/V backs from the elastic KV (the expert cache's tail gives way to cells as a

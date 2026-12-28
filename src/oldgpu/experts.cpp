@@ -106,6 +106,20 @@ uint8_t* RoutedExperts::set_apart(int device, uint64_t bytes, std::string& err) 
     return static_cast<uint8_t*>(p);
 }
 
+/// A place is as large as the expert it starts with and takes others of that size.
+static int64_t place_bytes(const ExpertLayer& l) { return static_cast<int64_t>((l.bytes + l.tail + 255) / 256 * 256); }
+
+void RoutedExperts::places(const Setup& s, int64_t first, int64_t room, int64_t& n, uint64_t& bytes) {
+    n = 0, bytes = 0;
+    if (s.model == nullptr) return;
+    const auto& layers = s.model->shape().layers;
+    for (int64_t taken = 0; first + n < static_cast<int64_t>(s.ranked.size()); ++n) {
+        taken += place_bytes(layers[static_cast<size_t>(s.ranked[static_cast<size_t>(first + n)].first)]);
+        if (taken > room) break;
+        bytes = static_cast<uint64_t>(taken);
+    }
+}
+
 bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
     const auto whole_kv = [&] {   // the K/V of the whole context, where no expert's place will give way for it
         bool refused = false;
@@ -113,9 +127,7 @@ bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
         return s_.kv == nullptr || s_.kv->back(s_.kv_positions, *s_.kv_pool, s_.stream, refused, err);
     };
     if (n_layers_ == 0) return whole_kv() && (borrowed(s_, 0) == 0 || (lent_at_ = set_apart(s_.device, borrowed(s_, 0), err)) != nullptr);
-    const int64_t every = total();
-    // a place is as large as the expert it starts with and takes others of that size
-    const auto place = [&](int layer) { return static_cast<int64_t>((size(layer).bytes + size(layer).zeros + 255) / 256 * 256); };
+    const auto place = [&](int layer) { return place_bytes(layout(layer)); };
     std::vector<int64_t> sizes;
     for (int l = 0; l < n_layers_; ++l) sizes.push_back(place(l));
     std::sort(sizes.begin(), sizes.end());
@@ -124,9 +136,10 @@ bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
     for (int l = 0; l < n_layers_; ++l) layer_size.push_back(static_cast<int32_t>(std::lower_bound(sizes.begin(), sizes.end(), place(l)) - sizes.begin()));
     // the places from `first` on that `bytes` hold: the one behind them, and what they take
     const auto places_of = [&](int64_t first, int64_t bytes) {
-        int64_t end = first, n = 0;
-        for (; end < every && n + place(s_.ranked[static_cast<size_t>(end)].first) <= bytes; ++end) n += place(s_.ranked[static_cast<size_t>(end)].first);
-        return std::pair(end, n);
+        int64_t n = 0;
+        uint64_t held = 0;
+        places(s_, first, bytes, n, held);
+        return std::pair(first + n, static_cast<int64_t>(held));
     };
     const auto left_on = [&](size_t i, int64_t& left) {
         const core::OnDevice on(sides_[i]->device());

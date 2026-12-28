@@ -92,7 +92,9 @@ class Pc:
         streams = dict.fromkeys(("stdin", "stdout", "stderr"), terminal) if terminal is not None else \
             {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
         return subprocess.Popen([sys.executable, "-m", "serve.bench", "--engine-bin", str(self.bin / "tegel"), "--started-in",
-                                 str(self.folder), *args], cwd=ROOT, env=env, text=True, **streams)
+                                 str(self.folder), *args], cwd=ROOT, env=env, text=True, **streams,
+                                # a script's background job ignores Ctrl+C and hands that on: the program is started as from a terminal
+                                preexec_fn=(lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)) if os.name == "posix" else None)
 
     def run(self, *args):
         p = self.start(*args)
