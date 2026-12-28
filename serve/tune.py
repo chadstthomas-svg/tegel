@@ -421,10 +421,10 @@ def result_text(r: dict) -> str:
     if "failed" in r:
         return f"{what}. {other[0].upper()}{other[1:]}: {r['failed']}"
     if r["gain"] is None:
-        return f"{what}. Not measured: the time was up; tegel tune --full measures it"
+        return f"{what}. {other[0].upper()}{other[1:]} was not measured: the time was up; tegel tune --full measures it"
     a, b = seconds(r["runs"][r["pick"]]), seconds(r["runs"][1 - r["pick"]])
     count = len(r["runs"][0][0]["turns"])
-    times = (f"{'A turn' if count == 1 else f'{count} turns'} took {sum(a.values()):.1f} s, and {sum(b.values()):.1f} s with {other}. "
+    times = (f"{'A turn' if count == 1 else f'{count} turns'} took {sum(a.values()):.2f} s, and {sum(b.values()):.2f} s with {other}. "
              f"Reading {a['read']:.2f} against {b['read']:.2f} s, writing {a['write']:.2f} against {b['write']:.2f} s")
     return f"{what}. {times}" + ("" if r["decided"] else ". That is too close to decide, so nothing was changed")
 

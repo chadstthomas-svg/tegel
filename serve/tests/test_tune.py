@@ -154,7 +154,7 @@ def test_the_faster_settings_are_written_and_can_be_undone(pc, capsys):
         "0,1 cut 24,24 lookup", "0,1 cut 24,24 lookup", "0,1 cut 22,26 lookup"]
     shown = " ".join(capsys.readouterr().out.split())
     assert "Measured on this PC" in shown and "Not CPU threads: its 6 cores are alike" in shown and "Not Long chats: only with --full" in shown
-    assert ("Drafting: now repeats from the chat alone. A turn took 9.0 s, and 10.0 s with the drafter and repeats from the chat. "
+    assert ("Drafting: now repeats from the chat alone. A turn took 9.00 s, and 10.00 s with the drafter and repeats from the chat. "
             "Reading 1.00 against 1.00 s") in shown
     entry = json.loads(pc.path.read_text())["models"][0]
     assert "mtp" not in entry and entry["gpu-share"] == "24,24" and "measured" not in pc.path.read_text()
@@ -222,7 +222,7 @@ def test_no_start_begins_that_ends_after_the_time(pc, monkeypatch, capsys):
     shown = " ".join(capsys.readouterr().out.split())
     assert "A start takes 40 s here, so 5 minutes at most are enough for: Cards, First card. These follow only if time is left: Drafting," in shown
     note = json.loads(tune.note_path(pc.path).read_text())
-    assert "Not measured: the time was up" in note["results"][-1]["text"]
+    assert "was not measured: the time was up" in note["results"][-1]["text"]
     pc.tried.clear()
     assert pc.tune("--for", "coding", "--full") == 0 and len(pc.tried) > 5
 

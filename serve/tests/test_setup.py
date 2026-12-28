@@ -500,6 +500,17 @@ def test_a_pack_that_is_there_comes_first(pc, tmp_path, monkeypatch):
     assert not any(m["installed"] for m in pc.view()["models"])
 
 
+def test_a_size_that_is_there_is_marked_among_the_others(pc, tmp_path, monkeypatch):
+    sizes = [{**m, "pack": f"{m['quant']}.basalt"} for m in table_as_shipped() if m["model"] == "qwen4"]
+    monkeypatch.setattr(table, "load", lambda: sizes)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models/UD-IQ4_XS.basalt").write_bytes(b"ready")
+    pc.check()
+    here, others = arrive(pc, "choose")["models"]
+    assert here["installed"] and "On this PC" not in here["verdict"]
+    assert others["size"] == "qwen4/UD-IQ4_XS" and others["verdict"].endswith(". On this PC")
+
+
 def test_the_command_for_later_is_short(tmp_path):
     def command(engine, config):
         return guided.Setup(str(engine), tmp_path, config)._later()
