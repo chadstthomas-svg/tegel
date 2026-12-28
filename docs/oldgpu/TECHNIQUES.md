@@ -400,6 +400,30 @@ chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are wri
 The router's kernel writes its choice into page-locked memory, and no copy waits in the queue. A small gain: Qwen4 on a GTX 1080 0.8 to 1.5 %
 (0bd9727e0). Same bits. Code: Qwen4's runtime, `route()` of Inkling.
 
+### 33 A prompt's rows routed on the card
+- **What:** for a long chunk the host took the router's logits, 8 MB a layer at 8,192 rows, and chose every row's experts: softmax over all
+  experts in FP64, the highest, their weights. The card had only the shared expert to run meanwhile and then waited: 4.5 ms a layer on an
+  RTX 3070, 0.022 ms a token (from a trace). Now a kernel routes the rows, a warp a row, and the host takes ids and weights, 0.5 MB.
+- **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's may differ from them in the last bits.
+  So the kernel settles a row only where that cannot change a float: the scale of the softmax and each chosen weight are rounded for both ends
+  of the error and must agree, and no other expert may be close to the last one chosen. A row it does not settle (one in 1,850 in a 969-token chat, measured; mostly a ninth expert near the eighth, inferred) it
+  marks, and the host routes that one from its logits. The kernel puts a marked row's logits behind the routes (room for one row in 64), so they come in the routes' copy and the host copies nothing more; beyond that room it takes all logits in one copy. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
+- **When:** feeds in the prompt arithmetic, 256 or 512 experts, every card. Parts of up to 64 tokens and writing keep the host's routing.
+- **Where:** `route_rows_kernel` in `src/models/qwen4exp/backend_ext_kernels.cu`, `route_left()` in the runtime.
+- **Origin:** that the card routes a prompt's rows is Basalt's (`route_kernel`, `src/models/qwen4exp/prefill/kernels_body_moe.inc`,
+  Basalt-Ampere 4aaccf2ab), in FP32 there; written new for the host's bits.
+- **Measured,** 35B-A3B UD-IQ4_XS, cold processes, the same build without and with it, read in tok/s at 8,192 and at 16,000 tokens.
+  RTX 3070 with a Ryzen 5 3600XT: 3,538 to 3,846 (+8.7 %) and 3,369 to 3,670 (+9.0 %). With an RTX 2070 SUPER beside it, layers split: 3,909 to 4,369 and
+  4,191 to 4,471 (+6.7 %). GTX 1080 with a Ryzen 5 2600: 1,102 to 1,140 (+3.5 %) and 1,041 to 1,074 (+3.2 %). RTX 2070 with a
+  Ryzen 7 5800X: 2,156 to 2,160 and 1,961 to 1,980, inside the run-to-run spread of 1 %: no gain there and no loss. Two to four arms each.
+  What decides is what the card waited for: the host's routing of a chunk, against what else the card had to do meanwhile.
+- **A fault it had, and its test:** the first form had a warp shuffle behind `||`; a lane whose own rounding check had failed skipped it,
+  and on cards from sm_70 on the others then wait for ever: a prompt stood still about once in a few 10^7 weights (found by the 16-bit
+  activations' gate on an RTX 2070). The kernel test now makes one lane decide alone in every row (`lone_lane`), which stops the test at
+  once if a shuffle behind it is not taken by all lanes; with the fault put back it does stop.
+- **Checked:** the card's FP64 exponential against the C library's over 10^7 arguments (the kernel test fails above two ulp; the margins
+  allow seven). The stage report counts the rows left to the host.
+
 ### 27 Ask for several cache cells before the first is used
 - **What:** a kernel that walks a K/V cache reads the cells of its next step into registers before it computes with those of this step. A warp
   waits for every read it uses, so one read at a time inside the loop leaves the card idle. A position in a ring is computed once a step, not

@@ -14,6 +14,7 @@
 #include "models/qwen4exp/backend_ext_internal.hpp"
 #include "models/qwen4exp/backend_ext_math.cuh"
 #include "models/qwen4exp/backend_ext_prompt.hpp"
+#include "models/qwen4exp/host_routing.hpp"
 #include "oldgpu/one_on_card.hpp"
 #include "oldgpu/row_experts.hpp"
 #include "../../oldgpu/random_blocks.hpp"
@@ -1885,6 +1886,134 @@ void test_row_best() {
 }
 
 /// Experts, shared expert, routed sum and write.  Every expert serves a different set of the tokens.
+/// The card's routes are the host's, bit for bit, in every row it does not leave to the host, and it leaves few.
+void test_route_rows() {
+    for (const auto& [n_expert, top_k] : {std::pair{256, 8}, std::pair{512, 16}, std::pair{256, 1}, std::pair{512, 32}}) {
+        const int rows = 6000;
+        std::vector<float> logits = randn(static_cast<size_t>(rows) * n_expert, 3.0f);
+        const auto at = [&](int r, int e) -> float& { return logits[static_cast<size_t>(r) * n_expert + e]; };
+        for (int r = 0; r < rows; r += 7) at(r, (r * 5 + 3) % n_expert) = at(r, r % n_expert);              // equal scores
+        for (int r = 1; r < rows; r += 11)                                                                    // a wide span: some p tiny
+            for (int e = 0; e < n_expert; ++e) at(r, e) *= 40.0f;
+        for (int r = 2; r < rows; r += 13)                                                                    // all nearly equal
+            for (int e = 0; e < n_expert; ++e) at(r, e) = 1.0f + 1e-7f * static_cast<float>((e * 37 + r) % 5);
+        for (int e = 0; e < n_expert; ++e) at(3, e) = -2.5f;                                                   // all equal
+        at(5, 9) = std::numeric_limits<float>::infinity();
+        at(6, 1) = std::numeric_limits<float>::quiet_NaN();
+        for (int i = 0; i < 8; ++i) at(4, 5 + 32 * i) = 30.0f + 0.37f * static_cast<float>((i * 3) % 8);          // the eight best with one lane
+        // A plain row is the card's unless a further expert's score is in the band below the last one chosen, twice as wide as the
+        // one in which the host looks again: at 512 experts and the top 32 that is one row in 2,400 of these (21 scores a unit there,
+        // a band of 2e-5), at 256 and the top 8 one in 9,000.  Beyond those only a rounding too close to call marks a row: one in 10^5.
+        const auto plain = [&](int r) {
+            if (r <= 6 || r % 7 == 0 || r % 11 == 1 || r % 13 == 2) return false;
+            std::vector<float> row(logits.begin() + static_cast<std::ptrdiff_t>(r) * n_expert, logits.begin() + static_cast<std::ptrdiff_t>(r + 1) * n_expert);
+            std::sort(row.begin(), row.end(), std::greater<float>());
+            const double top = row[0], least = row[static_cast<size_t>(top_k) - 1];
+            const float near = static_cast<float>(least - 2e-6 * (1.0 + std::fabs(least) + top - least));
+            return top_k == n_expert || row[static_cast<size_t>(top_k)] < near;
+        };
+        for (const bool renorm : {true, false}) {
+            const size_t slots = static_cast<size_t>(rows) * top_k;
+            std::vector<int32_t> ids(slots, -7);
+            std::vector<float> w(slots, -7.0f);
+            int32_t* d_ids = dev(ids);
+            float* d_w = dev(w);
+            const std::string name = "route_rows " + std::to_string(n_expert) + " top " + std::to_string(top_k) + (renorm ? " renorm" : "");
+            // one lane alone decides for the host, as a lane does whose rounding is too close to call: every shuffle behind
+            // that has to be taken by all lanes, or the kernel stands still here; all rows are then the host's
+            // the logits of the rows left to the host come with the routes: here of up to 2,500 rows, more than the built ones
+            const int held = 2500;
+            std::vector<int32_t> spill_head(static_cast<size_t>(1 + held));
+            int32_t* d_head = dev(spill_head);
+            float* d_spilled = dev_zero<float>(static_cast<size_t>(held) * n_expert);
+            const ext::RouteSpill spill{d_head, d_head + 1, d_spilled, held};
+            const float* d_logits = dev(logits);
+            const auto zero = [&] { cu(cudaMemset(d_head, 0, sizeof(int32_t)), "spill count"); };
+            for (const int lone : {0, top_k - 1, 17, 31}) {
+                zero();
+                run(ops->route_rows(*device, {d_logits, d_ids, d_w, spill, rows, n_expert, top_k, renorm, lone, bstream()}), name.c_str());
+                cu(cudaMemcpy(ids.data(), d_ids, slots * sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
+                cu(cudaMemcpy(spill_head.data(), d_head, sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
+                int marked = 0;
+                for (int r = 0; r < rows; ++r) marked += static_cast<int>(ids[static_cast<size_t>(r) * top_k] == ext::kRouteOnHost);
+                check(marked == rows && spill_head[0] == rows,
+                      name + ": a lane's own word marks the row (lane " + std::to_string(lone) + ", " + std::to_string(marked) + " rows, " + std::to_string(spill_head[0]) + " counted)");
+            }
+            zero();
+            run(ops->route_rows(*device, {d_logits, d_ids, d_w, spill, rows, n_expert, top_k, renorm, -1, bstream()}), name.c_str());
+            cu(cudaMemcpy(spill_head.data(), d_head, spill_head.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
+            const std::vector<float> spilled = fetch(d_spilled, static_cast<size_t>(held) * n_expert);
+            cu(cudaMemcpy(ids.data(), d_ids, slots * sizeof(int32_t), cudaMemcpyDeviceToHost), "readback");
+            w = fetch(d_w, slots);
+            int left = 0, differ = 0, plain_left = 0;
+            for (int r = 0; r < rows; ++r) {
+                std::string why;
+                const size_t o = static_cast<size_t>(r) * top_k;
+                std::vector<int32_t> id(static_cast<size_t>(top_k));
+                std::vector<float> ww(static_cast<size_t>(top_k));
+                const bool finite = models::qwen4exp::router_topk_rows(logits.data() + static_cast<size_t>(r) * n_expert, 0, 1, n_expert, top_k, renorm, id, ww, why);
+                if (ids[o] == ext::kRouteOnHost) {
+                    ++left, plain_left += static_cast<int>(plain(r));
+                    continue;
+                }
+                differ += static_cast<int>(!finite || std::memcmp(&ids[o], id.data(), id.size() * 4) != 0 || std::memcmp(&w[o], ww.data(), ww.size() * 4) != 0);
+            }
+            check(differ == 0, name + ": the host's ids and weights (" + std::to_string(differ) + " rows differ)");
+            int wrong = 0;   // each row left to the host is in the spill once, with its logits
+            std::vector<uint8_t> seen(static_cast<size_t>(rows), 0);
+            for (int s = 0; s < std::min(spill_head[0], held); ++s) {
+                const int r = spill_head[static_cast<size_t>(1 + s)];
+                if (r < 0 || r >= rows || ids[static_cast<size_t>(r) * top_k] != ext::kRouteOnHost || std::exchange(seen[static_cast<size_t>(r)], uint8_t{1}) != 0) {
+                    ++wrong;
+                    continue;
+                }
+                // bits, not values: a row may hold a NaN
+                wrong += static_cast<int>(std::memcmp(&spilled[static_cast<size_t>(s) * n_expert], &logits[static_cast<size_t>(r) * n_expert], static_cast<size_t>(n_expert) * 4) != 0);
+            }
+            check(spill_head[0] == left && left <= held && wrong == 0,
+                  name + ": the rows left to the host come with their logits (" + std::to_string(spill_head[0]) + " counted, " + std::to_string(left) + " marked, " + std::to_string(wrong) + " wrong)");
+            check(ids[5 * static_cast<size_t>(top_k)] == ext::kRouteOnHost && ids[6 * static_cast<size_t>(top_k)] == ext::kRouteOnHost, name + ": a row that is not finite is the host's");
+            // left to the host: rows of equal or nearly equal scores and those whose least chance is tiny, and of the others next to none
+            check(left >= 2 && plain_left <= 1, name + ": rows left to the host (" + std::to_string(plain_left) + " of the plain ones with no expert in the band, " + std::to_string(left) + " in all)");
+            check(ids[4 * static_cast<size_t>(top_k)] != ext::kRouteOnHost, name + ": the row whose best experts one lane holds is the card's");
+        }
+    }
+    // the card's exponential against the host's: the routes' margins allow seven ulp
+    {
+        const int count = 10'000'000;
+        std::vector<float> a(static_cast<size_t>(count)), b(static_cast<size_t>(count));
+        std::uniform_real_distribution<float> top(-60.0f, 60.0f), below(0.0f, 1.0f);
+        for (int i = 0; i < count; ++i) {
+            const float u = below(rng);
+            b[static_cast<size_t>(i)] = top(rng);
+            a[static_cast<size_t>(i)] = b[static_cast<size_t>(i)] - (i % 4 == 0 ? 750.0f * u : i % 4 == 1 ? 40.0f * u : 8.0f * u * u);
+        }
+        std::vector<double> got(static_cast<size_t>(count));
+        void* d_out = nullptr;
+        cu(cudaMalloc(&d_out, got.size() * sizeof(double)), "cudaMalloc");
+        float *da = dev(a), *db = dev(b);
+        ext::route_exp_reference(da, db, static_cast<double*>(d_out), count, stream);
+        cu(cudaStreamSynchronize(stream), "route_exp");
+        cu(cudaMemcpy(got.data(), d_out, got.size() * sizeof(double), cudaMemcpyDeviceToHost), "readback");
+        cu(cudaFree(d_out), "cudaFree");
+        int64_t most = 0, normal = 0;
+        for (int i = 0; i < count; ++i) {
+            const double want = std::exp(static_cast<double>(a[static_cast<size_t>(i)]) - static_cast<double>(b[static_cast<size_t>(i)]));
+            if (!std::isnormal(want)) continue;
+            int64_t x = 0, y = 0;
+            std::memcpy(&x, &want, 8), std::memcpy(&y, &got[static_cast<size_t>(i)], 8);
+            most = std::max<int64_t>(most, x > y ? x - y : y - x), ++normal;
+        }
+        check(most <= 2 && normal > count / 2, "the card's FP64 exponential is within two ulp of the host's (" + std::to_string(most) + " ulp over " + std::to_string(normal) + " arguments)");
+        std::printf("route_exp: at most %lld ulp from the host's over %lld arguments\n", static_cast<long long>(most), static_cast<long long>(normal));
+    }
+    std::vector<float> one(64 * 4);
+    std::vector<int32_t> ids(4 * 8);
+    std::vector<float> w(4 * 8);
+    check(ops->route_rows(*device, {dev(one), dev(ids), dev(w), {}, 4, 64, 8, true, -1, bstream()}).status == backend::Status::NotImplemented,
+          "route_rows refuses experts its warps do not hold");
+}
+
 void test_row_moe(QuantFormat gate_up, QuantFormat ex_down) {
     const std::string types = std::string(" ") + backend::quant_format_name(gate_up) + "/" + backend::quant_format_name(ex_down);
     const int N = 2048, F = 512, hc = 4, K = 8;
@@ -2123,6 +2252,7 @@ int main(int argc, char** argv) {
     test_row_hc({QuantFormat::BF16, QuantFormat::BF16, QuantFormat::BF16}, false);
     for (const bool round : {false, true}) test_row_hc({QuantFormat::Q8_0, QuantFormat::Q6_K, QuantFormat::Q8_0}, round);
     test_row_hc_read();
+    test_route_rows();
     test_row_hc_read_of_streams();
     for (const QuantFormat few : {QuantFormat::BF16, QuantFormat::Q8_0}) test_row_gdn(few);
     test_row_keep();
