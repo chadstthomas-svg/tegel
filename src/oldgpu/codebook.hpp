@@ -22,7 +22,8 @@ public:
             return err = name + " (type " + std::to_string(t.type) + ", " + std::to_string(t.bytes) + " bytes) is no codebook of " + std::to_string(tokens) +
                          " rows of " + std::to_string(rank) + " values", false;
         w_ = t.at;
-        platform::advise_willneed(w_, t.bytes);   // a draft reads rows all over it: none should wait for the drive
+        // a draft reads rows all over it, and none should wait for the drive: held in RAM where the system allows it
+        if (platform::lock_resident(const_cast<uint8_t*>(w_), t.bytes).locked_bytes < t.bytes) platform::advise_willneed(w_, t.bytes);
         return true;
     }
     void row(int32_t token, float* out) const {
