@@ -40,6 +40,7 @@ constexpr int kLeastChunk = 512;      // a card too small for this many rows of 
 // faster than the split and wrote 7 to 11 % faster, and a cold 12,000-token prompt 26 % slower; with 4,096 rows at 131,072 and
 // with 2,048 rows at 175,000 it was faster in all three (RTX 3070 + RTX 2070 SUPER, c9582208d and this commit's parent).
 constexpr int kHelperChunk = 1024;
+constexpr int64_t kContextStep = 1024;   // a context named in a message is a multiple of it
 constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 
 /// Every (MoE layer, expert), the profile's order first. The profile counts the drafter's layer, which this runtime lacks.
@@ -113,14 +114,17 @@ bool fit_chunk(const std::vector<Stage::Setup*>& stages, int chunk, int least, s
     return read;
 }
 
+/// Whether `context` fits with prompt chunks of `rows`.
+bool holds_context(std::vector<Stage::Setup> stages, int64_t context, int rows) {
+    std::string why, err;
+    std::vector<Stage::Setup*> v;
+    for (Stage::Setup& s : stages) s.context = context, v.push_back(&s);
+    return fit_chunk(v, rows, kLeastChunk, why, err) && why.empty() && v.front()->chunk == rows;
+}
+
 /// The longest context up to `most` that fits with prompt chunks of `rows`, 0 for none.
-int64_t longest_context(std::vector<Stage::Setup> stages, int64_t most, int rows) {
-    return basalt::oldgpu::largest_to_fit(1024, most, [&](int64_t context) {
-        std::string why, err;
-        std::vector<Stage::Setup*> v;
-        for (Stage::Setup& s : stages) s.context = context, v.push_back(&s);
-        return fit_chunk(v, rows, kLeastChunk, why, err) && why.empty() && v.front()->chunk == rows;
-    });
+int64_t longest_context(const std::vector<Stage::Setup>& stages, int64_t most, int rows) {
+    return basalt::oldgpu::largest_to_fit(kContextStep, most, [&](int64_t context) { return holds_context(stages, context, rows); });
 }
 
 /// The first block of the second card: the MoE layers divide as the shares do.
@@ -254,7 +258,11 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         if (!fit_chunk({&s}, chunk, req.gpus.mode == program::GpuMode::Peer ? kLeastChunk : kHelperChunk, why, err_)) return fail(err_);
         if (!why.empty() && req.gpus.mode == program::GpuMode::Peer) return fail("--gpu-mode peer: " + why + "; use --gpu-mode split or a smaller --max-context");
         helper = why.empty();
-        if (req.gpus.mode == program::GpuMode::Auto) basalt::log::info("basalt mistral5", "gpu-mode auto: %s", helper ? "peer" : ("split, " + why).c_str());
+        if (req.gpus.mode == program::GpuMode::Auto) {
+            const int64_t shorter = helper ? 0 : basalt::oldgpu::shorter_context(kContextStep, context_, [&](int64_t c) { return holds_context({s}, c, kChunk); });
+            const std::string hint = shorter > 0 ? "; --max-context " + std::to_string(shorter) + " or less leaves room for the second card as a helper, which reads follow-up turns faster" : "";
+            basalt::log::info("basalt mistral5", "gpu-mode auto: %s%s", helper ? "peer" : ("split, " + why).c_str(), hint.c_str());
+        }
         if (helper && s.chunk <= kHelperChunk)
             basalt::log::warn("basalt mistral5", "a context of %lld tokens leaves the main card VRAM for %d tokens of a prompt at a time, not %d: a long new prompt is read "
                               "in short chunks and takes longer; --gpu-mode split reads it faster, and reads short turns and writes slower",
