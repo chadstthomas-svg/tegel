@@ -446,6 +446,10 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Gaps:** a pack with a drafter is refused for Flash-Next. NemoChonk's release has a draft block, its GGUF does not. Inkling's drafter runs only on
   newer cards; on one 8 GB card a loss is calculated. Nemotron's pack has none.
 - **Part of the output matrix:** a draft needs only frequent tokens. 27B reads the first 65,536 rows, Qwen4 a list. Muse's drafter reads all 202,048.
+  Qwen4's list of 24,000 tokens is joined by the last 4,096 tokens of the chat. Measured on ten written agent turns (questions made up around
+  files of this repository, at least one tool result made up too; not real sessions), 1,418 tokens where a draft was possible: 7.3 % lie outside the list,
+  the chat's own tokens bring back two thirds of those, 2.3 % could not be drafted. Those were nearly all in two long explanations, and most of
+  them are ordinary words with ids below 80,000. Reading the whole matrix gains about 2 % at most before its cost (calculated): not built.
 - **A block drafter for Qwen4 (DFlash 2):** `--mtp FILE` also takes a block drafter as a pack of its own (0.42 GB; 224 MiB on the card with the
   head, its selector's codebooks stay in RAM). Code: `src/oldgpu/dflash2.*` (shared with Muse), `oldgpu_block_pack.*` and `block_*` in Qwen4's runtime.
   The text is plain decode's. RTX 2070 SUPER alone, UD-IQ4_XS, prompts of 2,078 to 2,244 tokens, 256 written, two starts a side in the order A B B A
