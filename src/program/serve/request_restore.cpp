@@ -487,7 +487,7 @@ Flow Request::restore() {
     if (incoming) {
         const auto start = incoming->start;
         if (const Flow flow = restore_image(); flow != Flow::proceed) return flow;
-        if (incoming && runtime_.bs.size() == 1) runtime_.conversations->set_origin(start);   // its cells are in the session now
+        if (incoming && runtime_.bs.size() <= 1) runtime_.conversations->set_origin(start);   // its cells are in the session now
     }
     if (incoming && incoming_lent) {
         // another conversation that shares this prompt's start: the request takes copies of the checkpoints up to

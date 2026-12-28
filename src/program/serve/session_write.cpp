@@ -33,9 +33,10 @@ static const ConvCheckpoint* root_of(const std::vector<ConvCheckpoint>& checks) 
     return nullptr;
 }
 
-/// Whether a conversation that parks may share its start: one slot, so that the cells in the session are those of the last one.
+/// Whether a conversation that parks may share its start: one slot at most (a model without slots has none), so that the cells in
+/// the session are those of the last one.
 bool SessionRuntime::shares_starts() {
-    return bs.size() == 1 && cvec_cached && conversations->enabled() && session().shares_starts();
+    return bs.size() <= 1 && cvec_cached && conversations->enabled() && session().shares_starts();
 }
 
 /// The session's conversation as an image: its running state and its positional state by layer.
