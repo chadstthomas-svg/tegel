@@ -94,9 +94,10 @@ def test_the_whole_way_and_only_checked_values(page, tmp_path):
     assert post("begin", {"model": "qwen4/UD-IQ4_XS"})[0] == 200
     arrive(page.setup, "settings")
     (tmp_path / "basalt_config.json").write_text("mine")
-    save = {"preset": "recommended", "changes": {"port": free()}, "existing": None}
+    save = {"preset": "recommended", "changes": {"port": free()}, "existing": None, "chats": None}
     for changes in ({"model": "/etc/passwd"}, {"engine-bin": "/bin/sh"}, {"port": "80; rm"}, {"max-context": None}):
         assert post("save", {**save, "changes": changes})[0] == 409
+    assert post("save", {**save, "chats": "/etc"})[0] == 400 and post("save", {**save, "chats": {"drive": "/etc", "gib": "16"}})[0] == 409
     status, answer = post("save", save)
     assert status == 409 and answer["exists"] and (tmp_path / "basalt_config.json").read_text() == "mine"
     assert post("save", {**save, "existing": "/tmp/x"})[1]["exists"]            # an answer it does not know is no answer

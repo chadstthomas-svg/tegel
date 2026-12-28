@@ -112,6 +112,24 @@ one, it takes the time for the first. The cards must be free: stop Tegel, and cl
 settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with date, version and model, are
 in `basalt_config.tune.json`. They are for this PC only. `--undo` does nothing if the settings were changed after the tune.
 
+## Chats on disk
+
+Tegel keeps chats in RAM. For a model whose runtime was seen to restore a chat after a restart, setup also offers to keep them on a drive.
+It is off unless you turn it on, and setup says first what it costs:
+
+- what is written on a day for this model: with two chats of 100,000 tokens, and with agents at work all day. Both are calculated, the
+  second one from two days of one user's log
+- for every drive with enough free room: its kind (NVMe SSD, SATA SSD, hard disk, USB drive), how long a chat of 100,000 tokens takes to
+  come back at the usual speed of such a drive, and after how many years an SSD of this size reaches the writes that makers of common ones
+  rate them for, 600 TB for each TB. Your drive's own figure is on its data sheet
+- the files hold the chats, not encrypted. Only your account can read them
+
+If RAM is often short, more RAM is the best answer: a chat in RAM writes nothing. After that comes a hard disk that is already there, then a
+second SSD. The terminal takes any folder; for another one than the page shows, set `conversation-cache-dir` in the settings file.
+
+To turn it off again, take `conversation-cache-disk-mib` out of the settings file. The files stay: delete the folder while Tegel is not running.
+[SSD wear](oldgpu/SSD_WEAR.md) says what is written and when.
+
 ## Another model from Hugging Face
 
 The last choice takes a link to a repository with GGUF files, a link to one of its files, or `owner/repository`. It works only for the model

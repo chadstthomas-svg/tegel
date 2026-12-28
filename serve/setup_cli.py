@@ -277,6 +277,37 @@ def own_values(setup, preset: dict) -> dict:
     return changes
 
 
+def choose_chats(setup, offer: dict | None) -> dict | None:
+    """Whether chats are kept on disk: the drive and the size for Setup.save(), or None."""
+    from serve.setup import SetupError
+    if not offer or not yes(f"\n{offer['title']}?", False):
+        return None
+    for text in offer["text"]:
+        say("\n" + text)
+    print()
+    while True:
+        drives = offer["drives"]
+        for i, d in enumerate(drives, 1):
+            item(i, (d["title"], "label"), "  " + d["text"])
+        item(len(drives) + 1, (offer["folder"], "label"))
+        print()
+        at = number("Drive", len(drives) + 1)
+        if at < len(drives):
+            break
+        if folder := ask("Folder:"):
+            try:
+                setup.add_folder(folder)
+            except SetupError as e:
+                say((str(e), "warn"))
+            offer = setup.view()["chats"]
+    sizes = drives[at]["sizes"]
+    for i, s in enumerate(sizes, 1):
+        item(i, (s["title"], "label"), "  " + s["text"])
+    print()
+    size = sizes[number("Size", len(sizes))]
+    return {"drive": drives[at]["id"], "gib": size["id"]} if yes("Keep chats there?", False) else None
+
+
 def choose_settings(setup, view: dict) -> None:
     from serve.setup import ConfigExists, SetupError
     presets = view["presets"]
@@ -288,10 +319,10 @@ def choose_settings(setup, view: dict) -> None:
         print()
     preset = presets[number("Settings", len(presets))]
     changes = own_values(setup, preset) if "details" in preset else {}
-    existing = None
+    existing, chats = None, choose_chats(setup, view["chats"])
     while True:
         try:
-            setup.save(preset["id"], changes, existing)
+            setup.save(preset["id"], changes, existing, chats)
             return
         except ConfigExists as e:
             say(f"\n{e}\n")

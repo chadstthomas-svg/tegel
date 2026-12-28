@@ -19,7 +19,7 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-from serve import ROOT, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_packs, setup_text as words
+from serve import ROOT, setup_disk as disk, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_packs, setup_text as words
 from serve.engine import lifeline
 
 CONVERTER = ROOT / "tools" / "convert" / "convert.py"
@@ -97,6 +97,7 @@ class Setup:
         self.progress: Progress | None = None
         self.port = PORT
         self.tunable = False                    # `tegel tune` has something to measure for the settings
+        self._chat_drives: list[dict] | None = None     # of _chats(), once they were looked for
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.server: subprocess.Popen | None = None
@@ -214,12 +215,13 @@ class Setup:
         except ValueError as e:
             raise SetupError(str(e)) from None
 
-    def save(self, preset: str, changes: dict | None = None, existing: str | None = None) -> None:
+    def save(self, preset: str, changes: dict | None = None, existing: str | None = None, chats: dict | None = None) -> None:
         """Writes the settings, checked as `tegel config check` does. Where a file is already, `existing` is the person's answer:
-        "replace" (the old one stays beside it under another name) or "beside" (that one is left alone); without one, ConfigExists."""
+        "replace" (the old one stays beside it under another name) or "beside" (that one is left alone); without one, ConfigExists.
+        `chats`: {"drive", "gib"} as view()["chats"] names them, to keep chats on disk."""
         if self.state not in (SETTINGS, READY):
             raise SetupError("the setup is not at this step")
-        settings = self.changed(preset, changes or {})
+        settings = {**self.changed(preset, changes or {}), **self._chats_kept(chats)}
         if self.config.exists():
             if existing not in ("replace", "beside"):
                 raise ConfigExists(words.config_exists(str(self.config), "")["text"])
@@ -230,6 +232,35 @@ class Setup:
                      "server": {"port": settings["port"]}}, self.engine_bin)
         self.port, self.tunable = settings["port"], self.tuning() is not None
         self.state = READY
+
+    def add_folder(self, folder: str) -> None:
+        """Another folder for chats on disk, from the terminal: a page sends none."""
+        found = disk.drive(Path(folder).expanduser().absolute())
+        if not found["writable"]:
+            raise SetupError(f"{found['folder']}: you cannot write there")
+        if not disk.sizes(found["free"]):
+            raise SetupError(f"{found['folder']}: there is too little room, {words.gb(found['free'])} free")
+        self._chat_drives.append(found)
+
+    def _chats(self) -> dict | None:
+        """What to show of chats on disk; None: the model is not offered them, or no drive has room."""
+        writes = disk.writes(self.model, self.report)
+        if writes is None:
+            return None
+        if self._chat_drives is None:
+            self._chat_drives = [disk.drive(f) for f in disk.folders(self.models_dir)]
+        drives = [{**d, "sizes": disk.sizes(d["free"])} for d in self._chat_drives]
+        shown = words.chats(self.model["name"], self.port, writes, drives)
+        shown["drives"] = [d for d in shown["drives"] if d["sizes"]]
+        return shown if shown["drives"] else None
+
+    def _chats_kept(self, chats: dict | None) -> dict:
+        if chats is None:
+            return {}
+        offered = {(d["id"], s["id"]) for d in (self._chats() or {"drives": []})["drives"] for s in d["sizes"]}
+        if (chats.get("drive"), chats.get("gib")) not in offered:
+            raise SetupError("there is no such drive or size for the chats")
+        return disk.settings(Path(self._chat_drives[int(chats["drive"])]["folder"]), int(chats["gib"]))
 
     def tuning(self):
         """What `tegel tune` would measure for the settings just written; None: nothing."""
@@ -305,6 +336,7 @@ class Setup:
             out["presets"] = [{"id": p["id"], "title": p["title"], "text": words.preset(p)} for p in table.presets(self.model, self.report)]
             out["presets"].append({"id": OWN, "title": words.OWN, "text": "",
                                    "details": table.details(self.model, self._cards(), self._settings(OWN))})
+            out["chats"] = self._chats()
             out["config_exists"] = words.config_exists(str(self.config), str(another(self.config))) if self.config.exists() else None
         if state in (READY, START, RUNNING):
             out["url"] = f"http://127.0.0.1:{self.port}"

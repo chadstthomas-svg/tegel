@@ -8,9 +8,12 @@
 #   gguf          architecture, width (embedding_length) and layers (block_count) in its GGUF header: a model from a Hugging Face link
 #                 of this architecture takes these arguments
 #   repo, revision, licence   on Hugging Face; licence as its page names it, left out where it names none
-#   takes         card memory beside the tensors: context-kib for a token of the context; history-kib: the part of it that the program
-#                 keeps in RAM when the cards cannot hold all of it; card-mib on every card, for the buffers and the default reserve;
+#   takes         card memory beside the tensors: context-kib for a token of the context, with the chat in fp16; history-kib: the part of
+#                 it that the program keeps in RAM when the cards cannot hold all of it; card-mib on every card, for the buffers and the
+#                 default reserve;
 #                 lent-mib on every card, places of experts that a long prompt borrows, so that RAM holds those experts too
+#   disk          where its runtime was seen to restore a chat from disk after a restart: state-mib of one of the states that are saved with a
+#                 chat. Without it setup does not offer chats on disk
 #   convert       arguments of tools/convert/convert.py after the files
 #   two-cards     the gpu-mode for two cards, left out where one card is used
 #   context       the longest one of the model, in tokens

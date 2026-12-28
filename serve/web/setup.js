@@ -110,16 +110,20 @@
       list.addEventListener("change", mark);
       mark();
       const ask = el("div", { className: "box", hidden: true });
+      const chats = v.chats && el("div", { className: "box", hidden: true }, ...lines(v.chats.text, "part"), choice("drive", v.chats.drives.map(d => ({ id: d.id, title: d.title,
+        below: lines([d.text]), more: [choice("size " + d.id, d.sizes.map(s => ({ id: s.id, title: s.title, below: lines([s.text]) })))] }))), ...lines([v.chats.page_folder], "part"));
+      const disk = v.chats && el("input", { type: "checkbox", onchange: () => { chats.hidden = !disk.checked; } });
       const save = async existing => {
         const changes = {};
         if (ticked.preset === own.id) for (const f of own.details) if (inputs[f.key]() !== f.value) changes[f.key] = inputs[f.key]();
-        const no = await post("save", { preset: ticked.preset, changes, existing });
+        const no = await post("save", { preset: ticked.preset, changes, existing,
+          chats: disk && disk.checked ? { drive: ticked.drive, gib: ticked["size " + ticked.drive] } : null });
         if (no && no.exists) ask.hidden = false;
       };
       if (v.config_exists) ask.append(...lines([v.config_exists.text]), bar(button(v.config_exists.beside, () => save("beside")), button(v.config_exists.replace, () => save("replace"), true)));
       const gguf = v.can_delete.length ? el("div", { className: "box" }, ...lines([v.delete_text]), ...lines(v.can_delete, "path"),
         bar(button("Delete the downloaded files", () => post("delete"), true))) : null;
-      return [gguf, list, fields, bar(button("Save the settings", () => save(null)), button("Choose another model", () => post("back"), true)), ask];
+      return [gguf, list, fields, disk && el("label", { className: "tick" }, disk, el("span", { textContent: v.chats.title })), chats, bar(button("Save the settings", () => save(null)), button("Choose another model", () => post("back"), true)), ask];
     },
     ready(v) {
       return [...lines([v.later.text]), el("pre", { textContent: v.later.command }),

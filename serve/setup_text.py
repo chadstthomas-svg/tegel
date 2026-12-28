@@ -7,6 +7,8 @@ import shlex
 import subprocess
 from pathlib import PurePath
 
+from serve import setup_disk as disk
+
 GB = 1e9
 HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "look": "Looking at Hugging Face", "inspect": "Getting the model",
             "confirm": "Ready to download", "use": "What is it for?", "download": "Getting the model", "convert": "Getting the model",
@@ -18,6 +20,7 @@ OWN = "Set the values yourself"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
         "button": "Look at it"}
 HERE, SHORT, NOT_HERE, NO = "On this PC", "Not recommended on this PC", "Does not fit this PC", "Does not fit: "     # the headings of the models
+DRIVES = {"nvme": "NVMe SSD", "sata": "SATA SSD", "hard": "Hard disk", "usb": "USB drive", "other": "Drive of a kind that Tegel cannot tell"}
 USES = {"code": "Coding", "chat": "Chat", "stories": "Writing stories", "mix": "A mix"}
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
 
@@ -147,6 +150,31 @@ def verdict(f: dict) -> str:
         "vram": f"{NO}needs {memory(f.get('vram', 0), up=True)} VRAM {chat}, {memory(f['vram_free'])} of {cards} are usable",
         "ram": f"{NO}needs {memory(f.get('ram', 0), up=True)} RAM {chat}, {memory(f['ram_free'])} are free",
         "disk": f"{NO}needs {gb(f['disk'])} of disk, {gb(f['disk_free'] or 0)} are free"}[f["verdict"]]
+
+
+def chats(model: str, port: int, writes: dict, drives: list[dict]) -> dict:
+    """The offer to keep chats on disk. `writes`: setup_disk.writes(); `drives`: setup_disk.drive() with their `sizes`."""
+    many = f"{disk.CHAT:,}"
+
+    def row(i: int, d: dict) -> dict:
+        speed = disk.SPEED.get(d["kind"])
+        back = f"A chat of {many} tokens comes back in about {math.ceil(writes['chat'] / speed)} s. " if speed else ""
+        years = disk.years(d["total"], writes["heavy"])
+        wear = "It does not wear from writes as an SSD does." if d["kind"] == disk.HARD else (
+            f"With agents at work all day an SSD of this size reaches the writes that makers of common ones rate them for "
+            f"({disk.RATED} TB for each TB) after about {years:.{0 if years >= 3 else 1}f} years.")
+        return {"id": str(i), "title": f"{DRIVES[d['kind']]}, {gb(d['free'])} free", "text": f"{d['folder']}. {back}{wear}",
+                "sizes": [{"id": str(n), "title": f"{n} GB", "text": f"about {int((n << 30) // writes['chat'])} chats of {many} tokens"} for n in d["sizes"]]}
+    return {"title": "Also keep chats on disk", "folder": "Another folder",
+            "page_folder": "For another folder, set conversation-cache-dir in the settings file afterwards.",
+            "text": ["Tegel keeps chats in RAM. They are there again at once, and nothing is written, until it ends or RAM is short. If RAM is often short, "
+                     "more RAM is the best answer, then a hard disk that is already there, then a second SSD. On a drive the chats also outlive a restart.",
+                     f"An SSD wears from writes, and this can write a lot. For {model} it is about {gb(writes['light'])} a day with two chats of {many} tokens, "
+                     f"and about {gb(writes['heavy'])} with agents at work all day, calculated from two days of one user's log. A smaller limit does not write "
+                     "less, it only keeps fewer chats. The numbers for the drives are calculated too.",
+                     "The files hold what was said, not encrypted. Only your account on this PC can read them. To delete them, delete the folder while Tegel "
+                     f"is not running, or run: curl -X POST http://127.0.0.1:{port}/v1/cache/clear"],
+            "drives": [row(i, d) for i, d in enumerate(drives)]}
 
 
 def link_about(repo: str) -> str:
