@@ -64,6 +64,11 @@ function(_basalt_labelled_test label)
   add_test(${ARGN})
   cmake_parse_arguments(_t "" "NAME" "" ${ARGN})
   set_property(TEST ${_t_NAME} APPEND PROPERTY LABELS ${label})
+  # TEGEL-BEGIN: which tests a program has (cmake/oldgpu_kept.cmake)
+  cmake_parse_arguments(_t "" "" "COMMAND" ${ARGN})
+  list(GET _t_COMMAND 0 _program)
+  set_property(GLOBAL APPEND PROPERTY TEGEL_TESTS_OF_${_program} ${_t_NAME})
+  # TEGEL-END
 endfunction()
 function(basalt_cpu_test)
   _basalt_labelled_test(cpu ${ARGN})
@@ -205,3 +210,6 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/tests_host.cmake)
 endif()
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/cpu_prefill_libs.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/tests_prefill_cpu.cmake)
+# TEGEL-BEGIN: a build for older cards leaves out what of Basalt no such card runs
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/oldgpu_kept.cmake)
+# TEGEL-END
