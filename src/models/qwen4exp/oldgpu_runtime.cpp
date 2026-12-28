@@ -620,7 +620,7 @@ private:
     // Runtime geometry / sizing
     // Rows a layer's experts see together: one upload serves them all, so one card takes long chunks.  Of two cards one
     // waits during the first chunk and the other during the last, which short chunks keep short: plan_chunks() weighs the two.
-    // A prompt's last chunk may have a piece more.
+    // Without a plan a prompt's last chunk may have a piece more.
     static constexpr int64_t kChunkRows = shape::kChunkRows;
     static constexpr int64_t kSplitChunkRows = shape::kSplitChunkRows;
     static constexpr int64_t kPieceRows = shape::kPieceRows;    // rows the dense stages take at a time, which bounds their scratch
@@ -5972,7 +5972,8 @@ core::CutPart OldGpuQwen4Runtime::one_card() {
 }
 
 /// The most rows a chunk may have: from as many on as a card computes while the experts it lacks arrive, longer chunks save
-/// nothing.  Beyond kChunkRows only with RAM to spare, since a row's tables are page-locked.
+/// nothing, and by the same times one of so many takes no longer than one of kChunkRows, which waits for those experts too.
+/// Beyond kChunkRows only with RAM to spare, since a row's tables are page-locked.
 int64_t OldGpuQwen4Runtime::longest_chunk(const RamRoom& ram, uint64_t experts) const {
     double rows = 0.0;
     for (const core::CutPart& part : {cut_.here, cut_.there})
