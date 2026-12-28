@@ -177,8 +177,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   In a chunk with lent places those lie there too, for pieces of 2,048 rows (`shape::kLongPieceRows`; halved where the tier is too small for
   the chunk), so the kernels' launches fill the card better and no place is taken for good. Same bits.
   Measured, 35B-A3B UD-IQ4_XS, a read of 8,192 tokens: RTX 2070 1,798 to 1,877 tok/s (16,384 tokens: 1,722 to 1,810; 2,048: no gain),
-  GTX 1080 988 to 1,043; of 8,492 tokens without a start profile: RTX 3070 3,178 to 3,314, the pair of an RTX 3070 and an RTX 2070 SUPER
-  3,495 to 3,624. The expert places are as before on each. The longer loan costs after the read: the first 32 tokens after 8,192 take 551 ms
+  GTX 1080 988 to 1,043; of 8,492 tokens without a start profile, one run each: RTX 3070 3,178 to 3,314, the pair of an RTX 3070 and an
+  RTX 2070 SUPER 3,495 to 3,624. The expert places are as before on each. The longer loan costs after the read: the first 32 tokens after 8,192 take 551 ms
   in place of 544 on the RTX 2070, and the GTX 1080 writes the same text at 41.5 tok/s in place of 41.6. It also costs one case: a cold read
   of 2,048 tokens on an RTX 2070 SUPER alone, 1,697 against 1,727 tok/s (4,096 tokens: level), more of the chunk's experts going to the CPU.
   Keeping the pieces of 512 for chunks of up to 2,048 rows mends that case and loses more elsewhere (see "Tried, no gain").
@@ -207,6 +207,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 
   Measured once, on an RTX 3070 whose uploads a test build held to a quarter: Flash-Next, 12,000 new tokens, 25.1 s in chunks of up to 8,192 rows
   and 13.5 s in the one chunk `chunk_plan()` chose, with the same bits.
+  A GTX 1080 (PCIe 3.0 x8) with Qwen4 IQ4_XS, 3,207 of 10,240 experts on the card: by the start's times 2,560 rows hide the uploads, so its chunks
+  stay at 8,192 rows at any length.
 
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk, Qwen4 and Flash-Next read up to 8,192 rows (on two cards from 2,048 on), 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
@@ -391,8 +393,7 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
 - **When:** RTX cards, feeds in the prompt arithmetic. Not with a GTX card in the run. Changes the output, as 13 does.
 - **Where:** `src/models/qwen4exp/backend_ext_hc_chunk.*`, chosen by `shape::hc_on_cores`.
 - **Measured:** a read of 512 rows, kernels alone, RTX 2070 SUPER: 722 us with 8-bit rows, 475 us; against FP32 the error is 5.7e-4
-  of the rms, 1.3e-2 with 8-bit rows. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md), the only step that brought them
-  closer to the reference.
+  of the rms, 1.3e-2 with 8-bit rows. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md).
 - **The norm before them:** the kernel that takes the pending write, norms the streams and rounds them had a block for each
   stream of a row and passed the values through shared memory. In the prompt arithmetic a block now has a row's four streams
   (1,024 threads, as the read of Basalt's prompt path has, `hc_read_kernel` at Basalt-Ampere 4aaccf2ab; written new) and a thread
@@ -511,6 +512,14 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   cards. With 4 cells ahead on a GTX 1080, 16 rows: 0.461 to 0.398 ms in a window layer at position 5,000 and 1.352 to 1.096 ms in a global layer
   at 6,000, same bits; the drafter's layers (4 query heads a key head) get slower, 0.563 to 0.623 ms, and must keep the old loop. In
   a model run there a prompt was read 2 to 3 % faster, no more than two runs can differ by: not merged (see "Tried, no gain").
+- **Shared memory, Inkling 2:** timing variants that leave one stage out showed the bias taking 17 % of a window layer's time for 4.5 % of its
+  instructions: a warp's lanes read rows of the staged table 64 bytes apart, 16 lanes on the same bank of shared memory. The table now lies by
+  quads, a warp's reads beside each other. And the staged keys stay as the cache has them (8 bytes for four FP16 values, 4 for four INT8
+  codes), which takes a block from 37 to 30 KB: three blocks an SM on a GTX 10, two on an RTX 20. Kernel alone, 512 rows, GTX 1080: a
+  window layer 4.68 to 3.69 ms, a full layer over 8,000 keys 30.0 to 25.7 ms, over 32,000 keys 114.7 to 99.0 ms; RTX 2070 SUPER 4.15 to 3.01,
+  26.6 to 21.2 and 103 to 81.7 ms; RTX 3070 2.04 to 1.66, 13.3 to 11.8 and 50.9 to 45.5 ms. Same bits. Inkling 2 Mini on the GTX 1080, a cold
+  prompt of 8,190 tokens: 15.6 and 15.4 s to 14.5 and 14.4 s. Twice the threads a block were slower (5.3 ms for the window layer).
+  What the kernel still is: 37 % of its instructions are multiply-adds, and it runs them at about a fifth of the card's FP32 rate.
 - **How to find it** on a card without counters: time the kernel alone with the reads moved, bits frozen by a hash of the old kernel's outputs.
 - **Addresses and the bias table, Inkling 2 (855325e68):** the same kernel computed every cell's address as a 64-bit product, ten instructions on
   sm_61, which has no 32-bit multiplier, and its relative bias read 16 table values from the card's memory for every row and key, each lane of a
@@ -690,6 +699,16 @@ the ones it copies, not for a whole chunk: a system short of RAM drops pages bef
 ### 26 Page-locked memory, huge pages
 The link is fast only from page-locked RAM: `src/oldgpu/ram_experts.*` for experts, `HostMlps` for MLPs. No huge pages there: locking can take ten
 times as long, and reading is hardly faster. Parked chats do use them.
+The driver takes a page fault for each page it locks, on one thread, and that is most of a lock's time. So at the start threads fault the pages in just
+ahead of it (`core::PagesAhead`): Linux 5.14 and later. Qwen4-35B-A3B, start of the program until ready, without and with it (1771b06e3, averages of two
+starts, on the GTX 1080 with little free RAM of seven):
+
+| Cards, context | Pack | Without | With |
+|---|---|---|---|
+| RTX 3070 with an RTX 2070 SUPER, 262,144 | in the page cache | 17.1 s | 13.7 s |
+| the same | read from the drive | 16.4 s | 15.8 s |
+| GTX 1080, 36,864, until the first token | read from the drive | 24.9 s | 23.3 s |
+| the same, RAM nearly full | read from the drive | 24.3 s | 23.7 s |
 AVX-512: technique 2 uses it where the CPU has it, for every type it covers, with the same bits (5eeccecb8, 49764483a). No model run has measured
 it. The CPU's experts in 3 use AVX2 at most.
 

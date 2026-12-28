@@ -219,12 +219,13 @@ pack at hand has such experts.
 ## Same output on every card?
 
 For Qwen4 and Flash-Next, up to 64 prompt tokens read at once and every generated token give the same bits on all cards.
-Longer prompts are read with rounded activations: RTX 20 and RTX 30 agree, a GTX 10 or GTX 16 differs slightly from them,
-because its prompt attention has no tensor cores to use. In a split of such a card and an RTX both cards leave them out, so
+Longer prompts are read with rounded activations: RTX 20 and RTX 30 agree. A GTX 10 or GTX 16 differs from them, because it has no
+tensor cores: its attention, the GDN recurrence, the hyper-connections and the BF16 products take other steps there. How far apart
+the texts are was not measured. In a split of such a card and an RTX both cards leave them out, so
 the output does not depend on which card has which layer.
 
 GTX 10 and GTX 16 agree with each other: with the Qwen4 pack of the README's steps a GTX 1660 SUPER and a GTX 1080 Ti give the same
-logits after 4,000 prompt tokens. To check a GTX 16, compare it with a GTX 10, not with an RTX card. A pack with Q2_K matrices is
+logits after 4,000 prompt tokens (measured on 25 December 2026, not since). To check a GTX 16, compare it with a GTX 10, not with an RTX card. A pack with Q2_K matrices is
 the exception: those round their activations on a GTX 16 and stay in FP32 on a GTX 10, whose blocks have too little shared
 memory for that tile (read from the code, not run).
 

@@ -6,6 +6,7 @@
 #include "basalt/core/conversation_budget.hpp"
 #include "basalt/core/conversation_drop.hpp"
 #include "basalt/core/conversation_ids.hpp"
+#include "basalt/core/pages_ahead.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -154,23 +155,24 @@ struct PooledAlloc {
     // checkpoint in ~31 ms on the N1X) instead of as one memmove (~4.4 ms); without, allocator_traits constructs from
     // arguments by placement new itself.
     /// Allocates `count` blocks of `bytes` now, their pages written, for checkpoints to take.  False when they cannot
-    /// be allocated (none is kept then).  With `pin`, each block is page-locked before its pages are written; one the
+    /// be allocated (none is kept then).  With `pin`, each block is page-locked before its bytes are written; one the
     /// driver refuses stays ordinary memory.
     static bool reserve(size_t bytes, size_t count, const HostPin* pin = nullptr) {
         if (bytes < kMinBytes || count == 0) return true;
         std::vector<std::pair<void*, bool>> got;
         for (size_t i = 0; i < count; ++i) {
-            void* b = ::operator new(bytes, std::align_val_t(kAlign), std::nothrow);
-            if (b == nullptr) {
-                for (auto& x : got) {
-                    if (x.second) pin->unpin(x.first);
-                    ::operator delete(x.first, std::align_val_t(kAlign));
-                }
-                return false;
-            }
-            const bool locked = pin != nullptr && pin->pin(b, bytes);
-            std::memset(b, 0, bytes);
-            got.emplace_back(b, locked);
+            got.emplace_back(::operator new(bytes, std::align_val_t(kAlign), std::nothrow), false);
+            if (got.back().first != nullptr) continue;
+            for (auto& x : got) ::operator delete(x.first, std::align_val_t(kAlign));
+            return false;
+        }
+        std::vector<PagesAhead::Range> fresh;
+        if (pin != nullptr)
+            for (const auto& x : got) fresh.emplace_back(x.first, bytes);
+        const PagesAhead pages(fresh);
+        for (auto& x : got) {
+            x.second = pin != nullptr && pin->pin(x.first, bytes);
+            std::memset(x.first, 0, bytes);
         }
         Pool& p = pool();
         std::lock_guard<std::mutex> lk(p.mu);
