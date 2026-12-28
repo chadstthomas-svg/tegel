@@ -198,7 +198,8 @@ def chats(model: str, port: int, writes: dict, drives: list[dict]) -> dict:
         wear = "It does not wear from writes as an SSD does." if d["kind"] == disk.HARD else (
             f"Common SSDs of this size are rated for {disk.RATED * d['total'] / 1e12:,.0f} TB of writes: about {years:.{0 if years >= 3 else 1}f} years "
             "with agents all day.")
-        return {"id": str(i), "title": f"{DRIVES[d['kind']]}, {gb(d['free'])} free", "text": f"{d['folder']}. {back}{wear}",
+        others = "" if d["own"] else " Other accounts of this PC may be able to read the files there."
+        return {"id": str(i), "title": f"{DRIVES[d['kind']]}, {gb(d['free'])} free", "text": f"{d['folder']}. {back}{wear}{others}",
                 "sizes": [{"id": str(n), "title": f"{n} GB", "text": f"about {int((n << 30) // writes['chat'])} chats of {many} tokens"} for n in d["sizes"]]}
     return {"title": "Also keep chats on disk", "folder": "Another folder",
             "page_folder": "For another folder, set conversation-cache-dir in the settings file afterwards.",
@@ -207,7 +208,7 @@ def chats(model: str, port: int, writes: dict, drives: list[dict]) -> dict:
                      "with agents all day (from two days of one user's log). A smaller limit keeps fewer chats but writes as much. All of this is calculated.",
                      "If RAM often runs short, more RAM is the better answer: chats in RAM write nothing. Next best is a hard disk you already have, then a "
                      "second SSD.",
-                     "The files are not encrypted. Only your account can read them. To delete them, delete the folder while Tegel is not running, or run: "
+                     "The files are not encrypted. " + ("Only your account can read them. " if all(d["own"] for d in drives) else "") + "To delete them, delete the folder while Tegel is not running, or run: "
                      f"curl -X POST http://127.0.0.1:{port}/v1/cache/clear"],
             "drives": [row(i, d) for i, d in enumerate(drives)]}
 

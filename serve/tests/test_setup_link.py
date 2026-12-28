@@ -224,6 +224,8 @@ def tiny(tmp_path_factory):
 @pytest.fixture
 def link_pc(site, tmp_path, monkeypatch):
     from serve.config import ENGINE_FLAGS
+    from serve.util import vram
+    monkeypatch.setattr(vram, "processes", lambda index: [])        # not those of the PC that the tests run on
     (tmp_path / "report").write_text(json.dumps({**report(R3070), "models": ["qwen35", "qwen4exp"], "expert_types": GROUPS}))
     engine = tmp_path / "tegel"
     engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))
