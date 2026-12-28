@@ -9,14 +9,17 @@ from pathlib import PurePath
 
 GB = 1e9
 HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "confirm": "Ready to download", "download": "Getting the model", "convert": "Getting the model",
-            "verify": "Getting the model", "look": "Looking at Hugging Face", "inspect": "Getting the model", "settings": "How should it run?",
+            "verify": "Getting the model", "look": "Looking at Hugging Face", "inspect": "Getting the model", "use": "What is it for?", "settings": "How should it run?",
             "ready": "Tegel is set up", "start": "Starting Tegel", "running": "Tegel is running", "failed": "That did not work"}
-STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "confirm", "download", "convert", "verify"), "Settings": ("settings",),
+STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "confirm", "use", "download", "convert", "verify"), "Settings": ("settings",),
           "Start": ("ready", "start", "running")}
 OWN = "Set the values yourself"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
         "button": "Look at it"}
 HERE, NOT_HERE, NO = "On this PC", "Does not fit this PC", "Does not fit: "     # the packs in the folder; the models that cannot be chosen
+USES = {"code": "Coding", "chat": "Chat", "stories": "Writing stories", "mix": "A mix"}
+DRAFTER = {"title": "Use the drafter", "text": "This model has a drafter: a small extra model that proposes the next words. The model checks each of them, so "
+           "the answers stay the same and only the speed changes."}
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
 
 
@@ -74,18 +77,54 @@ def takes(f: dict) -> str:
     """What a size takes on this PC; `f` is setup_models.fit's answer. Nothing where it cannot run: the verdict has the number."""
     if f["fit"] == "no":
         return ""
-    return f"up to {memory(f['total'])} VRAM and RAM" if "total" in f else f"{memory(f['vram'])} VRAM, {memory(f['ram'])} RAM"
+    return f"{memory(f['total'])} VRAM and RAM without the chat" if "total" in f else f"{memory(f['vram'])} VRAM, {memory(f['ram'])} RAM"
+
+
+def tokens(n: int) -> str:
+    return f"{n >> 10}K" if n % 1024 == 0 else f"{n:,}"
+
+
+def percent(lo: int, hi: int) -> str:
+    """How much faster, or slower."""
+    a, b = sorted((abs(lo), abs(hi)))
+    return f"{a if a == b else f'{a} to {b}'} % {'faster' if hi > 0 else 'slower'}"
+
+
+def uses(gains: dict | None) -> list[dict]:
+    """What a model with a drafter can be for: {"id", "title", "text", "drafts"}. `gains`: what was measured (setup_models.gains); the
+    drafter is recommended where it wrote faster, and for a mix."""
+    out = []
+    for key, title in USES.items():
+        gain = gains and gains.get(key)
+        on, text = not gain or gain[1] > 0, ""
+        if gain:
+            text = f"With the drafter {percent(*gain)}, measured on {gains['on']}" + ("" if on else ". So it is off for stories")
+        out.append({"id": key, "title": title, "text": text, "drafts": on})
+    return out
+
+
+def preset(p: dict) -> str:
+    """What a choice of settings does; `p` is one of setup_models.presets."""
+    if p["id"] == "roomy":
+        return (f"Also up to {tokens(p['settings']['max-context'])} tokens. " + ("Keeps 1 GB of each card free and u" if p["spare"] else "U")
+                + "nloads the model after 10 minutes without a question")
+    text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'])}"
+    return text + ("" if p["fit"]["fit"] == "good" else f". {verdict(p['fit'])}")
+
+
+def basis(context: int) -> str:
+    return f"VRAM and RAM are those for a chat of up to {tokens(context)} tokens."
 
 
 def verdict(f: dict) -> str:
-    over, cards = memory(f["over"]), ("the card's" if len(f["cards"]) == 1 else "the cards'") + f" {sum(f['cards'])} GB"
+    over, chat, cards = memory(f["over"]), f"for a chat of {tokens(f['context'])} tokens", ("the card's" if len(f["cards"]) == 1 else "the cards'") + f" {sum(f['cards'])} GB"
     return {
         "fits": "Should fit" if "total" in f else "Fits",
         "together": f"May not fit: {memory(f.get('free', 0))} are free",
         "ssd": f"Slower: {over} are read from the SSD",
         "mlp": f"Slower: {over} run from RAM",
-        "vram": f"{NO}needs {memory(f.get('vram', 0), up=True)} VRAM, {memory(f['vram_free'])} of {cards} are usable",
-        "ram": f"{NO}needs {memory(f.get('ram', 0), up=True)} RAM, {memory(f['ram_free'])} are free",
+        "vram": f"{NO}needs {memory(f.get('vram', 0), up=True)} VRAM {chat}, {memory(f['vram_free'])} of {cards} are usable",
+        "ram": f"{NO}needs {memory(f.get('ram', 0), up=True)} RAM {chat}, {memory(f['ram_free'])} are free",
         "disk": f"{NO}needs {gb(f['disk'])} of disk, {gb(f['disk_free'] or 0)} are free"}[f["verdict"]]
 
 
@@ -111,9 +150,16 @@ def download(m: dict, models_dir: str) -> str:
         return f"{m['name']} {m['quant']} is in {models_dir} already."
     if m["estimate"]:
         return f"Downloads {gb(m['download_bytes'])}. Setup first reads the beginning of the files: it tells how large Tegel's own file gets"
-    if not m["download_bytes"]:
-        return f"The files are downloaded. Makes a file of {gb(m['pack_bytes'])} from them"
-    return f"Downloads {gb(m['download_bytes'])} and makes a file of {gb(m['pack_bytes'])} from it"
+    return downloads([(m["download_bytes"], m["pack_bytes"])])
+
+
+def downloads(parts: list[tuple[int, int]]) -> str:
+    """`parts`: of each file that is still to be made, the bytes to download and those of the file."""
+    load, made = sum(p[0] for p in parts), " and ".join(gb(p[1]) for p in parts)
+    if not parts:
+        return ""
+    files = f"{'files' if len(parts) > 1 else 'a file'} of {made}"
+    return f"Downloads {gb(load)} and makes {files} from it" if load else f"The files are downloaded. Makes {files} from them"
 
 
 def unchecked(pack: str) -> str:

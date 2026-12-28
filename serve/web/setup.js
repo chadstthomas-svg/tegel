@@ -48,8 +48,7 @@
   const need = x => el("p", {}, x.takes ? x.takes + ". " : null, el("span", { className: x.fit === "good" ? "fits" : "but", textContent: x.verdict }));
   const num = text => el("span", { className: "num", textContent: text });
   function sizes(m) {
-    const best = s => s.id === m.size && m.sizes.length > 1 && s.fit === "good";
-    return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.title, tag: best(s) ? "Recommended" : "", off: s.fit === "no",
+    return choice("size " + m.id, m.sizes.map(s => ({ id: s.id, title: s.title, tag: s.recommended ? "Recommended" : "", off: s.fit === "no",
       side: num(s.size), below: [need(s)],
       more: lines([s.download_text], "dl") })), m.size);
   }
@@ -64,7 +63,7 @@
         more: m.installed ? [bar(button("Use this model", () => post("begin", { model: m.id })))] : [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
           sizes(m), bar(button("Set this model up", () => post("begin", { model: ticked["size " + m.id] })))] }));
       rows.push({ id: LINK, title: v.link.title, below: [], more: [...lines([v.link.text]), link, bar(button(v.link.button, look))] });
-      return [pc(v), choice("model", rows),
+      return [pc(v), ...lines([v.basis]), choice("model", rows),
         cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: v.names.not_here }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title + ": " + m.why))) : null,
         ...lines(v.leftovers, "note")];
     },
@@ -72,6 +71,18 @@
       const m = v.chosen;
       return [el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title), need(m), ...lines([m.download_text]),
         bar(button("Start the download", () => post("begin", { model: m.id })), button("Choose another model", () => post("back"), true))];
+    },
+    use(v) {
+      const m = v.chosen, tick = el("input", { type: "checkbox" }), text = el("p");
+      const say = () => { text.textContent = v.drafter.downloads[+tick.checked]; };
+      const list = choice("use", v.uses.map(u => ({ id: u.id, title: u.title, below: lines(u.text ? [u.text] : []) })), v.uses[v.uses.length - 1].id);
+      const advise = () => { tick.checked = v.uses.find(u => u.id === ticked.use).drafts; say(); };
+      list.addEventListener("change", advise);
+      tick.onchange = say;
+      advise();
+      return [el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title), ...lines([v.drafter.text]), list,
+        el("label", { className: "tick" }, tick, el("span", { textContent: v.drafter.title })), text,
+        bar(button("Go on", () => post("answer", { use: ticked.use, drafts: tick.checked })), button("Choose another model", () => post("back"), true))];
     },
     settings(v) {
       const own = v.presets.find(p => p.details), inputs = {};

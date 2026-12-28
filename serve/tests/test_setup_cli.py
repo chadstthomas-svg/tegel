@@ -4,7 +4,7 @@ import os
 import re
 
 from serve import setup_cli
-from serve.tests.test_setup import hub, pc, posix  # noqa: F401 - fixtures
+from serve.tests.test_setup import drafts, hub, pc, posix  # noqa: F401 - fixtures
 
 
 @posix
@@ -18,7 +18,7 @@ def test_the_terminal_asks_and_starts(pc, tmp_path, monkeypatch, capsys):
     shown = capsys.readouterr().out
     shown = " ".join(shown.split())
     assert "a whole number from 2,048" in shown and "RTX 3070, 8 GB" in shown
-    assert "A number from 1 to 2" in shown and "UD-IQ4_XS by a: 3.2 GB VRAM, 17 GB RAM. Fits" in shown
+    assert "A number from 1 to 2" in shown and "UD-IQ4_XS by a: 5.3 GB VRAM, 19 GB RAM. Fits" in shown
     assert (tmp_path / "models/sub/0").exists()                             # Enter alone deletes nothing
     assert (tmp_path / "basalt_config.json").read_text() == "mine"          # nor does it replace the settings
     assert json.loads((tmp_path / "basalt_config-2.json").read_text())["models"][0]["max-context"] == 16384
@@ -106,3 +106,21 @@ def test_a_pack_that_is_there_goes_straight_to_the_settings(pc, tmp_path, monkey
     shown = capsys.readouterr().out
     assert next(answers, None) is None and shown.index("On this PC") < shown.index("p.basalt") < shown.index("Another model from")
     assert pc.view()["state"] == "ready"
+
+
+@posix
+def test_what_it_is_for_is_asked_before_the_yes(drafts, tmp_path, monkeypatch, capsys):
+    """The one yes to the download comes after the answer, since the drafter belongs to it."""
+    said = []
+
+    def answer(question, answers=iter(["", "3", "", "n", "", "1", "", "", "", "", "n"])):
+        said.append(question)
+        return next(answers)
+    monkeypatch.setattr(setup_cli, "ask", answer)
+    drafts.back()
+    setup_cli.run(drafts)
+    shown = " ".join(capsys.readouterr().out.split())
+    asked = [q.removesuffix(" ") for q in said if q.startswith(("For", "Use the", "Start the"))]
+    assert asked == ["For [4]", "Use the drafter? [y/N]", "Start the download? [Y/n]", "For [4]", "Use the drafter? [Y/n]", "Start the download? [Y/n]"]
+    assert "So it is off for stories" in shown and "Downloads 3 MB and makes files of" in shown
+    assert json.loads((tmp_path / "basalt_config.json").read_text())["models"][0]["mtp"] == "models/d.basalt"

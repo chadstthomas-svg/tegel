@@ -127,6 +127,7 @@ def choose_model(view: dict) -> dict | None:
     can, cannot = ([m for m in view["models"] if bool(m["size"]) is runs] for runs in (True, False))
     here = sum(m["installed"] for m in can)
     head(view["heading"])
+    say((view["basis"], "secondary"), "\n")
     for i, m in enumerate(can, 1):
         if here and i in (1, here + 1):
             say((view["names"]["here"] if i == 1 else "To download", "label"), "\n")
@@ -161,24 +162,41 @@ def choose_size(m: dict) -> dict:
     say((lines[0], "secondary"), indent=5)
     for s, line in zip(m["sizes"], lines[1:]):
         mark = f"{can.index(s) + 1:>2}" if s in can else " -"
-        best = s["id"] == m["size"] and s["fit"] == "good" and len(can) > 1
-        say((mark, "accent"), "  " + line, (s["verdict"], FITS[s["fit"]]), (", recommended" if best else "", "secondary"), indent=1, hang=hang)
+        say((mark, "accent"), "  " + line, (s["verdict"], FITS[s["fit"]]), (", recommended" if s["recommended"] else "", "secondary"), indent=1, hang=hang)
     print()
     if len(can) == 1:
         return can[0]
     return can[number("Size", len(can), next(i for i, s in enumerate(can) if s["id"] == m["size"]))]
 
 
-def agreed(m: dict) -> bool:
-    say("\n" + m["download_text"])
+def agreed(text: str) -> bool:
+    say("\n" + text)
     return yes("Start the download?", True)
+
+
+def answer_use(setup, view: dict) -> None:
+    """What the model is for, whether it uses its drafter, and the yes to what is still to be downloaded."""
+    uses, drafter = view["uses"], view["drafter"]
+    head(view["heading"])
+    say(drafter["text"] + "\n")
+    for i, u in enumerate(uses, 1):
+        item(i, (u["title"], "label"), ("  " + u["text"], "secondary"))
+    print()
+    use = uses[number("For", len(uses), len(uses) - 1)]
+    drafts = yes(f"{drafter['title']}?", use["drafts"])
+    text = drafter["downloads"][drafts]
+    if text and not agreed(text):
+        setup.back()
+        return
+    print()
+    setup.answer(use["id"], drafts)
 
 
 def get_model(setup, view: dict) -> dict:
     """From the choice to a pack that is ready."""
     from serve.setup import SetupError
     looked = False                              # a link has just brought a model: its sizes come next
-    while view["state"] in ("choose", "confirm", "failed"):
+    while view["state"] in ("choose", "confirm", "use", "failed"):
         try:
             if view["state"] == "failed":
                 head(view["heading"], "err")
@@ -192,11 +210,13 @@ def get_model(setup, view: dict) -> dict:
                 m = view["chosen"]
                 head(view["heading"])
                 say((m["name"], "label"), f"  {m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]))
-                if agreed(m):
+                if agreed(m["download_text"]):
                     print()
                     setup.begin(m["id"])
                 else:
                     setup.back()
+            elif view["state"] == "use":
+                answer_use(setup, view)
             else:
                 linked = next((m for m in view["models"] if looked and m["id"] == view["found"] and m["size"]), None)
                 looked = False
@@ -206,7 +226,7 @@ def get_model(setup, view: dict) -> dict:
                     if link := ask("Link:"):
                         setup.look(link)
                         looked = True
-                elif m["installed"] or m["estimate"] or agreed(m):      # of an estimate the yes is asked for when its numbers are known
+                elif m["installed"] or m["estimate"] or m["drafter"] or agreed(m["download_text"]):     # else the yes is asked for later
                     print()
                     setup.begin(m["id"])
         except SetupError as e:

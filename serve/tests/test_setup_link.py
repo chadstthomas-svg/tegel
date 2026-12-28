@@ -200,14 +200,16 @@ def test_the_experts_the_program_does_not_read():
 
 
 def test_the_arguments_come_from_the_family():
-    def of(arch, width, layers):
-        facts = {"general.architecture": arch, f"{arch}.embedding_length": width, f"{arch}.block_count": layers}
+    def of(arch, width, layers, context=262144):
+        facts = {"general.architecture": arch, f"{arch}.embedding_length": width, f"{arch}.block_count": layers, f"{arch}.context_length": context}
         return linked.with_family({"name": "M", "two-cards": "split"}, linked.family(facts, table.load()), facts)
     qwen4, small = of("qwen4exp", 2048, 41), of("qwen35", 2560, 13)
-    assert qwen4["convert"] == ["--compat-bf16", "--no-vision", "--name", "M"] and qwen4["context"]["one"] == {"recommended": 8192}
-    assert qwen4["takes"] == table.load()[0]["takes"] and small["context"]["two"] == {"recommended": 8192}
+    assert qwen4["convert"] == ["--compat-bf16", "--no-vision", "--name", "M"] and qwen4["context"] == 262144
+    assert qwen4["takes"] == table.load()[0]["takes"] and "drafter" not in small
     assert small["takes"] == {"context-kib": pytest.approx(6.6), "card-mib": 435, "lent-mib": 0}        # half as wide, a fifth of the layers
-    assert "settings" not in of("muse-glimmer", 6656, 52) and linked.family({"general.architecture": "new"}, table.load()) is None
+    assert qwen4["drafter"] == table.load()[0]["drafter"] and "drafter" not in of("qwen4exp", 1024, 41)     # it is made for one width
+    assert [table.context_of(of("qwen35", 2560, 13, n)) for n in (40960, 1 << 20, None, 0, "x", True, -5)] == [40960] + [131072] * 6
+    assert "drafter" not in of("muse-glimmer", 6656, 52) and linked.family({"general.architecture": "new"}, table.load()) is None
 
 
 # ---- the whole way
@@ -242,7 +244,7 @@ def test_from_a_link_to_the_settings(link_pc, site, tiny, tmp_path):
     model = view["models"][-1]
     assert view["found"] == model["id"] == "a/Tiny-GGUF" and model["about"] == "From a on Hugging Face"
     size = model["sizes"][0]
-    assert size["estimate"] and (size["takes"], size["verdict"]) == ("up to 4.0 GB VRAM and RAM", "Should fit")
+    assert size["estimate"] and (size["takes"], size["verdict"]) == ("4.0 GB VRAM and RAM without the chat", "Should fit")
     assert "makes a file" not in size["download_text"]                      # its size is not known yet
     link_pc.begin(size["id"])
     confirmed = arrive(link_pc, "confirm")["chosen"]                        # now it is, and nothing is downloaded before the yes
@@ -254,7 +256,7 @@ def test_from_a_link_to_the_settings(link_pc, site, tiny, tmp_path):
     assert "memory" in link_pc.model and "estimate" not in link_pc.model
     assert (tmp_path / "models/a--Tiny-Q8_0.basalt").is_file() and "a--Tiny-GGUF/Tiny-Q8_0.gguf" in view["can_delete"][0]
     link_pc.save("recommended")
-    assert json.loads(link_pc.config.read_text())["models"][0] == {"model": "models/a--Tiny-Q8_0.basalt", "alias": "tiny", "gpu": "0", "max-context": 8192}
+    assert json.loads(link_pc.config.read_text())["models"][0] == {"model": "models/a--Tiny-Q8_0.basalt", "alias": "tiny", "gpu": "0", "max-context": 131072}
     link_pc.state = guided.SETTINGS
     link_pc.delete_sources()
     assert sorted(p.name for p in (tmp_path / "models").iterdir()) == [".setup.lock", "a--Tiny-Q8_0.basalt"]
@@ -370,9 +372,10 @@ def test_a_pack_of_a_link_that_was_not_compared(link_pc, site, tiny, tmp_path):
 
 
 def test_a_pack_names_its_family_by_either_name(tmp_path):
-    kv = {"general.architecture": "mistral5", "mistral5.embedding_length": 3072, "mistral5.block_count": 72}
+    kv = {"general.architecture": "mistral5", "mistral5.embedding_length": 3072, "mistral5.block_count": 72, "mistral5.context_length": 1 << 20}
     facts = setup_packs._facts({"gguf_kv": kv, "geometry": {"gguf_block_count": 40}}, table.load())
-    assert facts == {"general.architecture": "nemochonk", "nemochonk.embedding_length": 3072, "nemochonk.block_count": 40}
+    assert facts == {"general.architecture": "nemochonk", "nemochonk.embedding_length": 3072, "nemochonk.block_count": 40,
+                     "nemochonk.context_length": 1 << 20}
     assert setup_packs._facts({"gguf_kv": {"general.architecture": "new"}}, table.load()) is None
 
 

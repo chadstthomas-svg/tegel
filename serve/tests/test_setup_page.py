@@ -7,7 +7,7 @@ import time
 import pytest
 
 from serve import setup_page
-from serve.tests.test_setup import arrive, free, hub, pc, posix  # noqa: F401 - fixtures
+from serve.tests.test_setup import arrive, drafts, free, hub, pc, posix  # noqa: F401 - fixtures
 
 pytestmark = posix
 
@@ -105,6 +105,18 @@ def test_the_whole_way_and_only_checked_values(page, tmp_path):
     arrive(page.setup, "running")
     assert post("back", {})[0] == 409
     page.setup.close()
+
+
+def test_the_answer_about_the_drafter(drafts):  # noqa: F811
+    p = setup_page.Page(drafts)
+    try:
+        for given in ({"use": "code"}, {"use": "code", "drafts": "yes"}, {"use": "code", "drafts": 1}, {"use": ["code"], "drafts": True}):
+            assert ask(p, "POST", "/api/setup/answer", given, **good(p))[0] == 400
+        assert ask(p, "POST", "/api/setup/answer", {"use": "/etc/passwd", "drafts": True}, **good(p))[0] == 409 and drafts.view()["state"] == "use"
+        assert ask(p, "POST", "/api/setup/answer", {"use": "code", "drafts": True}, **good(p))[0] == 200
+        arrive(drafts, "settings")
+    finally:
+        p.close()
 
 
 def test_a_closed_page_stops_nothing_and_a_second_tab_starts_nothing(page, tmp_path):

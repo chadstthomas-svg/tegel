@@ -46,13 +46,20 @@ def entry(path: Path, known: list[dict]) -> dict | None:
     return linked.with_family(model, linked.family(facts, known), facts)
 
 
+def whole(path: Path) -> bool:
+    """Whether every section of the pack has the checksum it was written with."""
+    pack = ModelFile(str(path))
+    return all(pack.verify(name) for name in pack.sections)
+
+
 def _facts(meta: dict, known: list[dict]) -> dict | None:
     """The facts of the GGUF header that name the family. Some packs hold the program's name of the architecture, not the GGUF's."""
     kv = meta["gguf_kv"]
     own = kv["general.architecture"]
     arch = next((m["gguf"][0] for m in known if own in (m["gguf"][0], m["arch"])), None)
     layers = (meta.get("geometry") or {}).get("gguf_block_count") or kv.get(f"{own}.block_count")
-    return arch and {"general.architecture": arch, f"{arch}.embedding_length": kv.get(f"{own}.embedding_length"), f"{arch}.block_count": layers}
+    return arch and {"general.architecture": arch, f"{arch}.block_count": layers,
+                     **{f"{arch}.{k}": kv.get(f"{own}.{k}") for k in ("embedding_length", "context_length")}}
 
 
 def source_files(model: dict, folder: Path) -> list[dict]:

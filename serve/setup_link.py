@@ -23,7 +23,6 @@ QUANT = re.compile(r"(?:UD-)?(?:I?Q\d\w*|MXFP\d\w*|NVFP\d\w*|B?F\d\d)$", re.I)
 BESIDE = re.compile(r"mmproj|(?:^|/)(?:mtp|dflash|dspark|eagle|draft|assistant|imatrix)", re.I)     # no model by itself
 UNPACKED = re.compile(r"B?F\d\d$", re.I)
 API_MAX = 16 << 20
-MODEST = 8192                               # the context of a model whose family has not run here
 
 
 def parse(text: str) -> dict:
@@ -122,13 +121,16 @@ def family(facts: dict, known: list[dict]) -> dict | None:
     if not same:
         return None
     m = (exact or same)[0]
-    smallest = {n: min(x["context"][n]["recommended"] for x in exact or same) for n in m["context"]}
-    return {**m, "context": {n: {"recommended": c if exact else min(MODEST, c)} for n, c in smallest.items()}}
+    most = facts.get(f"{arch}.context_length")
+    out = {**m, "context": most if type(most) is int and most >= table.CONTEXT_MIN else table.CONTEXT}
+    if not exact:
+        out.pop("drafter", None)
+    return out
 
 
 def with_family(model: dict, family: dict, facts: dict) -> dict:
-    """The entry with its family's arguments. Not its settings: those are for a drafter that only the table's file has. The card memory
-    beside the tensors goes by the width, and for the context also by the layers."""
+    """The entry with its family's arguments. A drafter that is a file of its own goes with every version of its model; one inside a
+    pack is known only of the table's files. The card memory beside the tensors goes by the width, and for the context also by the layers."""
     convert = list(family["convert"])
     if "--name" in convert:
         at = convert.index("--name")
@@ -136,9 +138,11 @@ def with_family(model: dict, family: dict, facts: dict) -> dict:
     arch, width, layers = family["gguf"]
     wider = (facts.get(f"{arch}.embedding_length") or width) / width
     takes = {k: n * wider for k, n in family["takes"].items()}
-    takes["context-kib"] *= (facts.get(f"{arch}.block_count") or layers) / layers
+    for key in {"context-kib", "history-kib"} & takes.keys():
+        takes[key] *= (facts.get(f"{arch}.block_count") or layers) / layers
     out = {k: v for k, v in model.items() if k != "two-cards"}
-    return {**out, **{k: family[k] for k in ("arch", "two-cards", "context") if k in family}, "takes": takes, "convert": [*convert, "--name", model["name"]]}
+    shared = ["arch", "two-cards", "context", *(["drafter"] if "source" in family.get("drafter", {}) else [])]
+    return {**out, **{k: family[k] for k in shared if k in family}, "takes": takes, "convert": [*convert, "--name", model["name"]]}
 
 
 def plan(lines: list[str]) -> dict | None:

@@ -62,7 +62,7 @@ def test_a_model_of_the_table_is_what_its_page_says(model, tmp_path):
     held = model["memory"]
     assert held["card"] + held["table"] + held["experts"] <= model["pack-bytes"] and held["mlp"] < held["card"] and bool(held["mlp"]) != bool(held["experts"])
     for cards in ([R3070], [R3070, R2070]):
-        for preset in table.presets(model, cards):
+        for preset in table.presets(model, report(*cards)):
             settings = {**preset["settings"], "port": 8080}
             fields = table.details(model, cards, settings)
             doc = table.changed(settings, fields, {f["key"]: f["value"] for f in fields if f["key"] != "ram-reserve-mib"})
@@ -85,19 +85,32 @@ def test_the_need_is_that_of_the_memory_page(name, vram, ram, longest):
     if longest:
         assert table.vram(model, [R3070], longest) / gib == pytest.approx(5.5, abs=0.02)
     tight = {**R3070, "vram_mib": int((table.vram(model, [R3070], 8192) + table.DRIVER) / table.MIB) + 1}       # no room for experts beside the need: RAM holds all of them
-    assert table.fit({**model, "context": {"one": {"recommended": 8192}}}, report(tight), 0, None)["ram"] / gib == pytest.approx(ram, abs=1)
+    assert table.fit(model, report(tight), context=8192)["ram"] / gib == pytest.approx(ram, abs=1)
+
+
+def test_a_history_the_card_cannot_hold_lies_in_ram():
+    """As docs/oldgpu/LONG_CONTEXT.md has it for a card with 8 GB and fp16."""
+    def at(name, context):
+        return [round(n / table.GIB, 1) for n in table.placed(by_id(name), [R3070], context)]
+    qwen4, flash = "qwen4/UD-IQ4_XS", "flash-next/GSQ-RCO-IQ3_XXS"
+    assert at(qwen4, 131072) == [5.3, 0] and at(qwen4, 262144) == [3.4, 5.0] and at(flash, 131072)[1] == 3.0 and at(flash, 262144)[1] == 6.0
+    assert at("muse/GSQ-RCO-IQ3_S", 262144)[1] == 0                                                 # its program keeps all of it on the card
+    big = table.fit(by_id(qwen4), report(R3070, free=9), context=262144)
+    assert (big["fit"], big["verdict"]) == (table.NO, "ram") and table.fit(by_id(qwen4), report(R3070, free=9))["fit"] == table.SLOW
 
 
 def test_what_fits_and_what_does_not():
     def fit(name, rep, needed=0, free=10**12):
         f = table.fit(by_id(name), rep, needed, free)
         return f["fit"], words.takes(f), words.verdict(f)
-    assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "3.2 GB VRAM, 17 GB RAM", "Fits")
-    assert fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13)) == (table.SLOW, "3.2 GB VRAM, 17 GB RAM", "Slower: 4.1 GB are read from the SSD")
-    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "13 GB VRAM, 12 GB RAM", "Slower: 5.7 GB run from RAM")
-    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, R2070))[0] == table.GOOD
-    assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", "Does not fit: needs 5.6 GB VRAM, 5.4 GB of the card's 6 GB are usable")
-    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", "Does not fit: needs 13 GB RAM, 6.0 GB are free")
+    chat = "for a chat of 128K tokens"
+    assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "5.3 GB VRAM, 19 GB RAM", "Fits")
+    assert fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13)) == (table.SLOW, "5.3 GB VRAM, 19 GB RAM", "Slower: 6.2 GB are read from the SSD")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "15 GB VRAM, 14 GB RAM", "Slower: 7.4 GB run from RAM")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
+    assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
+    assert fit("inkling2/IQ4_NL", report(R3070))[0] == table.NO and fit("qwen38-27b/UD-IQ3_XXS", report(R3070))[0] == table.NO
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", f"Does not fit: needs 15 GB RAM {chat}, 6.0 GB are free")
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
 
 
@@ -128,32 +141,54 @@ def test_what_the_program_does_not_run_is_not_offered():
     assert not table.runs(by_id("nemochonk/UD-Q4_K_XL"), {**rep, "expert_types": [["Q8_0"], ["NVFP4"]]})
 
 
-def test_the_size_to_preselect():
+def test_the_size_to_recommend():
     def pick(rep, name="qwen4", disk=10**12):
         sizes = [(m, table.fit(m, rep, 2 * table.download_bytes(m), disk)) for m in table.load() if m["model"] == name]
-        return (table.recommended(sizes) or {}).get("quant")
-    assert pick(report(R3070, ram=15.5, free=13)) == pick(report(R3070), disk=50 * 10**9) == "UD-IQ1_S"
-    # the larger sizes have a larger n-gram table: they are recommended only where RAM has room for it too
-    assert pick(report(R3070, ram=23, free=21)) == pick(report(R3070, ram=31, free=28)) == "UD-IQ4_XS"
-    assert pick(report(R3070, ram=62, free=50)) == "UD-Q6_K" and pick(report(R3070, ram=62, free=58)) == "Q8_0"
-    assert pick(report(R3070, ram=7, free=5)) == "UD-IQ1_S" and pick(report(R3070), disk=10**9) is None
-    guess = {**by_id("qwen4/Q8_0"), "id": "guess"}
-    del guess["memory"]
-    good, slow = ({"fit": how, "ram": 0, "ram_free": 0} for how in (table.GOOD, table.SLOW))
-    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), good), (guess, good)])["quant"] == "UD-IQ1_S"
-    assert table.recommended([(by_id("qwen4/UD-IQ1_S"), slow), (guess, good)]) == guess
-    small, large = ({**good, "total": n * 10**9, "vram_free": 8 * 10**9} for n in (7, 9))     # the cards hold only the smaller one alone
-    assert table.recommended([({"id": "a"}, small), ({"id": "b"}, large)])["id"] == "a"
-    assert table.presets(by_id("qwen4/Q8_0"), [R3070])[0]["settings"]["max-context"] == 8192
-    flash = by_id("flash-next/GSQ-RCO-IQ3_XXS")                                         # a longer context only where the card has room for it
-    assert ["longer" in [p["id"] for p in table.presets(flash, [c])] for c in (R3070, G1660)] == [True, False]
+        entry, recommended = table.preselected(sizes)
+        return (entry or {}).get("quant"), recommended
+    assert pick(report(R3070)) == pick(report(R3070, ram=128, free=120)) == pick(report(R3070, ram=31, free=28)) == ("UD-IQ4_XS", True)     # never a larger one
+    assert pick(report(R3070, ram=15.5, free=13)) == pick(report(R3070), disk=50 * 10**9) == ("UD-IQ1_S", True)
+    assert pick(report(R3070, ram=7, free=5)) == ("UD-IQ1_S", False) and pick(report(R3070), disk=10**9) == (None, False)
+    assert [table.bits(q) for q in ("UD-IQ1_S", "Q4_0, experts Q8_0", "GSQ-RCO-IQ3_XXS", "MXFP4", "Q8_0", "BF16", "model")] == [1, 4, 3, 4, 8, 99, 99]
+    good, slow = {"fit": table.GOOD}, {"fit": table.SLOW}
+
+    def of(**fits):
+        entry, recommended = table.preselected([({"quant": q}, f) for q, f in fits.items()])
+        return entry["quant"], recommended
+    assert of(IQ2_S=good, IQ4_XS=good, Q4_K_M=good, Q5_K=good) == ("IQ4_XS", True)
+    assert of(IQ2_S=good, Q3_K_S=good, Q3_K_M=good, Q4_K_M=slow) == ("Q3_K_S", True)
+    assert of(Q6_K=good, Q8_0=good) == ("Q6_K", False) and of(Q4_K_M=slow, Q8_0=slow) == ("Q4_K_M", False)
+
+
+def test_the_choices_of_the_settings():
+    def of(name, *cards, **ram):
+        return {p["id"]: {k: v for k, v in p["settings"].items() if k != "gpu"} for p in table.presets(by_id(name), report(*cards, **ram))}
+    pause = {"idle-unload": 600}
+    assert of("qwen4/UD-IQ4_XS", R3070) == {"recommended": {"max-context": 131072}, "longer": {"max-context": 262144},
+                                            "roomy": {"max-context": 131072, "vram-reserve-mib": 1024, **pause}}
+    assert of("nemotron/Q4_0, experts Q8_0", R3070)["longer"] == {"max-context": 262144}
+    assert "longer" not in of("nemochonk/UD-Q4_K_XL", G1080) and "longer" not in of("qwen4/UD-IQ4_XS", R3070, free=20)       # no room for it
+    assert of("nemochonk/UD-Q4_K_XL", R3070)["roomy"] == {"max-context": 131072, **pause}                   # the card has no GB to spare
+    small = {**by_id("qwen4/UD-IQ4_XS"), "context": 32768}                                                 # the model's own limit
+    assert [p["settings"]["max-context"] for p in table.presets(small, report(R3070))] == [32768, 32768]
+    texts = [words.preset(p) for p in table.presets(by_id("qwen4/UD-IQ4_XS"), report(R3070))]
+    assert texts[0] == "A chat can have up to 128K tokens. 5.3 GB VRAM, 19 GB RAM" and "Keeps 1 GB of each card free" in texts[2]
+
+
+def test_what_the_drafter_is_recommended_for():
+    model = by_id("qwen4/UD-IQ4_XS")
+    for cards, on in (([G1080], "a GTX 1080"), ([R3070], "an RTX 2070 SUPER"), ([R3070, R2070], "an RTX 3070 with an RTX 2070 SUPER")):
+        uses = words.uses(table.gains(model, cards))
+        assert [u["drafts"] for u in uses] == [True, True, False, True] and uses[0]["text"].endswith("measured on " + on)
+    assert words.uses(table.gains(model, [G1080]))[2]["text"] == "With the drafter 5 % slower, measured on a GTX 1080. So it is off for stories"
+    assert [u["drafts"] for u in words.uses(None)] == [True] * 4 and words.percent(32, 37) == "32 to 37 % faster"
 
 
 def test_changes_are_checked():
     cards = [R3070, R2070]
-    settings = {**table.presets(by_id("qwen4/UD-IQ4_XS"), cards)[0]["settings"], "port": 8080}
+    settings = {**table.presets(by_id("qwen4/UD-IQ4_XS"), report(*cards))[0]["settings"], "port": 8080}
     fields = table.details(by_id("qwen4/UD-IQ4_XS"), cards, settings)
-    assert table.changed(settings, fields, {"gpu": "1", "vram-reserve-mib": 0}) == {"gpu": "1", "max-context": 32768, "port": 8080}
+    assert table.changed(settings, fields, {"gpu": "1", "vram-reserve-mib": 0}) == {"gpu": "1", "max-context": 131072, "port": 8080}
     for bad in ({"gpu": "7"}, {"max-context": "8k"}, {"max-context": 1}, {"port": 80}, {"model": "/etc/passwd"}, {"idle-unload": True}):
         with pytest.raises(ValueError):
             table.changed(settings, fields, bad)
@@ -280,6 +315,8 @@ part = out.with_name(f".{{out.name}}.ab.partial")
 part.write_bytes(b"p" * 10)
 if pathlib.Path({wait!r}).exists():
     time.sleep(60)
+if "--gguf" not in a:                           # a drafter as a pack of its own, from its folder
+    part.write_bytes((pathlib.Path(a[a.index("--drafter") + 1]) / "0").read_bytes()); part.rename(out); sys.exit()
 src = pathlib.Path(a[a.index("--gguf") + 1])
 part.write_bytes(src.read_bytes() + pathlib.Path(a[a.index("--drafter") + 1]).read_bytes()); part.rename(out)
 """
@@ -296,11 +333,26 @@ def pc(hub, tmp_path, monkeypatch):
     monkeypatch.setattr(guided, "CONVERTER", tmp_path / "convert.py")
     model = {**by_id("qwen4/UD-IQ4_XS"), "pack": "p.basalt", "pack-bytes": 1000, "convert": [],
              "source": {"repo": "a/b", "revision": "r", "files": [file_of(0), {**file_of(1), "role": "drafter"}]}}
+    del model["drafter"]                        # `drafts` puts it back
     monkeypatch.setattr(table, "load", lambda: [model])
     monkeypatch.setattr(guided, "SPARE", 0)
     s = guided.Setup(str(engine), tmp_path / "models", tmp_path / "basalt_config.json")
     yield s
     s.cancel()
+
+
+@pytest.fixture
+def drafts(pc, monkeypatch):
+    """The setup with a model that has a drafter in a file of its own."""
+    files = [{**file_of(0), "to": "D/0"}, {**file_of(1), "to": "D/1"}]
+    measured = [{"on": "a card", "cards": 1, "code": [10, 20], "chat": [5, 5], "stories": [-3, -1]}]
+    monkeypatch.setitem(table.load()[0], "drafter", {"pack": "d.basalt", "pack-bytes": 1000, "convert": [], "on": {"mtp": "d.basalt"}, "off": {},
+                                                     "source": {"repo": "a/d", "revision": "r", "files": files}, "measured": measured})
+    monkeypatch.setattr(guided.setup_packs, "whole", lambda path: path.read_bytes() == DATA[0])
+    pc.check()
+    arrive(pc, "choose")
+    pc.begin("qwen4/UD-IQ4_XS")
+    return pc
 
 
 def free():
@@ -333,6 +385,48 @@ def test_from_the_check_to_the_settings(pc, tmp_path):
     assert written == {"version": 2, "models": [{"model": "models/p.basalt", "alias": "qwen4-35b-a3b", "gpu": "0", "max-context": 65536}],
                        "server": {"port": 9000}}
     assert pc.view()["state"] == "ready" and pc.launch_command()[1:5] == ["serve", "--config", str(tmp_path / "basalt_config.json"), "--python"]
+
+
+@posix
+def test_a_drafter_is_downloaded_and_set_where_it_is_wanted(drafts, tmp_path):
+    pc, folder = drafts, tmp_path / "models"
+    view = pc.view()
+    json.dumps(view)
+    assert view["state"] == "use" and not folder.exists() and [u["drafts"] for u in view["uses"]] == [True, True, False, True]
+    assert view["uses"][0]["text"] == "With the drafter 10 to 20 % faster, measured on a card"
+    without, with_it = view["drafter"]["downloads"]
+    assert without.startswith("Downloads 1 MB and makes a file of") and with_it.startswith("Downloads 3 MB and makes files of")
+    for bad in (("poems", True), ("", False)):
+        with pytest.raises(guided.SetupError):
+            pc.answer(*bad)
+    pc.answer("stories", False)
+    arrive(pc, "settings")
+    assert not (folder / "d.basalt").exists() and not (folder / "D").exists() and "mtp" not in pc.changed("recommended", {})
+    with pytest.raises(guided.SetupError):
+        pc.answer("code", True)                                             # the question is answered: only a new choice asks it again
+    pc.back()
+    pc.begin("qwen4/UD-IQ4_XS")                                              # the model is there now: only its drafter is still to come
+    assert pc.view()["drafter"]["downloads"][0] == "" and "1 MB" in pc.view()["drafter"]["downloads"][1]
+    pc.answer("code", True)
+    assert [line.split(" ")[0] for line in arrive(pc, "settings")["can_delete"]] == ["D/0", "D/1"]
+    assert (folder / "d.basalt").read_bytes() == DATA[0]
+    pc.delete_sources()
+    assert sorted(p.name for p in folder.iterdir()) == [".setup.lock", "d.basalt", "p.basalt", "sub"]
+    pc.save("recommended")
+    assert json.loads(pc.config.read_text())["models"][0]["mtp"] == "models/d.basalt"
+    again = another(pc)
+    assert [m["id"] for m in again.view()["models"] if m["installed"]] == ["qwen4/UD-IQ4_XS"]         # the drafter is no model
+
+
+@posix
+def test_a_drafter_that_is_damaged_is_made_again(drafts, tmp_path, monkeypatch):
+    monkeypatch.setattr(guided.setup_packs, "whole", lambda path: False)
+    drafts.answer("mix", True)
+    assert "is not what the downloaded files say" in arrive(drafts, "failed")["error"] and not (tmp_path / "models/d.basalt").exists()
+    monkeypatch.setattr(guided.setup_packs, "whole", lambda path: True)
+    drafts.retry()                                                          # with the same answer, and the model is not made again
+    arrive(drafts, "settings")
+    assert drafts.changed("recommended", {})["mtp"] == "models/d.basalt" and (tmp_path / "log").read_text().count("p.basalt") == 2
 
 
 @posix
@@ -382,12 +476,13 @@ def test_the_command_for_later_is_short(tmp_path):
 
 @posix
 def test_settings_the_program_refuses_are_not_written(pc, tmp_path, monkeypatch):
-    monkeypatch.setitem(table.load()[0], "settings", {"no-such-flag": 1})
+    monkeypatch.setitem(table.load()[0], "drafter", {"on": {}, "off": {"no-such-flag": 1}})
     (tmp_path / "models").mkdir()
     (tmp_path / "models/p.basalt").write_bytes(b"ready")
     pc.check()
     arrive(pc, "choose")
     pc.begin("qwen4/UD-IQ4_XS")
+    pc.answer("mix", False)
     arrive(pc, "settings")
     with pytest.raises(guided.SetupError, match="no-such-flag"):
         pc.save("recommended")

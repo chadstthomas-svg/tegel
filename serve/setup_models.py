@@ -19,7 +19,10 @@ DRIVER = 600 * MIB                          # of each card, taken by the driver 
 PROGRAM = 4 * GIB                           # free RAM beside what a model holds: 2 GiB the program takes, 2 it leaves free (--ram-reserve-mib)
 PINNED = 1 + 1 / 36                         # the driver's list of page-locked RAM (pin_tracking_bytes)
 MAPPED = 1 / 512                            # the card's table of it (pin_mapping_bytes)
-CONTEXT_MIN, CONTEXT_MAX = 2048, 1 << 20
+CONTEXT, LONGER = 128 << 10, 256 << 10      # the tokens a chat can have: what every choice is judged by and offers, and the longer choice
+CONTEXT_MIN = 2048                          # what a person can type
+RESIDENT = 20480                            # tokens of a history in RAM that stay on the card (KV streaming's smallest window)
+CLASS = 4                                   # bits: no file above this class is recommended
 
 
 @functools.cache
@@ -30,8 +33,14 @@ def load(path: Path = PATH) -> list[dict]:
 
 def _entry(model: dict, size: dict) -> dict:
     out = {k: v for k, v in (model | size).items() if k not in ("sizes", "files", "repo", "revision", "licence")}
-    source = {k: v for k, v in (model | size).items() if k in ("repo", "revision", "licence", "files")}
+    source = _source(model | size)
+    if "files" in (drafter := out.get("drafter", {})):
+        out["drafter"] = {**drafter, "source": _source(drafter), "on": {"mtp": drafter["pack"]}, "off": {}}
     return {"pack": pack_name(source["files"][0]["path"]), **out, "id": f"{model['id']}/{size['quant']}", "model": model["id"], "source": source}
+
+
+def _source(entry: dict) -> dict:
+    return {k: v for k, v in entry.items() if k in ("repo", "revision", "licence", "files")}
 
 
 def pack_name(path: str) -> str:
@@ -39,17 +48,20 @@ def pack_name(path: str) -> str:
     return re.sub(r"(-\d{5}-of-\d{5})?\.gguf$", "", path.rsplit("/", 1)[-1]) + ".basalt"
 
 
-def recommended(sizes: list[tuple[dict, dict]]) -> dict | None:
-    """The size to preselect, of (entry, what fit() says) from the smallest to the largest: the largest that fits, else the smallest that
-    runs. The n-gram table stays in the file, and every token waits for its rows where RAM has no room to keep them: a size with a larger
-    table than the smallest one's must leave room for it. A size whose need is only guessed comes after those with a known one, and
-    there the largest that the cards hold alone goes first."""
-    good = [(m, f) for m, f in reversed(sizes) if f["fit"] == GOOD]
-    known = [(m, f) for m, f in good if "memory" in m]
-    least = min((m["memory"]["ngram"] for m, _ in known), default=0)
-    return (next((m for m, f in known if m["memory"]["ngram"] <= least or f["ram"] + m["memory"]["ngram"] <= f["ram_free"]), None)
-            or next((m for m, f in good if f.get("total", 0) <= f.get("vram_free", 0)), None)       # guessed, but all of it on the cards
-            or next((m for m, _ in good), None) or next((m for m, f in sizes if f["fit"] == SLOW), None))
+def bits(quant: str) -> int:
+    """The class of a quant by its name: 4 for IQ4_XS, Q4_K_M and MXFP4. A name that tells nothing counts as a large one."""
+    m = re.search(r"(?:Q|FP)(\d)", quant, re.I)
+    return int(m[1]) if m else 99
+
+
+def preselected(sizes: list[tuple[dict, dict]]) -> tuple[dict | None, bool]:
+    """The size to preselect and whether to recommend it, of (entry, what fit() says) from the smallest to the largest. Recommended is a
+    4-bit file, the smallest of them, else one of the next class below that fits. Larger files write slower and are the person's own
+    choice. Where nothing can be recommended: the smallest that runs."""
+    good = [m for m, f in sizes if f["fit"] == GOOD]
+    if small := [m for m in good if bits(m["quant"]) <= CLASS]:
+        return max(small, key=lambda m: bits(m["quant"])), True         # the first of the highest class
+    return next(iter(good), None) or next((m for m, f in sizes if f["fit"] == SLOW), None), False
 
 
 def runs(model: dict, report: dict) -> bool:
@@ -95,8 +107,8 @@ def download_bytes(model: dict) -> int:
     return sum(f["bytes"] for f in model["source"]["files"])
 
 
-def context_of(model: dict, cards: list[dict]) -> dict:
-    return model["context"]["two" if len(cards) > 1 else "one"]
+def context_of(model: dict) -> int:
+    return min(CONTEXT, model.get("context", CONTEXT))
 
 
 def vram(model: dict, cards: list[dict], context: int) -> float:
@@ -105,13 +117,23 @@ def vram(model: dict, cards: list[dict], context: int) -> float:
     return held["card"] + context * takes["context-kib"] * 1024 + len(cards) * takes["card-mib"] * MIB + held["experts"] * MAPPED
 
 
-def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> dict:
-    """What the size takes on this PC, in bytes, and how that fits: {"fit", "verdict", "vram", "ram", "over", ...}. `over` is what lies
-    outside the memory it should lie in. `disk_needed`: bytes still to be written. Too little RAM for the experts is never a no: the
-    others are read from the SSD."""
+def placed(model: dict, cards: list[dict], context: int, spare: int = 0) -> tuple[float, float]:
+    """Card memory as vram() has it, and the RAM of a history that the program keeps there since the cards cannot hold it. `spare`: bytes of
+    each card to be left free."""
+    need, history = vram(model, cards, context), model["takes"].get("history-kib", 0) * 1024
+    if not history or context <= RESIDENT or need <= sum(map(free_vram, cards)) - spare * len(cards):
+        return need, 0
+    return need - (context - RESIDENT) * history, context * history
+
+
+def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None = None, context: int = 0) -> dict:
+    """What the size takes on this PC with `context` tokens (else the recommended ones), in bytes, and how that fits: {"fit", "verdict",
+    "vram", "ram", "over", ...}. `over` is what lies outside the memory it should lie in. `disk_needed`: bytes still to be written. Too
+    little RAM for the experts is never a no: the others are read from the SSD."""
+    context = context or context_of(model)
     cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
     room = sum(map(free_vram, cards))
-    out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0, "vram_free": room,
+    out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0, "vram_free": room, "context": context,
            "cards": [round((c.get("vram_mib") or 0) / 1024) for c in cards]}
 
     def answer(how, verdict, **more):
@@ -122,16 +144,19 @@ def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> d
         total = download_bytes(model) + PROGRAM
         return answer(*((SLOW, "together") if total > room + ram_free else (GOOD, "fits")), total=total, free=room + ram_free)
     held = model["memory"]
-    need = vram(model, cards, context_of(model, cards)["recommended"])
+    need, history = placed(model, cards, context)
     if held["experts"]:
         spare = room - need - len(cards) * model["takes"]["lent-mib"] * MIB     # card memory that spares RAM the experts in it
         outside = max(0, held["experts"] - max(0, spare))
     else:
         outside = max(0, need - room)                       # a dense model's MLPs that run from RAM
-    out |= {"vram": need, "ram": outside * PINNED + held["table"] + PROGRAM}
+    fixed = history * PINNED + held["table"] + PROGRAM
+    out |= {"vram": need, "ram": outside * PINNED + fixed}
     short = out["ram"] - ram_free
     if need - held["mlp"] > room:
         return answer(NO, "vram", vram=need - held["mlp"])
+    if history and fixed > ram_free:                        # the program does not start then
+        return answer(NO, "ram", ram=fixed)
     if held["experts"]:
         return answer(SLOW, "ssd", over=min(short, outside)) if short >= GIB else answer(GOOD, "fits")
     if outside and short > 0:
@@ -139,28 +164,34 @@ def fit(model: dict, report: dict, disk_needed: int, disk_free: int | None) -> d
     return answer(SLOW, "mlp", over=outside) if outside else answer(GOOD, "fits")
 
 
-def presets(model: dict, cards: list[dict]) -> list[dict]:
-    """The choices of the settings step, the recommended first: {"id", "title", "text", "settings"}."""
-    context = context_of(model, cards)
+def presets(model: dict, report: dict) -> list[dict]:
+    """The choices of the settings step, the recommended first: {"id", "title", "settings"} and the numbers its text needs."""
+    cards, context = cards_for(model, report), context_of(model)
     base = {"gpu": ",".join(str(c["index"]) for c in cards)}
     if len(cards) > 1:
         base["gpu-mode"] = model["two-cards"]
-    base |= model.get("settings", {})
-    small = min(8192, context["recommended"])
-    out = [{"id": "recommended", "title": "Recommended", "settings": {**base, "max-context": context["recommended"]},
-            "text": f"A chat can have {context['recommended']:,} tokens"}]
-    if "longer" in context and vram(model, cards, context["longer"]) <= sum(map(free_vram, cards)):
-        out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": context["longer"]},
-                    "text": f"Up to {context['longer']:,} tokens, for long documents and code. The longer a chat, the slower"})
-    out.append({"id": "roomy", "title": "Leave room for other programs",
-                "settings": {**base, "max-context": small, "vram-reserve-mib": 1024, "idle-unload": 600},
-                "text": f"{small:,} tokens, keeps 1 GB of each card free, unloads after 10 minutes without a question"})
+    base["max-context"] = context
+    out = [{"id": "recommended", "title": "Recommended", "settings": base, "fit": fit(model, report)}]
+    if model.get("context", 0) >= LONGER and (longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"]):
+        out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": LONGER}, "fit": longer})
+    need, _ = placed(model, cards, context, GIB)
+    spare = need - model["memory"]["mlp"] <= sum(free_vram(c) - GIB for c in cards)         # else only the pause frees memory
+    out.append({"id": "roomy", "title": "Leave room for other programs", "spare": spare, "fit": out[0]["fit"],
+                "settings": {**base, **({"vram-reserve-mib": 1024} if spare else {}), "idle-unload": 600}})
     return out
+
+
+def gains(model: dict, cards: list[dict]) -> dict:
+    """What the drafter was measured to change on cards like these, or on others: an entry of `measured`."""
+    known = model["drafter"]["measured"]
+    alike = [m for m in known if m["cards"] == len(cards) and cards[0]["arch"] in m.get("arch", [cards[0]["arch"]])]
+    return (alike or known)[0]
 
 
 def details(model: dict, cards: list[dict], settings: dict) -> list[dict]:
     """What a person who tunes can change, with its present value: {"key", "label", "value", "choices" or "min" and "max"}."""
-    out = [{"key": "max-context", "label": "Longest chat, in tokens", "value": settings["max-context"], "min": CONTEXT_MIN, "max": CONTEXT_MAX}]
+    out = [{"key": "max-context", "label": "Longest chat, in tokens", "value": settings["max-context"], "min": CONTEXT_MIN,
+            "max": max(model.get("context", 0), settings["max-context"])}]
     if len(cards) > 1:
         choices = [settings["gpu"], *(str(c["index"]) for c in cards)]
         out.append({"key": "gpu", "label": "Cards (" + ", ".join(f"{c['index']}: {short_name(c)}" for c in cards) + ")",

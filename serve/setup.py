@@ -23,8 +23,8 @@ from serve import ROOT, setup_fetch as fetching, setup_link as linked, setup_mod
 from serve.engine import lifeline
 
 CONVERTER = ROOT / "tools" / "convert" / "convert.py"
-CHECK, CHOOSE, LOOK, INSPECT, CONFIRM, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, START, RUNNING, FAILED = (
-    "check", "choose", "look", "inspect", "confirm", "download", "convert", "verify", "settings", "ready", "start", "running", "failed")
+CHECK, CHOOSE, LOOK, INSPECT, CONFIRM, USE, DOWNLOAD, CONVERT, VERIFY, SETTINGS, READY, START, RUNNING, FAILED = (
+    "check", "choose", "look", "inspect", "confirm", "use", "download", "convert", "verify", "settings", "ready", "start", "running", "failed")
 WORKING = (CHECK, LOOK, INSPECT, DOWNLOAD, CONVERT, VERIFY, START)
 NEEDED = ("driver", "gpu", "python")        # doctor's checks that end the setup when they fail
 DOCTOR_S = 120                              # seconds doctor gets
@@ -90,7 +90,8 @@ class Setup:
         self.model: dict | None = None
         self.link = ""
         self.found: list[dict] = []             # the sizes behind the link
-        self.verified = False                   # this run compared the pack with its source files
+        self.drafts = False                     # the person's answer: the model is used with its drafter
+        self.verified: list[Path] = []          # the source files of the packs that this run compared with them
         self._read: dict[tuple, dict | None] = {}   # what each file in the folder is, by name, size and time
         self.progress: Progress | None = None
         self.port = PORT
@@ -106,7 +107,8 @@ class Setup:
 
     def begin(self, model_id: str) -> None:
         """Gets the chosen model ready: ends in `settings`, in `failed`, or in `choose` after cancel(). One behind a link, whose needs are
-        only guessed, ends in `confirm` first; chosen again there, it is downloaded. A pack that is there already needs no work."""
+        only guessed, ends in `confirm` first; chosen again there, it is downloaded. One with a drafter ends in `use`, and answer() goes on.
+        A pack that is there already needs no work."""
         if self.busy() or not self.report:
             raise SetupError("the setup is not at this step")
         packs = self._packs()
@@ -115,15 +117,32 @@ class Setup:
             raise SetupError("there is no such model")
         self._get(model)
 
+    def answer(self, use: str, drafts: bool) -> None:
+        """What the model is for, and whether it is to use its drafter."""
+        if self.busy() or self.state != USE:
+            raise SetupError("the setup is not at this step")
+        if use not in words.USES:
+            raise SetupError("there is no such answer")
+        self.drafts = drafts
+        self._go()
+
     def _get(self, model: dict) -> None:
+        self.drafts = False
         self._refuse(model)
-        self.model, self.verified = model, False
-        if self._pack().exists() and model["pack"] in self._packs():
-            self.state, self.step, self.error, self.port = SETTINGS, SETTINGS, None, free_port()
-        elif model.get("estimate"):
+        self.model, self.verified = model, []
+        if model.get("estimate") and model["pack"] not in self._packs():
             self._run(INSPECT, self._inspect)
+        elif "drafter" in model:
+            self.state, self.step, self.error = USE, USE, None
         else:
+            self._go()
+
+    def _go(self) -> None:
+        self._refuse(self.model)
+        if self._missing():
             self._run(DOWNLOAD, self._prepare)
+        else:
+            self.state, self.step, self.error, self.port = SETTINGS, SETTINGS, None, free_port()
 
     def look(self, link: str) -> None:
         """Asks Hugging Face what is behind a link; ends in `choose` with one more model, or in `failed`."""
@@ -148,9 +167,11 @@ class Setup:
             self.check()
         elif self.step == INSPECT and not self.model.get("estimate"):       # its needs are known, and were too large
             self._refuse(self.model)
-            self.state, self.error = CONFIRM, None
-        else:
+            self.state, self.error = self._agree(), None
+        elif self.step == INSPECT:
             self._get(self.model)
+        else:
+            self._go()
 
     def cancel(self) -> None:
         """Stops the running step. An unfinished download stays and goes on the next time. Only a server that has gone silent keeps
@@ -168,10 +189,11 @@ class Setup:
             self.state, self.model, self.error = CHOOSE, None, None
 
     def delete_sources(self) -> int:
-        """Deletes the files the pack was made from and returns their bytes. Only after a comparison in this run; the face asks first."""
+        """Deletes the files the packs were made from and returns their bytes. Only after a comparison in this run; the face asks first."""
         files = self._deletable()
         if not files:
             raise SetupError("nothing can be deleted: the pack has not been compared with its source files")
+        size = sum(p.stat().st_size for p in files)
         for path in files:
             path.unlink()
             fetching.part_of(path).unlink(missing_ok=True)
@@ -180,7 +202,7 @@ class Setup:
                     if folder == self.models_dir:
                         break
                     folder.rmdir()
-        return sum(f["bytes"] for f in self.model["source"]["files"])
+        return size
 
     def changed(self, preset: str, changes: dict) -> dict:
         """The settings of a preset with a person's changes; SetupError names the value that is wrong."""
@@ -201,7 +223,7 @@ class Setup:
                 raise ConfigExists(words.config_exists(str(self.config), "")["text"])
             if existing == "beside":
                 self.config = self.another_config()
-        self._write({"version": 2, "models": [{"model": self._pack_name(), "alias": self.model["name"].lower().replace(" ", "-"),
+        self._write({"version": 2, "models": [{"model": self._named(self._pack()), "alias": self.model["name"].lower().replace(" ", "-"),
                                                **{k: v for k, v in settings.items() if k != "port"}}],
                      "server": {"port": settings["port"]}})
         self.port = settings["port"]
@@ -253,6 +275,7 @@ class Setup:
         if state in (CHOOSE, FAILED) and self.report.get("usable_gpus"):
             out["models"] = self._rows()
             out["link"] = words.LINK
+            out["basis"] = words.basis(table.CONTEXT)
             out["found"] = self.found[0]["model"] if self.found else None
             out["names"] = {"here": words.HERE, "not_here": words.NOT_HERE}
             out["leftovers"] = [words.leftover(str(p), p.stat().st_size) for p in [*self._partials(), *self._orphans()]]
@@ -260,6 +283,10 @@ class Setup:
             out["model"] = {k: self.model[k] for k in ("id", "name", "quant", "pack")}
         if state == CONFIRM:
             out["chosen"] = self._size(self.model, self._fit(self.model), False)
+        if state == USE:
+            out["chosen"] = self._size(self.model, self._fit(self.model), self._pack().exists())
+            out["uses"] = words.uses(self.model["drafter"].get("measured") and table.gains(self.model, self._cards()))
+            out["drafter"] = {**words.DRAFTER, "downloads": [self._download_text(on) for on in (False, True)]}
         if state in WORKING and self.progress:
             out["progress"] = self.progress.view()
             out["progress"]["numbers"] = words.progress(out["progress"])
@@ -268,7 +295,7 @@ class Setup:
         if state == SETTINGS:
             out["can_delete"] = [f"{p.relative_to(self.models_dir).as_posix()} ({words.gb(p.stat().st_size)})" for p in self._deletable()]
             out["delete_text"] = words.delete(self.model["pack"], str(self.models_dir))
-            out["presets"] = [{k: p[k] for k in ("id", "title", "text")} for p in table.presets(self.model, self._cards())]
+            out["presets"] = [{"id": p["id"], "title": p["title"], "text": words.preset(p)} for p in table.presets(self.model, self.report)]
             out["presets"].append({"id": OWN, "title": words.OWN, "text": "",
                                    "details": table.details(self.model, self._cards(), self._settings(OWN))})
             out["config_exists"] = words.config_exists(str(self.config), str(self.another_config())) if self.config.exists() else None
@@ -344,28 +371,42 @@ class Setup:
         self.model = {**{k: v for k, v in model.items() if k != "estimate"}, "pack-bytes": plan["bytes"], "memory": plan["memory"]}
         self.found = [self.model if m["id"] == self.model["id"] else m for m in self.found]
         self._refuse(self.model)
-        self.state = CONFIRM
+        self.state = self._agree()
+
+    def _agree(self) -> str:
+        """The step that asks for the yes to the download of a model behind a link."""
+        return USE if "drafter" in self.model else CONFIRM
+
+    def _wanted(self) -> list[dict]:
+        """The model, and its drafter where that is a pack of its own and the person wants it."""
+        return [self.model, *([self.model["drafter"]] if self.drafts and "source" in self.model["drafter"] else [])]
+
+    def _missing(self) -> list[dict]:
+        ready = self._packs()
+        return [m for m in self._wanted() if not (self._pack(m).exists() and (m is not self.model or m["pack"] in ready))]
 
     def _prepare(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
         with only_one(self.models_dir):
-            pack, new = self._pack(), self._unchecked()
-            must_not_exist(pack)
-            if not new.exists() or self._to_download(self.model):
-                self._download(self.model["source"])
-            if not new.exists():
-                self._convert(new)
-            self._verify(new)
-            must_not_exist(pack)
-            new.rename(pack)
-            self.verified = True
+            for part in self._missing():
+                pack, new = self._pack(part), self._unchecked(part)
+                must_not_exist(pack)
+                if not new.exists() or self._to_download(part):
+                    self._download(part)
+                if not new.exists():
+                    self._convert(part, new)
+                self._verify(part, new)
+                must_not_exist(pack)
+                new.rename(pack)
+                self.verified += self._sources(part)
         self.port = free_port()
         self.state = SETTINGS
 
-    def _download(self, source: dict) -> None:
-        files = list(zip(source["files"], self._sources()))
+    def _download(self, part: dict) -> None:
+        source = part["source"]
+        files = list(zip(source["files"], self._sources(part)))
         if not all("sha256" in f for f, _ in files):        # known only from the pack made from them
-            if self._to_download(self.model):
+            if self._to_download(part):
                 raise SetupError("the downloaded files are gone: choose the model by its link again")
             return
         total = sum(f["bytes"] for f, _ in files)
@@ -382,15 +423,17 @@ class Setup:
                            lambda n: self.progress.step(n), self._stop.is_set)
             base += file["bytes"]
 
-    def _words(self, pack: Path, what: str) -> list[str]:
+    def _words(self, part: dict, pack: Path, what: str) -> list[str]:
         """convert.py's arguments: `--out` makes the pack, `--verify` compares it."""
-        given = list(zip(self.model["source"]["files"], self._sources()))
+        given = list(zip(part["source"]["files"], self._sources(part)))
+        if part is not self.model:
+            return [what, str(pack), "--drafter", str(given[0][1].parent)]
         first = next(p for f, p in given if "role" not in f)        # the other parts of a split model are found beside it
         words = [what, str(pack), "--gguf", str(first)]
         return words + [w for f, p in given if f.get("role") == "drafter" for w in ("--drafter", str(p))]
 
-    def _convert(self, pack: Path) -> None:
-        self._enter(CONVERT, f"Converting to {self.model['pack']}", self.model["pack-bytes"])
+    def _convert(self, part: dict, pack: Path) -> None:
+        self._enter(CONVERT, f"Converting to {part['pack']}", part["pack-bytes"])
         before = set(self._partials())
 
         def look():
@@ -398,7 +441,7 @@ class Setup:
             size = max((p.stat().st_size for p in new), default=0)
             self.progress.step(min(size, self.progress.total) - self.progress.done)
         try:
-            code, lines = self._tool([*self._words(pack, "--out"), *self.model["convert"]], look)
+            code, lines = self._tool([*self._words(part, pack, "--out"), *part["convert"]], look)
         finally:                                        # a stopped converter leaves its unfinished file
             for p in self._partials():
                 if p not in before:
@@ -406,12 +449,15 @@ class Setup:
         if code != 0 or not pack.is_file():
             raise SetupError(f"the conversion did not work: {lines[-1]}")
 
-    def _verify(self, pack: Path) -> None:
-        self._enter(VERIFY, f"Comparing {self.model['pack']} with the downloaded files")
-        code, lines = self._tool(self._words(pack, "--verify"), lambda: None)
+    def _verify(self, part: dict, pack: Path) -> None:
+        self._enter(VERIFY, f"Comparing {part['pack']} with the downloaded files")
+        if part is self.model:
+            code, lines = self._tool(self._words(part, pack, "--verify"), lambda: None)
+        else:                                           # the converter compares no drafter: its own checksums must be right
+            code, lines = 0 if setup_packs.whole(pack) else 1, ["its checksums are wrong"]
         if code != 0:
             pack.unlink()
-            raise SetupError(f"{self.model['pack']} is not what the downloaded files say ({lines[-1]}): it was deleted, try again")
+            raise SetupError(f"{part['pack']} is not what the downloaded files say ({lines[-1]}): it was deleted, try again")
 
     def _tool(self, words: list[str], look) -> tuple[int, list[str]]:
         """Runs convert.py to its end and calls `look` meanwhile: its exit code and the last lines it wrote, one at least."""
@@ -471,11 +517,13 @@ class Setup:
             new.unlink(missing_ok=True)
 
     def _settings(self, preset: str) -> dict:
-        presets = table.presets(self.model, self._cards())
+        presets = table.presets(self.model, self.report)
         found = presets[0] if preset == OWN else next((p for p in presets if p["id"] == preset), None)
         if found is None:
             raise SetupError("there is no such choice of settings")
-        return {**found["settings"], "port": self.port}
+        drafter = self.model.get("drafter", {}).get("on" if self.drafts else "off", {})
+        drafter = {k: self._named(self.models_dir / v) if k == "mtp" else v for k, v in drafter.items()}
+        return {**found["settings"], **drafter, "port": self.port}
 
     def _cards(self) -> list[dict]:
         return table.cards_for(self.model, self.report)
@@ -493,9 +541,9 @@ class Setup:
         return [p for p in sorted(self.models_dir.glob("*.basalt" + setup_packs.UNCHECKED))
                 if (name := p.name.removesuffix(setup_packs.UNCHECKED)) not in packs or p.with_name(name).exists()]
 
-    def _pack_name(self) -> str:
-        """The pack as the config names it: relative to its folder where it lies below it."""
-        pack, folder = self._pack().resolve(), self.config.parent.resolve()
+    def _named(self, pack: Path) -> str:
+        """A pack as the config names it: relative to its folder where it lies below it."""
+        pack, folder = pack.resolve(), self.config.parent.resolve()
         return pack.relative_to(folder).as_posix() if pack.is_relative_to(folder) else str(pack)
 
     def _later(self) -> tuple[str, str, list[str]]:
@@ -509,12 +557,13 @@ class Setup:
         return [self.models_dir / f.get("to", f["path"]) for f in (model or self.model)["source"]["files"]]
 
     def _deletable(self) -> list[Path]:
-        return [p for p in self._sources() if p.is_file()] if self.verified else []
+        return [p for p in self.verified if p.is_file()]
 
     def _partials(self) -> list[Path]:
         """Unfinished files of the converter, for the chosen model or for every one there is to choose."""
         packs = {} if self.model else self._packs()
-        names = [self.model["pack"]] if self.model else dict.fromkeys([m["pack"] for m in self._models(packs)] + list(packs))
+        known = self._wanted() if self.model else self._models(packs)
+        names = dict.fromkeys([m["pack"] for m in known] + list(packs))
         return [p for name in names for p in self.models_dir.glob(f".{name}.*.partial")]
 
     def _still_needed(self, model: dict) -> int:
@@ -531,7 +580,8 @@ class Setup:
         return disk_report(self.models_dir)[0]["free_bytes"]
 
     def _fit(self, model: dict) -> dict:
-        return table.fit(model, self.report, self._still_needed(model), self._disk_free())
+        parts = self._wanted() if model is self.model else [model]
+        return table.fit(model, self.report, sum(map(self._still_needed, parts)), self._disk_free())
 
     def _refuse(self, model: dict) -> None:
         if (fit := self._fit(model))["fit"] == table.NO:
@@ -582,7 +632,9 @@ class Setup:
     def _row(self, name: str, entries: list[dict], packs: dict[str, dict]) -> dict:
         fits = [self._fit(m) for m in entries]
         sizes = [self._size(m, f, m["pack"] in packs) for m, f in zip(entries, fits)]
-        pick = table.recommended(list(zip(entries, fits)))
+        pick, recommend = table.preselected(list(zip(entries, fits)))
+        for s in sizes:
+            s["recommended"] = recommend and len(sizes) > 1 and s["id"] == pick["id"]
         first = next(s for s in sizes if s["id"] == (pick or entries[0])["id"])
         return {"id": name, "name": entries[0]["name"], "size": pick and pick["id"], "sizes": sizes, "why": first["verdict"].removeprefix(words.NO),
                 **{k: first[k] for k in ("title", "fit", "takes", "verdict")}}
@@ -590,8 +642,13 @@ class Setup:
     def _size(self, model: dict, fit: dict, installed: bool) -> dict:
         row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model["quant"], model["source"]["repo"]),
                "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": installed,
-               "estimate": bool(model.get("estimate")), "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
+               "estimate": bool(model.get("estimate")), "drafter": "drafter" in model, "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
         return {**row, "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
+
+    def _download_text(self, drafts: bool) -> str:
+        """What the answer to the drafter leads to; empty when all is there."""
+        parts = [self.model, *([self.model["drafter"]] if drafts and "source" in self.model["drafter"] else [])]
+        return words.downloads([(self._to_download(p), p["pack-bytes"]) for p in parts if not self._pack(p).exists()])
 
 
 def must_not_exist(pack: Path) -> None:
