@@ -259,7 +259,7 @@ bool Stage::attention(const Layer& l, const float* x, float* out, int rows, int6
             Attend part = a;
             part.q += static_cast<size_t>(r) * width, part.gate += static_cast<size_t>(r) * width, part.out += static_cast<size_t>(r) * width;
             part.pos0 += r;
-            attend_rows(part, std::min(most, rows - r), scratch_, stream_);
+            (cores ? attend_prompt : attend_rows)(part, std::min(most, rows - r), scratch_, stream_);
         }
     }
     return dense_.run(stream_, l.o, gate_, out, rows, cores, err);
