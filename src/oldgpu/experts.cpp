@@ -3,6 +3,7 @@
 
 #include "backend/common/cpu_expert_run.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/kernels/cpu/cpu_quota.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/memory.hpp"
@@ -105,6 +106,20 @@ uint8_t* RoutedExperts::set_apart(int device, uint64_t bytes, std::string& err) 
     return static_cast<uint8_t*>(p);
 }
 
+/// A place is as large as the expert it starts with and takes others of that size.
+static int64_t place_bytes(const ExpertLayer& l) { return static_cast<int64_t>((l.bytes + l.tail + 255) / 256 * 256); }
+
+void RoutedExperts::places(const Setup& s, int64_t first, int64_t room, int64_t& n, uint64_t& bytes) {
+    n = 0, bytes = 0;
+    if (s.model == nullptr) return;
+    const auto& layers = s.model->shape().layers;
+    for (int64_t taken = 0; first + n < static_cast<int64_t>(s.ranked.size()); ++n) {
+        taken += place_bytes(layers[static_cast<size_t>(s.ranked[static_cast<size_t>(first + n)].first)]);
+        if (taken > room) break;
+        bytes = static_cast<uint64_t>(taken);
+    }
+}
+
 bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
     const auto whole_kv = [&] {   // the K/V of the whole context, where no expert's place will give way for it
         bool refused = false;
@@ -112,9 +127,7 @@ bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
         return s_.kv == nullptr || s_.kv->back(s_.kv_positions, *s_.kv_pool, s_.stream, refused, err);
     };
     if (n_layers_ == 0) return whole_kv() && (borrowed(s_, 0) == 0 || (lent_at_ = set_apart(s_.device, borrowed(s_, 0), err)) != nullptr);
-    const int64_t every = total();
-    // a place is as large as the expert it starts with and takes others of that size
-    const auto place = [&](int layer) { return static_cast<int64_t>((size(layer).bytes + size(layer).zeros + 255) / 256 * 256); };
+    const auto place = [&](int layer) { return place_bytes(layout(layer)); };
     std::vector<int64_t> sizes;
     for (int l = 0; l < n_layers_; ++l) sizes.push_back(place(l));
     std::sort(sizes.begin(), sizes.end());
@@ -123,9 +136,10 @@ bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
     for (int l = 0; l < n_layers_; ++l) layer_size.push_back(static_cast<int32_t>(std::lower_bound(sizes.begin(), sizes.end(), place(l)) - sizes.begin()));
     // the places from `first` on that `bytes` hold: the one behind them, and what they take
     const auto places_of = [&](int64_t first, int64_t bytes) {
-        int64_t end = first, n = 0;
-        for (; end < every && n + place(s_.ranked[static_cast<size_t>(end)].first) <= bytes; ++end) n += place(s_.ranked[static_cast<size_t>(end)].first);
-        return std::pair(end, n);
+        int64_t n = 0;
+        uint64_t held = 0;
+        places(s_, first, bytes, n, held);
+        return std::pair(first + n, static_cast<int64_t>(held));
     };
     const auto left_on = [&](size_t i, int64_t& left) {
         const core::OnDevice on(sides_[i]->device());
@@ -184,8 +198,9 @@ bool RoutedExperts::fill(uint64_t keep_free, std::string& err) {
             if (apart[i]) {
                 if ((at = set_apart(side.device(), static_cast<uint64_t>(need), err)) == nullptr) return false;
             } else {
-                int32_t p = end - 1;
-                while (side.card.cache().bytes_of(end) - side.card.cache().bytes_of(p) < need) --p;
+                int32_t p = end;
+                while (p > 0 && side.card.cache().bytes_of(end) - side.card.cache().bytes_of(p) < need) --p;
+                if (side.card.cache().bytes_of(end) - side.card.cache().bytes_of(p) < need) return err = "a long prompt's buffers have too few experts' places on card " + std::to_string(side.device()), false;
                 at = side.card.place(p), side.lent_from = side.first + p, side.lent_to = side.first + end;
             }
             at += kLentGap;
@@ -537,9 +552,13 @@ std::vector<std::vector<RoutedExperts::Group>> RoutedExperts::share(int layer, s
     const std::ptrdiff_t in_ram = end - missed.begin();
     std::ptrdiff_t at = 0;
     for (size_t i = 0; i < sides_.size() && at < in_ram; ++i) {
-        std::ptrdiff_t n = share_[i].to_card(layer, static_cast<int>(std::ssize(missed) - at), 0.0);
-        if (n == 0 && quick(i) && heat_.place_for(layer, missed[static_cast<size_t>(at)].expert, {layer}, sides_[i]->helper() ? core::ExpertHeat::Card::Second : core::ExpertHeat::Card::First) != core::ExpertHeat::kNone) n = 1;
+        const std::ptrdiff_t left = std::ssize(missed) - at;
+        std::ptrdiff_t n = share_[i].to_card(layer, static_cast<int>(left), 0.0);
+        const bool look = n == left && in_ram == std::ssize(missed) && share_[i].again(layer, static_cast<int>(left), 0.0);
+        if (look) --n;
+        if (n == 0 && !look && quick(i) && heat_.place_for(layer, missed[static_cast<size_t>(at)].expert, {layer}, sides_[i]->helper() ? core::ExpertHeat::Card::Second : core::ExpertHeat::Card::First) != core::ExpertHeat::kNone) n = 1;
         for (n = std::min(n, in_ram - at); n > 0; --n) of[i].push_back(std::move(missed[static_cast<size_t>(at++)]));
+        if (look) break;   // the last one is the CPU's
     }
     missed.erase(missed.begin(), missed.begin() + at);
     return of;
@@ -627,6 +646,7 @@ std::vector<ExpertCard::Stay> RoutedExperts::stay(const ExpertSide& side, int la
 }
 
 bool RoutedExperts::run(const Call& c, std::string& err) {
+    core::progress_beat();   // a layer's routing is here: a long chunk from slow RAM or a slow drive is no stall
     const int pairs = c.rows * k_;
     std::vector<int> group_of(static_cast<size_t>(n_expert_), -1);
     std::vector<Group> all;
