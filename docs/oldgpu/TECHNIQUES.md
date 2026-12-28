@@ -209,7 +209,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk, Qwen4 and Flash-Next read up to 8,192 rows (on two cards from 2,048 on), 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
-- **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes.
+- **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes. A kernel that
+  computes neighbouring rows together names their number in `Conversation::block_rows()`, and chunks are multiples of it.
 - **Not done:** the sizes are constants, but for Qwen4's and Flash-Next's. No flag sets them (`--prefill` has no effect here), and `tegel tune` does not try others.
 
 ### 7 Expert swaps and a start profile
@@ -526,8 +527,29 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 
 ### 21 Park chats in RAM
 - **What:** another chat comes, and the first one's K/V and state wait in RAM. Its next turn reads only the new text.
-- **Where:** the model implements `cells()` and `copy_cells()`; the server does the rest. Same bits as a chat that stayed.
-- **Gap, 27B and Muse:** neither has the two calls. A second chat then costs a full new read of the first.
+- **Where:** the model implements `cells()`, `copy_cells()` and `move_cells()`; the server does the rest. Same bits as a chat that stayed.
+- **The copy** (`src/oldgpu/cell_copies.*`, Tegel's own): most of the time goes into pages the kernel gives out and clears one by one on
+  one thread, not into the link. Four threads fill the RAM from page-locked pieces of 4 MiB while the card sends the next ones, every card at once.
+- **Checkpoints are handed over, not copied:** a parked chat takes the page-locked blocks its checkpoints already lie in (upstream 1b190d5af and
+  2c3e59a12, slow4cyl; here with the disk tier on too, and for models without batch slots). Inkling, GTX 1080, chats of 7K tokens with 244 MiB a
+  checkpoint, ABBA: going back to a chat takes 53 to 387 ms less, of 528 to 924. The next long prompt may take up to 0.9 % longer, because its
+  checkpoints find no page-locked block free.
+- **What comes back stays:** the RAM copy of a chat that returned is kept while there is room, and its next park copies only its new tokens.
+- **How many:** eight chats share half of the RAM that is left after the load. One log of two days, in which several agents
+  shared one slot, is the hard case: 717 of 752 requests went to another chat than the one before. The last chat alone in RAM would have served
+  45 % of them, three 86 %, five 96 %. Who stays in one chat pays nothing: a chat is copied to RAM only when another one wants the card.
+- **The start is stored once:** chats of one client begin with the same system prompt and tools. The first one parked makes a start of the cells
+  below its root checkpoint; the buffers of the others have it as their head, and nobody writes it (`ConversationStart`). The last used one stays
+  when no chat has it. A start holds a copy of the running state, so one is made only where the cells below the root take more than that: from about
+  7,400 tokens for Inkling, 3,100 for Qwen4, 1,600 for NemoChonk (fp16 K/V, calculated). Where two system prompts part early (a date, a folder), the second one's checkpoint is taken there, so the third chat gains
+  first. Replaying that log (calculated): text read again, in % of all, falls from 116 to 54 for NemoChonk with 6.6 GB for parked chats,
+  and from 93 to 38 for Qwen4 with fp16 K/V and 17 GB. Tegel's own.
+- **A start ends where the kernels' blocks do:** a chat that begins from a start must get the bits of one read from its first token.
+  Qwen4's and Flash-Next's long prompts are computed in blocks of neighbouring rows (the recurrence 16 on FP16 tensor cores, the attention 8
+  on every card), counted from where a read begins, so their prompts may be divided only at multiples of 16. The runtime says so
+  (`Conversation::block_rows()`, from the kernels' own constants), and the server ends a start there: at most 15 tokens are read again.
+  The other models' kernels give a row the same bits wherever a prompt is divided, which their kernel tests check.
+- **Gap:** a chat read back from disk has its cells to itself, and so has one that read the same words on its own.
 
 ## Drafting
 

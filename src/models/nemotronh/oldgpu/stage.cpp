@@ -437,7 +437,7 @@ bool Stage::forward(int rows, int64_t pos0, Rows how, std::string& err) try {
         if (l.kind == 'E') {
             if (!moe(l, rows, how, err)) return false;
             add(x_, upd_, routed_, values, stream_);
-            if (!ahead(l.state + 1)) return false;
+            if ((prompt && !stop_.go_on(stream_, err)) || !ahead(l.state + 1)) return false;   // before the next experts are sent
             continue;
         }
         for (int r = 0; r < rows; r += kPiece) {

@@ -196,7 +196,8 @@ void SecondStage::work() {
         const bool skip = !failed_.empty();
         lock.unlock();
         std::string err;
-        const bool ok = skip || (stage.take_streams(in, j.rows, err) && stage.forward(j.rows, j.pos, true, j.cores, err) && (j.aside < 0 || stage.set_aside(j.aside, err)) && stage.drain(err));
+        // the first card's thread takes a copy set aside without asking how its chunk ended: a stopped read does not cut that one short
+        const bool ok = skip || (stage.take_streams(in, j.rows, err) && stage.forward(j.rows, j.pos, true, j.cores, err, j.aside < 0) && (j.aside < 0 || stage.set_aside(j.aside, err)) && stage.drain(err));
         lock.lock();
         if (!ok) failed_ = err;
         ++done_;
@@ -342,7 +343,7 @@ bool Model::feed(const int32_t* tokens, int n, bool prompt) {
         aside_next_ = -1;
         // the second card may still be at an earlier chunk, and a checkpoint that comes back next must not meet its writes
         std::string dropped;
-        if (second_) (void) second_->settle(dropped);
+        if (second_ && !second_->settle(dropped) && err_ == model::kReadStopped) err_ = dropped;   // a fault there outweighs the stop here
         return false;
     }
     pos_ += n;

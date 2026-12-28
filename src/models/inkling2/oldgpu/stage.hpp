@@ -9,6 +9,7 @@
 #include "models/inkling2/pack.hpp"
 #include "oldgpu/dense.hpp"
 #include "oldgpu/experts.hpp"
+#include "oldgpu/read_stop.hpp"
 #include "oldgpu/row_experts.hpp"
 
 #include "basalt/core/checkpoint_regions.hpp"
@@ -48,6 +49,8 @@ public:
         std::vector<std::pair<int32_t, int32_t>> ranked;   ///< (layer, expert), most used first
     };
     ~Stage();
+    /// See Conversation::stop_when.
+    void stop_when(const std::function<bool()>& stop) { stop_.when(stop); }
     bool open(const Setup& s, std::string& err);
     bool reset(std::string& err);
     /// The rows a prompt chunk has at most: fewer than the setup's where the K/V of the whole context leaves no room for more.
@@ -187,6 +190,7 @@ private:
     Setup s_;
     Geometry g_;
     Way chunk_way_ = Way::Chunk;         ///< a long chunk's attention
+    basalt::oldgpu::ReadStop stop_;
     cudaStream_t stream_ = nullptr;
     cudaEvent_t routed_ev_ = nullptr;
     std::vector<void*> owned_, owned_host_;

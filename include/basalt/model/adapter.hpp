@@ -38,6 +38,8 @@ class GgufFile;
 namespace basalt::core {
 struct ConversationKv;
 struct ConversationKvReuse;
+struct ConversationStart;
+struct ConversationCheckpoint;
 class ConversationSegmentPool;
 struct ConversationKvSource;
 class ConversationKvRead;
@@ -172,7 +174,7 @@ struct PrefillImageSpan {
 struct PrefillCallbacks {
     std::function<void(int)> progress;   ///< called at the end of each chunk
     std::function<void(int)> live;       ///< an estimate from a driver thread inside a chunk
-    std::function<bool()> stop;          ///< true ends the read at a chunk's end
+    std::function<bool()> stop;          ///< true ends the read, at a chunk's end or inside one; from then on it stays true until the call returns
 };
 
 struct PrefillRequest : PrefillCallbacks {
@@ -366,6 +368,9 @@ public:
     virtual int64_t prompt_fold_turn_limit() const { return 0; }
     /// Whether a prompt read can keep checkpoints on its way (PrefillRequest::keep).
     virtual bool checkpoints_in_read() const { return false; }
+    /// A prompt may be read in parts that end at multiples of so many tokens without a change of its bits; the server ends the
+    /// start that chats share at one.
+    virtual int64_t prompt_block_rows() const { return 1; }
     /// The most rows a prompt read may run past a checkpoint position before the checkpoint is saved there: the model's
     /// running state stays valid at that position up to that far behind the read's end (0: no lag). The server reads the
     /// rows after a turn checkpoint in the same part and saves the checkpoint when the part ends.
@@ -455,6 +460,18 @@ public:
         if (reused_bytes) *reused_bytes = 0;
         return save_cells(kv, positions);
     }
+    /// Whether save_sharing_cells does more than save_reusing_cells.
+    virtual bool shares_starts() const { return false; }
+    /// save_reusing_cells for a conversation whose first cells are stored once for all that begin with them. `start` given: the
+    /// session holds its cells unchanged, and only those after it are copied, with it as the head of each buffer. Null: one is
+    /// made of the cells below `root` (null: none), unless retained buffers hold them already. Null after the call: `kv` shares nothing.
+    virtual Result save_sharing_cells(std::vector<core::ConversationKv>& kv, int64_t positions, core::ConversationKvReuse& reuse,
+                                      size_t* reused_bytes, const core::ConversationCheckpoint* root,
+                                      std::shared_ptr<const core::ConversationStart>& start) {
+        (void) root;
+        start.reset();
+        return save_reusing_cells(kv, positions, reuse, reused_bytes);
+    }
     virtual Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) { (void) kv; (void) positions; return {Status::NotImplemented, "this model keeps no cells"}; }
     /// The positional state below `positions` copied device to device from `from`, another session of this model whose
     /// cells below `positions` hold the conversation to continue; copies_cells() says whether the model does.
@@ -482,6 +499,9 @@ public:
     virtual int64_t disk_min_tokens() const { return 8192; }
     /// Positions per pooled indexer row in the conversation disk store (1 when the model has no pooled rows).
     virtual int64_t disk_row_cells() const { return 1; }
+    /// How a conversation's K/V rows and running state are laid out here, as words. The disk store keeps the conversations
+    /// of another layout apart as those of another model (empty: every session of this model lays them out alike).
+    virtual std::string stored_form() const { return {}; }
     /// The routed experts of decode so far: `lookups` the main card or the CPU served, `hits` the main card's share of
     /// those, `offloaded` what a bus copy or another card served, `files` those of `lookups`
     /// read from the file.
