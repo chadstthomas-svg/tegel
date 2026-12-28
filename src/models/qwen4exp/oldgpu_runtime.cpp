@@ -69,6 +69,7 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/pooled_kv.hpp"
 #include "basalt/core/ram_load.hpp"
+#include "basalt/core/ram_table.hpp"
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -591,6 +592,7 @@ private:
     int64_t ple_table_cols_ = 0;
     int64_t ple_table_row_bytes_ = 0;
     const uint8_t* ple_table_base_ = nullptr;
+    core::RamTable ple_ram_;   // --ple-io ram: the table whole, else its rows come through the page cache
     int64_t ple_conv_kernel_ = 4;
     int64_t ple_dilation_ = 3;
     int64_t ple_history_rows_ = 9;
@@ -1514,7 +1516,18 @@ bool OldGpuQwen4Runtime::parse_pack() {
         ple_table_base_ = mt.data;
         has_ple_ = true;
         if (!readable("PLE table", mt)) return false;
-        platform::advise_random(ple_table_base_, static_cast<uint64_t>(ple_table_rows_ * ple_table_row_bytes_));   // a row not asked for in time costs its own page
+        const uint64_t table_bytes = static_cast<uint64_t>(ple_table_rows_ * ple_table_row_bytes_);
+        platform::advise_random(ple_table_base_, table_bytes);   // a row not asked for in time costs its own page
+        if (o_.ple_io == "ram" && lo_ == 0) {   // before the experts and the K/V take their RAM
+            core::LoadPlan reads;
+            core::Loader loader;
+            if (!ple_ram_.open(model_file_.path(), static_cast<uint64_t>(ple_table_base_ - map_.data()), table_bytes, core::RamTable::kNgramPart, reads, err_) ||
+                !loader.run(reads, err_)) {
+                err_ = "--ple-io ram: " + err_;
+                return false;
+            }
+            ple_table_base_ = ple_ram_.data();
+        }
     } else if (has_ple_weights) {
         err_ = "pack has blk.1.ple_key.weight but no per_layer_token_embd.weight PLE table";
         return false;
@@ -2833,7 +2846,7 @@ void OldGpuQwen4Runtime::coming(std::span<const int32_t> tokens) {
 }
 
 void OldGpuQwen4Runtime::ask_ple_rows(const uint32_t* ids, size_t n) const {
-    ngram::prefetch_mapped_rows(ple_table_base_, static_cast<uint64_t>(ple_table_rows_), static_cast<uint32_t>(ple_table_row_bytes_), ids, n);
+    if (ple_ram_.data() == nullptr) ngram::prefetch_mapped_rows(ple_table_base_, static_cast<uint64_t>(ple_table_rows_), static_cast<uint32_t>(ple_table_row_bytes_), ids, n);
 }
 
 bool OldGpuQwen4Runtime::take_ple_rows(const uint32_t* ids, size_t n, uint8_t* to, std::string& err) const {
