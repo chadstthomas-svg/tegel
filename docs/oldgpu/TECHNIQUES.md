@@ -206,6 +206,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 
   Measured once, on an RTX 3070 whose uploads a test build held to a quarter: Flash-Next, 12,000 new tokens, 25.1 s in chunks of up to 8,192 rows
   and 13.5 s in the one chunk `chunk_plan()` chose, with the same bits.
+  A GTX 1080 (PCIe 3.0 x8) with Qwen4 IQ4_XS, 3,207 of 10,240 experts on the card: by the start's times 2,560 rows hide the uploads, so its chunks
+  stay at 8,192 rows at any length.
 
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk, Qwen4 and Flash-Next read up to 8,192 rows (on two cards from 2,048 on), 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
