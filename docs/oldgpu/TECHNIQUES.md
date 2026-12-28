@@ -269,6 +269,10 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   RTX 20 turns a block's integer sum into a float by a subtraction in place of a conversion, whose units are few there. Same bits. 4096 x 4096 values
   with 512 rows in 8 bits, RTX 2070 SUPER: Q3_K 0.744 to 0.584 ms, IQ4_XS 0.506 to 0.433, IQ3_S 0.588 to 0.538, Q4_K 0.542 to 0.517. RTX 30
   gains nothing by it and keeps the conversion.
+  A GTX 16 card's tile is alone on its SM (a tile's shared memory is over half of an sm_75 SM's) and is compiled for that: a thread then has
+  the registers for its 64 sums, where the bound for two tiles left it 128 and put 36 to 48 values on the stack. Same bits. 4096 x 4096 values
+  with 512 rows in 8 bits, the GTX 16 kernels run on an RTX 2070 SUPER: Q4_K 1.244 to 0.959 ms, Q5_K 1.254 to 0.977, IQ4_XS 0.997 to 0.890,
+  Q8_0 1.020 to 0.893; with 16 bits 1 to 7 % less. Not yet timed on a GTX 16 card.
 - **Where:** `src/prefill/mmq`, through `Dense` and `RowExperts`. [Tensor types](TENSOR_TYPES.md) lists what is covered.
 - **Output:** changes it. It needs a KL comparison for each model. The model's `reading()` decides by the length of the feed alone, so that chunks,
   cards and placement do not change the bits.
