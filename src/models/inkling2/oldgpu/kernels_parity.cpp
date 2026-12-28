@@ -437,6 +437,7 @@ void test_control_bits() {
 
 uint64_t chunk_bits = kNoBits;   ///< of every prompt attention over FP16 cells so far, without tensor cores
 
+uint64_t chunk_bits_int8 = kNoBits;   ///< and over int8 cells
 /// Rows [pos, pos + rows) over a cache every cell of which holds its position's key and value.
 void test_attend(int64_t pos, int rows, int window, Kv kv = Kv::Fp16) {
     const int ring = window > 0 ? window + 512 : 0, cells = window > 0 ? ring : static_cast<int>(pos) + rows;
@@ -500,7 +501,7 @@ void test_attend(int64_t pos, int rows, int window, Kv kv = Kv::Fp16) {
     }
     run(y.p, 0, rows, Way::Chunk);
     check("prompt attention, " + what, picked(y), ref, 7.5e-3);
-    if (kv == Kv::Fp16) chunk_bits = fold(chunk_bits, y.host());
+    (kv == Kv::Fp16 ? chunk_bits : chunk_bits_int8) = fold(kv == Kv::Fp16 ? chunk_bits : chunk_bits_int8, y.host());
     if (!basalt::oldgpu::attention::has_cores()) return;
     run(y.p, 0, rows, Way::Cores);   // rounds queries, weights and values to FP16
     check("prompt attention on tensor cores, " + what, picked(y), ref, 7.5e-3);
@@ -536,6 +537,11 @@ int main() {
         chunk_bits = kNoBits;
         for (const auto& [pos, rows, window] : {std::tuple(0, 5, 0), std::tuple(0, 5, 1024), std::tuple(1500, 40, 1024), std::tuple(5000, 9, 0), std::tuple(1400, 512, 1024), std::tuple(3000, 512, 0)})
             test_attend(pos, rows, window, Kv::Int8);
+        // over int8 cells too: the accuracy gate's verdict on int8 K/V holds for a faster kernel only if it writes these
+        constexpr uint64_t kChunkBitsInt8 = 0x3738fd50d88c362d;
+        failures += chunk_bits_int8 != kChunkBitsInt8;
+        std::printf("  %s %-52s %016llx\n", chunk_bits_int8 == kChunkBitsInt8 ? "ok  " : "FAIL", "prompt attention over int8 cells, the bits", static_cast<unsigned long long>(chunk_bits_int8));
+        chunk_bits_int8 = kNoBits;
         for (const bool taps : {false, true}) test_store(taps, Kv::Int8);
     }
     std::printf("%s\n", failures == 0 ? "all ok" : (std::to_string(failures) + " checks FAILED").c_str());
