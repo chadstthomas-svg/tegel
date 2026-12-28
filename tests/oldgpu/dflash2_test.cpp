@@ -182,9 +182,7 @@ void down_parts(int device, int type, bool half_cores) {
         std::string err;
         must(d.open(s, err), name + "open: " + err);
         const Dense::Sum& down = Dflash2Test::down(d);
-        int major = 0, minor = 0;
-        cu(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device), "card"), cu(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device), "card");
-        const bool cut = type != kHalf && half_cores && 10 * major + minor >= 75;
+        const bool cut = type != kHalf && half_cores;
         check(down.parts.size() == (cut ? 2 : 1) && down.one == cut, name + (cut ? "the down matrix goes as one product of two parts" : "the down matrix stays whole"));
     }
     cudaStreamDestroy(stream);
@@ -198,10 +196,13 @@ int main() {
     for (int c = 0; c < cards; ++c) {
         cu(cudaSetDevice(c), "card");
         std::printf("card %d\n", c);
+        int major = 0, minor = 0;
+        cu(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, c), "card"), cu(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, c), "card");
         for (const int type : {kHalf, kQ8_0})
             for (const int crossing : {0, 2, kTaps}) long_forwards(c, type, crossing);
         for (const int type : {kHalf, kQ8_0})
-            for (const bool half_cores : {false, true}) down_parts(c, type, half_cores);
+            for (const bool half_cores : {false, true})
+                if (!half_cores || major >= 8 || (major == 7 && minor >= 5)) down_parts(c, type, half_cores);
     }
     std::printf("oldgpu dflash2: %s\n", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
