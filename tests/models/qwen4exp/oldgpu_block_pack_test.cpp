@@ -57,6 +57,13 @@ int main() {
     check(t("selector.pred", x) && x.bytes == 512, "a codebook");
     check(!t("blk.0.attn_q.weight", x) && !t("something.else", x), "a tensor the section lacks");
     check(!open(p, meta("[19,39]", tensors), section, err), "a target that is the model's last layer is refused");
+    check(!open(p, meta("[23,19]", tensors), section, err) && !open(p, meta("[19,19]", tensors), section, err), "targets out of order are refused");
+    const auto with = [&](const std::string& from, const std::string& to) {
+        std::string text = meta("[19,23,35]", tensors);
+        return text.replace(text.find(from), from.size(), to);
+    };
+    check(!open(p, with(R"("head_dim":128)", R"("head_dim":64)"), section, err) && err.find("64") != std::string::npos, "heads of another width are refused: " + err);
+    check(!open(p, with(R"("kv_heads":2)", R"("kv_heads":8)"), section, err), "a group of two heads is refused");
     check(!open(p, meta("[19]", R"("fc.weight":{"offset":4000,"bytes":128})"), section, err) && err.find("fc.weight") != std::string::npos, "a tensor past the section is refused: " + err);
     check(!open(p, meta("[19]", R"("fc.weight":{"offset":0,"bytes":128,"type":"Q4_K"})"), section, err), "an unknown type is refused");
     check(!open(p, R"({"dflash2":{"layers":5}})", section, err), "a section without its settings is refused");
