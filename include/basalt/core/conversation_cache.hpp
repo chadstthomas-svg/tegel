@@ -447,6 +447,8 @@ struct SavedConversation {
         for (const auto& k : kv) n += k.bytes();
         return n;
     }
+    /// With the cells of its start, as a file holds it.
+    size_t whole_bytes() const { return bytes() + (start ? start->cell_bytes() : 0); }
 };
 
 /// A conversation that is `start` and nothing more, as if it had been parked at its root.
@@ -795,6 +797,7 @@ public:
     bool make_room(size_t incoming, size_t held = 0, size_t warm_credit = 0) {
         held = budget_room_held(held, warm_credit, prefault_bytes());   // saturates; the budget test below refuses the overflow
         if (!enabled() || held > budget_ || incoming > budget_ - held) return false;
+        if (origin_ && origin_->bytes() > budget_ - held - incoming) return false;   // it stays: no eviction would help
         // Retained K/V is optional active storage: dropped FIRST, before any parked conversation is evicted (the
         // RAM-shed contract). Eviction then runs on the same currency admission uses - accounted_bytes(), retained
         // K/V included - so a slot whose K/V was accounted at admission is counted when making room.
@@ -957,6 +960,8 @@ public:
     bool put(SavedConversation&& image, size_t held = 0) {
         const size_t n = image.bytes();
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
+        const size_t stays = (image.start ? image.start->bytes() : 0) + (origin_ && origin_ != image.start ? origin_->bytes() : 0);
+        if (stays > budget_ - held - n) return false;
         if (image.start) add_start(image.start);
         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
         if (!make_room(n, held)) return false;

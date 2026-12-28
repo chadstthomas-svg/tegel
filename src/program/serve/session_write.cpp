@@ -311,6 +311,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
                         live.size() * sizeof(int32_t) + live_imgs.size() * sizeof(ImgKey);
     const auto chain = park_checkpoint_bytes(checks, handoff);
     const size_t estimate = base + chain.image, allocation = base + chain.allocation;
+    const size_t in_file = estimate + (conversations->origin() ? conversations->origin()->cell_bytes() : 0);   // a file shares no start
     size_t warm_extra = o.conversation_cache_prefault_mib > 0
         ? conversations->prefault_bytes() - warm_credit : 0;
     // Discard the optional reserve before it could displace a useful park.
@@ -359,14 +360,14 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     const bool ram_room = !to_disk && conversations->make_room(estimate, held, warm_credit);
     release_park_heap();
     if (!to_disk && !ram_room && disk_wants) to_disk = true;
-    size_t disk_estimate = estimate + (o.conversation_cache_prefault_mib > 0
+    size_t disk_estimate = in_file + (o.conversation_cache_prefault_mib > 0
         ? conversations->segment_pool().bytes() - warm_credit : 0);
-    if (to_disk && disk_estimate > estimate &&
+    if (to_disk && disk_estimate > in_file &&
         (!disk.fits(disk_estimate, disk_queue_cap()) || !disk.takes(disk_estimate, disk_queue_cap()))) {
         // Optional unused warm buffers must not prevent a useful disk capture.
         shed_park_pool();
         warm_credit = 0;
-        disk_estimate = estimate;
+        disk_estimate = in_file;
     }
     // no copy off the card that the writer drops: the check it fails is named, with the backlog behind it, because a
     // park that reaches neither tier is gone and the one line that says so is worth its bytes
@@ -383,7 +384,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     if (to_disk && !disk.takes(disk_estimate, disk_queue_cap())) {
         basalt::log::warn("basalt serve", "conversation cache: the outgoing conversation of %zu tokens (%llu MiB) is "
                           "not written to disk: %llu MiB still wait for the writer, whose queue holds %lld MiB "
-                          "(--conversation-cache-disk-queue-mib)", live.size(), (unsigned long long) (estimate >> 20),
+                          "(--conversation-cache-disk-queue-mib)", live.size(), (unsigned long long) (disk_estimate >> 20),
                           (unsigned long long) (disk.queued_bytes() >> 20),
                           (long long) o.conversation_cache_disk_queue_mib);
         return true;
@@ -399,8 +400,8 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     }
     const size_t need = capture_need();
     // RAM short for the RAM tier: the disk tier takes it, its image held only until the writer has it (pool_park)
-    if (!to_disk && disk_wants && !capture_admit(need, floor) && disk.fits(estimate, disk_queue_cap()) &&
-        disk.takes(estimate, disk_queue_cap()) && capture_admit(need, guard))
+    if (!to_disk && disk_wants && !capture_admit(need, floor) && disk.fits(in_file, disk_queue_cap()) &&
+        disk.takes(in_file, disk_queue_cap()) && capture_admit(need, guard))
         to_disk = true;
     // The outgoing conversation arrives at a full RAM tier: shed the parked conversations that fit least before
     // refusing it. Without this the physical-RAM gate closes on every new park while every old one keeps its
