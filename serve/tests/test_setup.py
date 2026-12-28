@@ -202,6 +202,7 @@ def test_the_size_to_recommend():
         return (entry or {}).get("quant"), recommended
     assert pick(report(R3070)) == pick(report(R3070, ram=128, free=120)) == pick(report(R3070, ram=31, free=28)) == ("UD-IQ4_XS", True)     # never a larger one
     assert pick(report(R3070, ram=15.5, free=13)) == pick(report(R3070), disk=50 * 10**9) == ("UD-IQ1_S", True)
+    assert pick(report(R3070 | {"vram_mib": 12288}, ram=15.5, free=13)) == ("UD-IQ3_XXS", True)
     assert pick(report(R3070, ram=7, free=5)) == ("UD-IQ1_S", False) and pick(report(R3070), disk=10**9) == (None, False)
     assert [table.bits(q) for q in ("UD-IQ1_S", "Q4_0, experts Q8_0", "GSQ-RCO-IQ3_XXS", "MXFP4", "Q8_0", "BF16", "model")] == [1, 4, 3, 4, 8, 99, 99]
     good, slow = {"fit": table.GOOD}, {"fit": table.SLOW}
