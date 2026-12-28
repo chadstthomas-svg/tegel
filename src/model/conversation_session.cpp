@@ -289,7 +289,8 @@ public:
         const WeightPlaces w = c_.weight_places();
         return "kv=" + kv_ + " chunk=" + std::to_string(c_.feed_rows()) + " experts_vram_bytes=" + std::to_string(w.experts_vram) +
                " experts_ram_bytes=" + std::to_string(w.experts_ram) + " experts_file_bytes=" + std::to_string(w.experts_file) +
-               " trunk_host_bytes=" + std::to_string(w.trunk_host) + kHostSamplerLacks;
+               " trunk_host_bytes=" + std::to_string(w.trunk_host) +
+               (c_.two_cards().empty() ? "" : " two_cards=" + c_.two_cards()) + kHostSamplerLacks;
     }
 
 private:

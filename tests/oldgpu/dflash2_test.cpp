@@ -1,6 +1,6 @@
 // tests/oldgpu/dflash2_test.cpp - the block drafter's context from small made-up weights: a forward that brings more rows than the
 // drafter projects at once writes nothing behind its buffer for a tap, and leaves the cells of the same rows given piece by piece.
-// With all taps from this card, and with the first ones from another. On every visible card; exit 77 without one.
+// With all taps from this card, and with the first ones from another. A down matrix is cut only where one product takes its parts. On every visible card; exit 77 without one.
 #include "basalt/kernels/f16_bits.hpp"
 #include "oldgpu/dflash2.hpp"
 
@@ -18,6 +18,7 @@ namespace basalt::oldgpu {
 /// Gives the drafter another buffer for a tap's rows.
 struct Dflash2Test {
     static float* swap_tap(Dflash2& d, float* to) { return std::exchange(d.tmp_, to); }
+    static const Dense::Sum& down(const Dflash2& d) { return d.layers_.front().down; }
 };
 }  // namespace basalt::oldgpu
 
@@ -67,7 +68,7 @@ struct Weights {
             t.bytes.push_back(static_cast<uint8_t>(static_cast<int8_t>(std::clamp(v[i] * 1000.0f, -127.0f, 127.0f))));
         }
     }
-    explicit Weights(int type) {
+    explicit Weights(int type, int ff = kFf) {
         for (int j = 0; j < kTaps; ++j) add("fc." + std::to_string(j) + ".weight", type, E * E);
         for (const char* n : {"hidden_norm.weight", "norm.weight"}) add(n, kF32, E);
         add("selector.hidden.weight", kHalf, E * kRank);
@@ -75,8 +76,8 @@ struct Weights {
         for (int i = 0; i < kLayers; ++i) {
             const std::string b = "blk." + std::to_string(i) + ".";
             add(b + "attn_q.weight", type, E * 512), add(b + "attn_k.weight", type, E * 128), add(b + "attn_v.weight", type, E * 128);
-            add(b + "attn_output.weight", type, 512 * E), add(b + "ffn_down.weight", type, kFf * E);
-            for (const char* n : {"ffn_gate.weight", "ffn_up.weight"}) add(b + n, type, E * kFf);
+            add(b + "attn_output.weight", type, 512 * E), add(b + "ffn_down.weight", type, static_cast<size_t>(ff) * E);
+            for (const char* n : {"ffn_gate.weight", "ffn_up.weight"}) add(b + n, type, static_cast<size_t>(ff) * E);
             for (const char* n : {"attn_conv.weight", "ffn_conv.weight"}) add(b + n, kHalf, E * 64);
             for (const char* n : {"attn_norm.weight", "post_attention_norm.weight"}) add(b + n, kF32, E);
             for (const char* n : {"attn_q_norm.weight", "attn_k_norm.weight"}) add(b + n, kF32, 128);
@@ -167,6 +168,26 @@ void long_forwards(int device, int type, int crossing) {
     cudaFree(spare), cudaFree(mine), cudaStreamDestroy(stream), cudaStreamDestroy(other);
 }
 
+/// A down matrix with room for parts is cut only where the card takes them as one product.
+void down_parts(int device, int type, bool half_cores) {
+    const std::string name = std::string(type == kHalf ? "BF16" : "Q8_0") + (half_cores ? "" : ", a card of the run without FP16 cores") + ": ";
+    constexpr int kWide = 4096;
+    cudaStream_t stream = nullptr;
+    cu(cudaStreamCreate(&stream), "stream");
+    {
+        const Weights w(type, kWide);
+        Dflash2::Setup s = setup(w, device, stream, 0);
+        s.shape.n_ff = kWide, s.half_cores = half_cores;
+        Dflash2 d;
+        std::string err;
+        must(d.open(s, err), name + "open: " + err);
+        const Dense::Sum& down = Dflash2Test::down(d);
+        const bool cut = type != kHalf && half_cores;
+        check(down.parts.size() == (cut ? 2 : 1) && down.one == cut, name + (cut ? "the down matrix goes as one product of two parts" : "the down matrix stays whole"));
+    }
+    cudaStreamDestroy(stream);
+}
+
 }  // namespace
 
 int main() {
@@ -175,8 +196,13 @@ int main() {
     for (int c = 0; c < cards; ++c) {
         cu(cudaSetDevice(c), "card");
         std::printf("card %d\n", c);
+        int major = 0, minor = 0;
+        cu(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, c), "card"), cu(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, c), "card");
         for (const int type : {kHalf, kQ8_0})
             for (const int crossing : {0, 2, kTaps}) long_forwards(c, type, crossing);
+        for (const int type : {kHalf, kQ8_0})
+            for (const bool half_cores : {false, true})
+                if (!half_cores || major >= 8 || (major == 7 && minor >= 5)) down_parts(c, type, half_cores);
     }
     std::printf("oldgpu dflash2: %s\n", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
