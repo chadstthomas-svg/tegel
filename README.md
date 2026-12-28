@@ -46,10 +46,6 @@ has never run on a card.
 
 ### Start
 
-This page describes the next release. The archives of v0.10.0-tegel.1 have no setup and no Python of their own: for them follow
-[the page of that release](https://github.com/inferometer/tegel/blob/v0.10.0-tegel.1/README.md#quickstart), or build this version
-[from source](#build-from-source).
-
 1. Download the archive for your card from the [releases](https://github.com/inferometer/tegel/releases): `gtx16-rtx20-rtx30` or `gtx10`,
    for Linux or Windows.
 2. Unpack it. Python and everything else it needs is inside.
