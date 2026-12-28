@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <initializer_list>
 
 namespace basalt::oldgpu {
 
@@ -23,6 +24,24 @@ int64_t largest_to_fit(int64_t unit, int64_t most, Fits&& fits) {
         (fits(mid * unit) ? yes : no) = mid;
     }
     return yes * unit;
+}
+
+/// A prompt chunk's rows and the parts of the experts' upload ring beside it.
+struct ChunkFit {
+    int rows = 0, parts = 0;   ///< rows 0: none fits
+};
+
+/// The longest chunk of `rows`, or fewer by whole `piece`s, for which `fits(rows, parts)` with the first of `rings` that has one:
+/// a shorter ring only where no chunk fits beside the longer ones. The shortest chunk lends nothing, so the card owns every
+/// part beside it and it may need more than a longer one.
+template <class Fits>
+ChunkFit chunk_to_fit(int rows, int piece, std::initializer_list<int> rings, Fits&& fits) {
+    for (const int parts : rings)
+        for (int n = rows;; n = (n - 1) / piece * piece) {
+            if (fits(n, parts)) return {n, parts};
+            if (n <= piece) break;
+        }
+    return {};
 }
 
 }  // namespace basalt::oldgpu

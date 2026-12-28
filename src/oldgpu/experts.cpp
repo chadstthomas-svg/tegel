@@ -61,6 +61,7 @@ std::vector<ExpertSide::Setup> RoutedExperts::sides_of(const Setup& s) {
         e.device = d, e.reader = s.device, e.helper = !sides.empty();
         // full chunks keep the main card's experts waiting for the layer's other work, so its link runs further ahead
         e.parts = s.full_chunks && cards.size() > 1 && !e.helper ? kLongRing : kRing;
+        if (s.ring > 0 && !e.helper) e.parts = std::min(e.parts, s.ring);
         sides.push_back(e);
     }
     return sides;

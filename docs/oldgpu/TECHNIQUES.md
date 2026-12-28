@@ -41,9 +41,9 @@ The last two are dense: they have no experts.
 | [32 BF16 products on tensor cores](#32-bf16-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
-| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | **COULD** | - | - |
+| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | yes | - | - |
 | [20 K/V in RAM](#20-kv-in-ram-and-in-int8) | yes | yes (f) | **COULD** | - | - | - | - |
-| [20 K/V in INT8](#20-kv-in-ram-and-in-int8) | yes | yes | **COULD** | **COULD** | **COULD** | **COULD** | **COULD** |
+| [20 K/V in INT8](#20-kv-in-ram-and-in-int8) | yes | yes | **COULD** | **COULD** | yes | **COULD** | **COULD** |
 | [21 Park chats in RAM](#21-park-chats-in-ram) | yes | yes | yes | yes | yes | **COULD** | **COULD** |
 | [22 Lookup drafting](#22-lookup-drafting) | yes | yes (g) | yes | yes | **COULD** | yes (h) | yes (h) |
 | [23 Keep and replay recurrent state](#23-keep-and-replay-recurrent-state) | yes | yes | yes | yes | **COULD** | yes | - |
@@ -367,16 +367,19 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **What:** for a long chunk the host took the router's logits, 8 MB a layer at 8,192 rows, and chose every row's experts: softmax over all
   experts in FP64, the highest, their weights. The card had only the shared expert to run meanwhile and then waited: 4.5 ms a layer on an
   RTX 3070, 0.022 ms a token (from a trace). Now a kernel routes the rows, a warp a row, and the host takes ids and weights, 0.5 MB.
-- **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's differ from them by an ulp.
+- **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's may differ from them in the last bits.
   So the kernel settles a row only where that cannot change a float: the scale of the softmax and each chosen weight are rounded for both ends
   of the error and must agree, and no other expert may be close to the last one chosen. A row it does not settle, a few in a million, it
-  marks, and the host routes that one from its logits. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
+  marks, and the host routes that one from its logits. When more than one row in 64 is marked the host takes all logits in one copy. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
 - **When:** feeds in the prompt arithmetic, 256 or 512 experts, every card. Parts of up to 64 tokens and writing keep the host's routing.
 - **Where:** `route_rows_kernel` in `src/models/qwen4exp/backend_ext_kernels.cu`, `route_left()` in the runtime.
 - **Origin:** that the card routes a prompt's rows is Basalt's (`route_kernel`, `src/models/qwen4exp/prefill/kernels_body_moe.inc`,
   Basalt-Ampere 4aaccf2ab), in FP32 there; written new for the host's bits.
-- **Measured,** 35B-A3B UD-IQ4_XS, 8,192 tokens, RTX 2070: experts stage 0.163 to 0.146 ms a token, the read 1,912 to 1,978 tok/s
-  (3 arms each).
+- **Measured,** 35B-A3B UD-IQ4_XS, 8,192 tokens, cold processes. RTX 2070: experts stage 0.163 to 0.146 ms a token, the read 1,912 to
+  1,978 tok/s (3 arms each). GTX 1080 with a Ryzen 5 2600, together with the two commits before (which gave 0.75 %): 1,040 to 1,108
+  tok/s (+6.5 %, 3 and 4 arms), experts stage 0.263 to 0.216. The slower the CPU, the more: its routing was what the card waited for.
+- **Checked:** the card's FP64 exponential against the C library's over 10^7 arguments (the kernel test fails above two ulp; the margins
+  allow seven). The stage report counts the rows left to the host.
 
 ### 27 Ask for several cache cells before the first is used
 - **What:** a kernel that walks a K/V cache reads the cells of its next step into registers before it computes with those of this step. A warp
@@ -420,16 +423,21 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 ### 19 K/V that grows with the chat
 - **What:** K/V takes VRAM as the chat grows. Until then experts use that room.
 - **When:** a large `--max-context`, and experts missing on the card. A dense model has no expert places to give back.
-- **Where:** `core::PooledKv`, `core::KvReservoir`, used in Qwen4's runtime only.
+- **Where:** `src/oldgpu/growing_kv.*` over `core::PooledKv` and `core::KvReservoir`; Qwen4's runtime calls it itself, a model with
+  `RoutedExperts` sets `Setup::kv` and asks `hold_kv()` before each feed. The caches' row format is the model's.
 - **Measured:** Qwen4, context 131,072: GTX 1080 Ti 3,296 to 5,043 experts at the start, 49.6 to 51.6 tok/s. Two cards 91.9 and 93.0 to 95.2 and 95.6
   tok/s (79fe2b438, 6629b6519). Same bits.
+- **Measured, Inkling:** context 131,072, GTX 1080: 263 to 1,154 experts at the start, 14.9 to 24.6 tok/s after 300 tokens, 12.4 to 19.0 after
+  32,000 (ec3e3d813, b7956fb2a, one run each). Same bits.
+- **A long chunk's lent places (5)** lie before those the K/V can take. Where the full K/V leaves too few, Inkling reads shorter chunks.
 - **Gap, NemoChonk:** 9,248 bytes a token, 350 expert places at 128K. About 5 % in writing there (calculated).
 
 ### 20 K/V in RAM and in INT8
 - **K/V in RAM:** pays only where attention reads a few chosen blocks of the past: Qwen4, Flash-Next, NemoChonk. Full attention reads every cell for
   every token, over the link. Code: `src/models/qwen4exp/oldgpu_history.*`, `--kv-resident`. GTX 1080 with 120,000 tokens in use: 39.9 to 42.3 tok/s,
   but 45.4 to 44.3 at 4,000. Same bits.
-- **K/V in INT8:** half the room. It changes the output and needs a KL comparison.
+- **K/V in INT8:** half the room. It changes the output and needs a KL comparison. Inkling: `src/models/inkling2/oldgpu/cells.cuh`, the kernels
+  take the format as a template argument ([INKLING2.md](INKLING2.md#kv)).
 
 ### 21 Park chats in RAM
 - **What:** another chat comes, and the first one's K/V and state wait in RAM. Its next turn reads only the new text.

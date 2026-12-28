@@ -8,6 +8,7 @@
 #include "basalt/core/spin_wait.hpp"
 #include "oldgpu/attend.hpp"
 #include "oldgpu/chunk_buffers.hpp"
+#include "oldgpu/fit.hpp"
 #include "oldgpu/growing_kv.hpp"
 #include "oldgpu/routing.hpp"
 
@@ -314,22 +315,27 @@ bool Stage::open(const Setup& s, std::string& err) {
     e.later_bytes = state_bytes_;   // the server's own copy of the state, which a checkpoint leaves by
     if (!experts_setup(e, err)) return false;
     if (!kv_.empty()) e.kv = &kv_, e.kv_pool = &kv_pool_, e.kv_positions = kv_positions_;
-    // Beside the K/V of the whole context the stage needs rows of its own for a piece, and a long chunk's in places the
-    // experts lend. The most rows that fit; the count leaves out what the driver rounds each of the tier's allocations up to.
+    // Beside the K/V of the whole context the stage needs rows of its own for a piece, a long chunk's in places the experts
+    // lend, and the upload ring. The count leaves out what the driver rounds each of the tier's allocations up to.
     constexpr uint64_t kRounding = 16 * backend::WeightMemory::kPage;
     size_t room = 0, all = 0;
     if (!good(cudaMemGetInfo(&room, &all), "free memory", err)) return false;
     const int own = std::min(kPiece, s_.chunk);
-    const auto needs = [&](int rows) {
-        e.max_rows = rows, e.own_rows = own, e.lent_bytes = rows > own ? chunk_rows(nullptr, rows).bytes : 0, e.full_chunks = s.context > rows;
+    const auto needs = [&](int rows, int parts) {
+        e.ring = parts, e.max_rows = rows, e.own_rows = own, e.lent_bytes = rows > own ? chunk_rows(nullptr, rows).bytes : 0, e.full_chunks = s.context > rows;
         return chunk_rows(nullptr, own).bytes + backend::WeightMemory::kBlock + RoutedExperts::bytes(e, 0) + e.later_bytes + kv_.growth(kv_positions_) + kRounding + s.keep_free;
     };
-    while (s_.chunk > own && needs(s_.chunk) > room) s_.chunk = (s_.chunk - 1) / kPiece * kPiece;
-    if (const uint64_t need = needs(s_.chunk); need > room) {
+    constexpr int kLeast = RoutedExperts::kRing / 2;
+    const basalt::oldgpu::ChunkFit fit =
+        basalt::oldgpu::chunk_to_fit(s_.chunk, kPiece, {RoutedExperts::kLongRing, RoutedExperts::kRing, kLeast}, [&](int rows, int parts) { return needs(rows, parts) <= room; });
+    if (fit.rows > 0) s_.chunk = fit.rows;
+    if (const uint64_t need = fit.rows > 0 ? needs(fit.rows, fit.parts) : needs(own, kLeast); need > room) {
         const uint64_t past = need - room, grown = kv_.growth(kv_positions_), cell = std::max<uint64_t>(1, kv_.position_bytes());
         const int64_t fits = grown > past ? static_cast<int64_t>((grown - past) / cell / basalt::oldgpu::kKvStep) * basalt::oldgpu::kKvStep : 0;
+        const bool int8 = s.kv == Kv::Fp16 && grown - grown * kv_cell_bytes(Kv::Int8, 1) / kv_cell_bytes(Kv::Fp16, 1) >= past;
         return err = "card " + std::to_string(s.device) + " lacks " + std::to_string((past + (1u << 20) - 1) >> 20) + " MiB for the K/V of " + std::to_string(s.context) + " tokens (" +
-                     std::to_string(most_kv_bytes() >> 20) + " MiB)" + (fits > 0 ? ": --max-context " + std::to_string(fits) + " fits" : ""), false;
+                     std::to_string(most_kv_bytes() >> 20) + " MiB)" + (fits > 0 ? ": --max-context " + std::to_string(fits) + " fits" : "") +
+                     (int8 ? std::string(fits > 0 ? ", and" : ":") + " --kv int8 fits " + std::to_string(s.context) : ""), false;
     }
     lends_ = s_.chunk > own;
     if (!take(own_rows_, chunk_rows(nullptr, own).bytes, "the chunk's buffers", err)) return false;

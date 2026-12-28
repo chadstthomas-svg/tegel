@@ -214,6 +214,9 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         if (t->chunk() < s.chunk)
             basalt::log::info("basalt inkling2", "card %d: a prompt is read %d tokens at a time, not %d, beside the K/V of %lld tokens", t->device(), t->chunk(), s.chunk,
                               static_cast<long long>(context_));
+        if (const int ring = experts.sides().front()->ring(), usual = way == Way::Helper ? RoutedExperts::kLongRing : RoutedExperts::kRing; ring < usual && context_ > t->chunk())
+            basalt::log::info("basalt inkling2", "card %d: its upload ring has %d parts, not %d, beside the K/V of %lld tokens: %lld experts have a place", t->device(), ring, usual,
+                              static_cast<long long>(context_), static_cast<long long>(experts.slots()));
     }
     if (way == Way::Helper)
         for (const auto& side : first_->experts().sides())
