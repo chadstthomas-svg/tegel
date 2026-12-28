@@ -5,6 +5,10 @@ Fork-owned port of the shared ZHA hierarchical attention from **Basalt-Ada**
 MIT License, Copyright (c) 2026 Jesús Gulfo; donor files `include/basalt/kernels/zha.hpp`,
 `src/kernels/cuda/zha.cu`, `tests/kernels/zha_test.cpp`). See `THIRD_PARTY_LICENSES`.
 
+The idea came from elsewhere: CrownedSilverFox's ZHA index (arXiv 2610.42112) for Inkling 2's full-attention layers in
+PolyStrata ([#336](https://github.com/simplexai-labs/PolyStrata/pull/336), 25 Nov 2026), a month before Basalt-Ada's. No
+code of it is used here.
+
 This is an **approximate, output-changing, explicit opt-in** attention/KV mode. ZHA has **no
 measured model-quality or speed result** here: only synthetic kernel implementation tests were run.
 Do not describe it as lossless and do not use it for quality-gated baselines.
