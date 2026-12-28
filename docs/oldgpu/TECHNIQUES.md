@@ -41,9 +41,9 @@ The last two are dense: they have no experts.
 | [32 BF16 products on tensor cores](#32-bf16-products-on-tensor-cores) (RTX) | yes | **COULD** | - | - | - | - | - |
 | [17 Short list of logits from the card](#17-short-list-of-logits-from-the-card) | yes | yes | yes | yes | **COULD** | **COULD** (e) | **COULD** (e) |
 | [18 Routes written straight to host memory](#18-routes-written-straight-to-host-memory) | yes | yes | **COULD** | **COULD** | yes | - | - |
-| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | **COULD** | - | - |
+| [19 K/V that grows with the chat](#19-kv-that-grows-with-the-chat) | yes | yes | **COULD** | **COULD** | yes | - | - |
 | [20 K/V in RAM](#20-kv-in-ram-and-in-int8) | yes | yes (f) | **COULD** | - | - | - | - |
-| [20 K/V in INT8](#20-kv-in-ram-and-in-int8) | yes | yes | **COULD** | **COULD** | **COULD** | **COULD** | **COULD** |
+| [20 K/V in INT8](#20-kv-in-ram-and-in-int8) | yes | yes | **COULD** | **COULD** | yes | **COULD** | **COULD** |
 | [21 Park chats in RAM](#21-park-chats-in-ram) | yes | yes | yes | yes | yes | **COULD** | **COULD** |
 | [22 Lookup drafting](#22-lookup-drafting) | yes | yes (g) | yes | yes | **COULD** | yes (h) | yes (h) |
 | [23 Keep and replay recurrent state](#23-keep-and-replay-recurrent-state) | yes | yes | yes | yes | **COULD** | yes | - |
@@ -130,6 +130,13 @@ VRAM?
 - **Limit:** the links count with their speed at the start. Where they bring less, the share is not the best one: NemoChonk's first 601
   tokens after a start read 2.6 % slower than at 214b5977c (1,203 against 1,172 ms, RTX 3070 with an RTX 2070 SUPER, 8b0b0b82f), other prompts of
   300 to 8,000 tokens between 2.1 % faster and 0.7 % slower.
+- **Experts the tier wants,** Qwen4: an expert that is off the card and hot enough for the tier was always left to the link, since it has to
+  cross it anyway, and the layer waited for it. After a long read the places lent to its chunks (5) are empty, so on two cards, where little
+  else is off the card, the link brought 280 to 713 experts in each turn while the CPU had 34 to 600. Now the CPU is offered those experts
+  like the others, and what it computes goes into the tier after the chunk (`admit_later()`). Turns of 167 / 392 / 556 new tokens in a kept chat of
+  14,000, RTX 3070 with RTX 2070 SUPER: 406 / 368 / 439 ms before, 318 / 339 / 411 after; RTX 3070 alone 376 / 452 / 528 and 366 / 446 / 523
+  (old, new, new, old; medians of four; same texts; the 16 tokens written after a turn take as long as before). Flash-Next tried the like
+  on a split without gain (see "Tried, no gain"): its CPU is no faster than its two links.
 - **By hand:** `--prefill-cpu-share`.
 - **Output:** same bits; the CPU does the card's integer arithmetic.
 - **Beside a helper** (10): in Qwen4's runtime the CPU's part is chosen first, by what both links bring together, and the two cards divide the rest.
@@ -139,6 +146,15 @@ VRAM?
 ### 3 CPU and link share a token's misses
 For each layer of a written token, the CPU computes some missing experts and the link brings the others, so that both end together. It times itself.
 Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtime. Same bits.
+- **A way back:** the CPU is timed only when it computes. A layer whose misses all go to the card gives it one again after 8 windows or more
+  (`again()`, the rule of `HostShare`), so that a busy spell cannot keep it out. In the host test it has its part back within 300 windows of a spell in
+  which it was 8 times as slow; a CPU that stays so slow costs a layer under 0.6 %.
+- **Measured** (1152eab10 against 383574e71): Qwen4, RTX 3070, replies of 1,000 tokens after a prompt of 45, the CPU kept busy for 4 s at the start of
+  one: no speed gained. That reply 71.6 against 70.9 tok/s, the three after it 91.2, 91.9, 92.2 against 90.9, 91.3, 92.2; one start a side, a second pair
+  was disturbed by other work. The layers' misses vary, and one with many had the CPU timed again without this rule too. The rule is there for the
+  layer that never has many.
+- **Tried:** one slow sample counts as twice the usual at most, in place of four times (6dc77c437, two starts a side). The missed experts then leave a
+  busy CPU later: the reply with the busy spell was written 3.3 % slower, those after it as before.
 
 ### 4 Read ahead over the link
 - **What:** while a layer's attention or recurrence runs, the link already brings the experts it will most likely use.
@@ -176,6 +192,7 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk and Qwen4 (one card) read 8,192 rows, Flash-Next 4,096, 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
 - **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes.
+- **Not done:** the sizes are constants. No flag sets them (`--prefill` has no effect here), and `tegel tune` does not try others.
 
 ### 7 Expert swaps and a start profile
 - **What:** `core::ExpertHeat` counts uses, and hot experts replace cold ones. A profile in `data/profiles` says which start on the card.
@@ -247,6 +264,9 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   context 262,144, both without the wait at checkpoints: a cold 60,000 tokens read in 29.2 against 36.0 s, but a turn of 285 new tokens and 300 written took 3.5 to 6.6 % longer
   (hits 66.8 against 70.7 %), and still 0.8 to 2.4 % longer at 24 blocks (83de5c715 against 7cbfffeb7). Who mostly reads long prompts sets
   the cut by hand: `--gpu-share 18,10`.
+- **Room for what grows:** `CutLayer::grows` is the K/V of the whole context, `CutCard::keeps` a card's buffers and reserve. Cuts that leave both
+  cards that room go first. Without it Flash-Next at `--max-context 262144` was cut at 32 of 48 layers, the RTX 3070's K/V took slightly more
+  than its experts' places, was set aside whole at the start, and the card held no expert. Tegel's own.
 - **Gaps:** NemoChonk's helper has no cut. The 27B is left: on two 8 GB cards memory leaves one or two cuts to choose from.
   Muse is left: under 4 % (calculated).
 
@@ -266,6 +286,16 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
   which is two passes; the 35B-A3B now takes 8 bits for all of them, the hyper-connections and the n-gram embedding included. One product of
   8192 x 2048 Q5_K values with 512 rows, RTX 2070 SUPER: 1,140 us with 16 bits, 740 us with 8; a read of the hyper-connections 848 and 717 us.
   Flash-Next keeps 16 bits until its own outputs are measured with 8 (`shape::dense_rows_8bit`).
+  RTX 20 turns a block's integer sum into a float by a subtraction in place of a conversion, whose units are few there. Same bits. 4096 x 4096 values
+  with 512 rows in 8 bits, RTX 2070 SUPER: Q3_K 0.744 to 0.584 ms, IQ4_XS 0.506 to 0.433, IQ3_S 0.588 to 0.538, Q4_K 0.542 to 0.517. RTX 30
+  gains nothing by it and keeps the conversion.
+  A tile is told by a constant whether its codes have 16 bits: from the second pointer alone the compiler kept code for both. Same bits. The same
+  products with 16 bits, before both changes and after: RTX 2070 SUPER, 22 types, 7 to 19 % less time (Q3_K 1.171 to 1.006 ms, IQ4_XS 0.866 to 0.704);
+  RTX 3070 11 to 16 % for the six types with a scale per 16 weights (Q3_K 0.633 to 0.534), level for the others.
+  A GTX 16 card's tile is alone on its SM (a tile's shared memory is over half of an sm_75 SM's) and is compiled for that: a thread then has
+  the registers for its 64 sums, where the bound for two tiles left it 128 and put 36 to 48 values on the stack. Same bits. Measured on an RTX
+  2070 SUPER made to take the GTX 16 kernels, not on a GTX 16 card: 4096 x 4096 values with 512 rows in 8 bits, two rounds, Q4_K 1.255-1.284 to
+  0.953-0.975 ms, Q5_K 1.263-1.291 to 0.980-0.981, IQ4_XS 0.980-0.998 to 0.867-0.896, Q8_0 1.006-1.025 to 0.900-0.918; with 16 bits 1 to 7 % less.
 - **Where:** `src/prefill/mmq`, through `Dense` and `RowExperts`. [Tensor types](TENSOR_TYPES.md) lists what is covered.
 - **Output:** changes it. It needs a KL comparison for each model. The model's `reading()` decides by the length of the feed alone, so that chunks,
   cards and placement do not change the bits.
@@ -273,6 +303,11 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 ### 14 Prompt attention on tensor cores
 FP16 attention for long feeds on RTX cards. With a GTX card in the run every card uses FP32, for equal bits. Changes the output, as 13 does.
 Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their own.
+
+Qwen4's index of block keys is appended for a whole chunk at once: one block of threads pools each block of cells that
+ends in the chunk, with the sums in the order of the appends one by one, so the bits are the same. An 8,192-token read
+on an RTX 3070 spends 0.055 ms a token in attention where it spent 0.065. The idea is Basalt's (its prompt path appends a
+chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are written new. Code: `backend_ext_qsa_select.cu`.
 
 ### 15 One read of the weights for a few rows
 - **What:** two to four rows of a draft window, or a short turn, are multiplied in one pass over the weights.
@@ -302,6 +337,13 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
   `src/kernels/cuda/gdn_prompt.cu` for newer cards, here with FP16 products of 8 values a step, which RTX 20 has.
 - **Measured:** the 35B-A3B's GDN of 512 rows, kernels alone: RTX 2070 SUPER 2,795 to 2,493 us, RTX 3070 1,807 to 1,459 us; against
   the row form 2.9e-4 of the output's rms. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md).
+- **Convolution inside:** the convolution over a channel's last four rows and the norm of the q and k rows were passes of their own
+  over the projections, each bound by the card's memory traffic (365 us for reading and writing 2 x 67 MB of 2,048 rows on an RTX 3070).
+  The chunk's kernels now convolve what they read: the first kernel q and k, which it also normalizes, the second the values. The idea
+  is Basalt's (`gdn_prepare_kernel` and `gdn_chunk_kernel` convolve their inputs, Basalt-Ampere 4aaccf2ab); written new with the
+  arithmetic of the kernels it replaces, so the bits are the same. Measured, RTX 3070, 8,192 tokens, synced stages: GDN 0.058 to
+  0.052 ms a token, the read 3,241 to 3,279 and 3,304 tok/s. The row form of GTX cards keeps its passes: it reads the projections
+  while it writes its output, so there is no second buffer for convolved rows.
 - **Gap:** Flash-Next has the kernels (3 value heads a key head are tested) and keeps the row form until its outputs are measured.
   NemoChonk's and 27B's recurrences have other forms.
 
@@ -315,6 +357,11 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
 - **Measured:** a read of 512 rows, kernels alone, RTX 2070 SUPER: 722 us with 8-bit rows, 475 us; against FP32 the error is 5.7e-4
   of the rms, 1.3e-2 with 8-bit rows. Outputs: [qwen4-35b-a3b.md](../precision/qwen4-35b-a3b.md), the only step that brought them
   closer to the reference.
+- **The norm before them:** the kernel that takes the pending write, norms the streams and rounds them had a block for each
+  stream of a row and passed the values through shared memory. In the prompt arithmetic a block now has a row's four streams
+  (1,024 threads, as the read of Basalt's prompt path has, `hc_read_kernel` at Basalt-Ampere 4aaccf2ab; written new) and a thread
+  keeps its eight values in registers. The sums are added in the old order, so the bits are the same, on every card. Measured, RTX
+  3070, 8,192 tokens, synced stages: hyper-connections 0.057 to 0.051 ms a token.
 - **Tried:** the codes exact in FP16 with their scales on the FP32 sums: 553 us, error 4.2e-4. The card's fast exponential in the gate:
   no gain.
 - **Gap:** Flash-Next keeps the integer products until its outputs are measured.
@@ -337,11 +384,45 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
 - **What:** the card finds the highest logits. The host copies and searches these, not the whole vocabulary.
 - **Where:** `src/oldgpu/top_logits.*`; the model implements `likeliest()` and `shortlist()`.
 - **Measured:** Qwen4 on a GTX 1080, sampled: 34.5 to 39.1 tok/s, with a faster routing step in the same change (b585fd4a2). Same picks.
+- **Why the host draws:** a draw on the card would save next to nothing. The next token needs the host anyway: its embedding and n-gram rows
+  lie in RAM, and the grammar and the lookup drafts read it. RTX 3070, Qwen4's 248,320 tokens, us from the logits to the token (medians):
+
+  | Greedy, found on the card | Sampled with top-k 20 | Of it the host's draw | Sampled from all logits |
+  |---:|---:|---:|---:|
+  | 16 | 43 | 2 | 250 |
+
+  With a one-token window of 11 ms, all of a sampled pick is 0.4 %, so a draw on the card could save less than that. It has no setting.
+- **Grammars and tool calls:** the server draws without the mask and checks the token. Only a refused token is drawn again, from all logits with the
+  mask (1.2 ms): 38 times in 126,307 windows of our test logs. A mask on the card, or a longer list, is not worth its code.
 - **Nemotron** has it since b8df38217. On one card it alone changes little: RTX 3070 600 tokens at 98.6 to 100.0 tok/s, GTX 1080 58.2 to 58.4.
 
 ### 18 Routes written straight to host memory
 The router's kernel writes its choice into page-locked memory, and no copy waits in the queue. A small gain: Qwen4 on a GTX 1080 0.8 to 1.5 %
 (0bd9727e0). Same bits. Code: Qwen4's runtime, `route()` of Inkling.
+
+### 33 A prompt's rows routed on the card
+- **What:** for a long chunk the host took the router's logits, 8 MB a layer at 8,192 rows, and chose every row's experts: softmax over all
+  experts in FP64, the highest, their weights. The card had only the shared expert to run meanwhile and then waited: 4.5 ms a layer on an
+  RTX 3070, 0.022 ms a token (from a trace). Now a kernel routes the rows, a warp a row, and the host takes ids and weights, 0.5 MB.
+- **Same bits:** the result is the host's `router_topk_rows()`, whose exponentials are the C library's; the card's may differ from them in the last bits.
+  So the kernel settles a row only where that cannot change a float: the scale of the softmax and each chosen weight are rounded for both ends
+  of the error and must agree, and no other expert may be close to the last one chosen. A row it does not settle (one in 1,850 in a 969-token chat, measured; mostly a ninth expert near the eighth, inferred) it
+  marks, and the host routes that one from its logits. The kernel puts a marked row's logits behind the routes (room for one row in 64), so they come in the routes' copy and the host copies nothing more; beyond that room it takes all logits in one copy. The kernel test compares 6,000 rows, with equal and nearly equal scores among them.
+- **When:** feeds in the prompt arithmetic, 256 or 512 experts, every card. Parts of up to 64 tokens and writing keep the host's routing.
+- **Where:** `route_rows_kernel` in `src/models/qwen4exp/backend_ext_kernels.cu`, `route_left()` in the runtime.
+- **Origin:** that the card routes a prompt's rows is Basalt's (`route_kernel`, `src/models/qwen4exp/prefill/kernels_body_moe.inc`,
+  Basalt-Ampere 4aaccf2ab), in FP32 there; written new for the host's bits.
+- **Measured,** 35B-A3B UD-IQ4_XS, cold processes, the same build without and with it, read in tok/s at 8,192 and at 16,000 tokens.
+  RTX 3070 with a Ryzen 5 3600XT: 3,538 to 3,846 (+8.7 %) and 3,369 to 3,670 (+9.0 %). With an RTX 2070 SUPER beside it, layers split: 3,909 to 4,369 and
+  4,191 to 4,471 (+6.7 %). GTX 1080 with a Ryzen 5 2600: 1,102 to 1,140 (+3.5 %) and 1,041 to 1,074 (+3.2 %). RTX 2070 with a
+  Ryzen 7 5800X: 2,156 to 2,160 and 1,961 to 1,980, inside the run-to-run spread of 1 %: no gain there and no loss. Two to four arms each.
+  What decides is what the card waited for: the host's routing of a chunk, against what else the card had to do meanwhile.
+- **A fault it had, and its test:** the first form had a warp shuffle behind `||`; a lane whose own rounding check had failed skipped it,
+  and on cards from sm_70 on the others then wait for ever: a prompt stood still about once in a few 10^7 weights (found by the 16-bit
+  activations' gate on an RTX 2070). The kernel test now makes one lane decide alone in every row (`lone_lane`), which stops the test at
+  once if a shuffle behind it is not taken by all lanes; with the fault put back it does stop.
+- **Checked:** the card's FP64 exponential against the C library's over 10^7 arguments (the kernel test fails above two ulp; the margins
+  allow seven). The stage report counts the rows left to the host.
 
 ### 27 Ask for several cache cells before the first is used
 - **What:** a kernel that walks a K/V cache reads the cells of its next step into registers before it computes with those of this step. A warp
@@ -385,16 +466,21 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 ### 19 K/V that grows with the chat
 - **What:** K/V takes VRAM as the chat grows. Until then experts use that room.
 - **When:** a large `--max-context`, and experts missing on the card. A dense model has no expert places to give back.
-- **Where:** `core::PooledKv`, `core::KvReservoir`, used in Qwen4's runtime only.
+- **Where:** `src/oldgpu/growing_kv.*` over `core::PooledKv` and `core::KvReservoir`; Qwen4's runtime calls it itself, a model with
+  `RoutedExperts` sets `Setup::kv` and asks `hold_kv()` before each feed. The caches' row format is the model's.
 - **Measured:** Qwen4, context 131,072: GTX 1080 Ti 3,296 to 5,043 experts at the start, 49.6 to 51.6 tok/s. Two cards 91.9 and 93.0 to 95.2 and 95.6
   tok/s (79fe2b438, 6629b6519). Same bits.
+- **Measured, Inkling:** context 131,072, GTX 1080: 263 to 1,154 experts at the start, 14.9 to 24.6 tok/s after 300 tokens, 12.4 to 19.0 after
+  32,000 (ec3e3d813, b7956fb2a, one run each). Same bits.
+- **A long chunk's lent places (5)** lie before those the K/V can take. Where the full K/V leaves too few, Inkling reads shorter chunks.
 - **Gap, NemoChonk:** 9,248 bytes a token, 350 expert places at 128K. About 5 % in writing there (calculated).
 
 ### 20 K/V in RAM and in INT8
 - **K/V in RAM:** pays only where attention reads a few chosen blocks of the past: Qwen4, Flash-Next, NemoChonk. Full attention reads every cell for
   every token, over the link. Code: `src/models/qwen4exp/oldgpu_history.*`, `--kv-resident`. GTX 1080 with 120,000 tokens in use: 39.9 to 42.3 tok/s,
   but 45.4 to 44.3 at 4,000. Same bits.
-- **K/V in INT8:** half the room. It changes the output and needs a KL comparison.
+- **K/V in INT8:** half the room. It changes the output and needs a KL comparison. Inkling: `src/models/inkling2/oldgpu/cells.cuh`, the kernels
+  take the format as a template argument. It costs that model accuracy measurably, so FP16 stays its default ([INKLING2.md](INKLING2.md#kv)).
 
 ### 21 Park chats in RAM
 - **What:** another chat comes, and the first one's K/V and state wait in RAM. Its next turn reads only the new text.
@@ -462,6 +548,10 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **Gaps:** a pack with a drafter is refused for Flash-Next. NemoChonk's release has a draft block, its GGUF does not. Inkling's drafter runs only on
   newer cards; on one 8 GB card a loss is calculated. Nemotron's pack has none.
 - **Part of the output matrix:** a draft needs only frequent tokens. 27B reads the first 65,536 rows, Qwen4 a list. Muse's drafter reads all 202,048.
+  Qwen4's list of 24,000 tokens is joined by the last 4,096 tokens of the chat. Measured on ten written agent turns (questions made up around
+  files of this repository, at least one tool result made up too; not real sessions), 1,418 tokens where a draft was possible: 7.3 % lie outside the list,
+  the chat's own tokens bring back two thirds of those, 2.3 % could not be drafted. Those were nearly all in two long explanations, and most of
+  them are ordinary words with ids below 80,000. Reading the whole matrix gains about 2 % at most before its cost (calculated): not built.
 - **A block drafter for Qwen4 (DFlash 2):** `--mtp FILE` also takes a block drafter as a pack of its own (0.42 GB; 224 MiB on the card with the
   head, its selector's codebooks stay in RAM). Code: `src/oldgpu/dflash2.*` (shared with Muse), `oldgpu_block_pack.*` and `block_*` in Qwen4's runtime.
   The text is plain decode's. RTX 2070 SUPER alone, UD-IQ4_XS, prompts of 2,078 to 2,244 tokens, 256 written, two starts a side in the order A B B A
@@ -549,6 +639,9 @@ it. The CPU's experts in 3 use AVX2 at most.
 | NemoChonk's split cut by the cards' measured rates (11) | 27 of 44 blocks on the RTX 3070: cold 60,000 tokens read 19 % sooner, a turn of 285 new tokens 3.5 to 6.6 % later (83de5c715) | the card with more layers holds a smaller part of their experts, and writing misses more |
 | NemoChonk's prompt recurrence with 8 or 16 threads for a state row in place of 4 | alone, 2,048 rows: RTX 3070 4.20 ms, 2.82 with 8 and 3.43 with 16; RTX 2070 SUPER 4.10, 3.81 and 4.84. In the engine with 8, RTX 3070 with RTX 2070 SUPER, two runs each: split at 262,144, cold 12,000 tokens read in 9.96 against 9.89 s and 60,000 in 36.15 against 35.99 s; helper at 175,000, cold 16,000 in 14.28 against 14.37 s (763daa5a9 against 724ef32f0) | not traced. In a long chunk the recurrence runs beside the next piece's products (16); the sums change order, so a prompt's last bits would change |
 | 16 rows in one pass of a window kernel | slower on RTX 20 and RTX 30 | not traced |
+| Qwen4's GDN projections (Q5_K, 8,192 and 4,096 outputs) as FP16 products on weights dequantized once a piece, as Basalt's prompt path does, on the 128 x 128 kernel of `backend_ext_wide_gemm.*` (RTX 3070, 8,192 tokens) | GDN 0.075 against 0.058 ms a token, the read 3,090 against 3,220 tok/s, two runs | the integer products on 8-bit rows are the faster ones: 1,204 + 632 us for 2,048 rows against 2 x 929 + 929 us; Basalt's own FP16 products take 0.037 ms a token for the two matrices, ours 0.027 |
+| A window's FP32 product in tiles of 8 weight rows and 8 activation rows, the weights decoded once into shared memory | 8 rows, 4096 x 4096 IQ3_S, RTX 3070: 0.083 against 0.062 ms; Q3_K 0.089 against 0.045 (kernel bench, not merged) | likely: every FP32 weight is written to shared memory and read back |
+| A prompt tile's next activations (and, for Q8_0, Q4_K, Q5_K and IQ4_XS, its next weights) read into registers before the dots of the tile it has, so that the card's memory answers while they run | same bits (22 formats, every launch of prefill_mmq_tiles_test). 4096 x 4096 with 512 rows, 8 bits, ms without and with: RTX 2070 SUPER Q8_0 0.449-0.456 / 0.460, Q4_K 0.498-0.505 / 0.537, Q5_K 0.534-0.545 / 0.541, IQ4_XS 0.422-0.437 / 0.435; RTX 3070 Q8_0 0.269-0.281 / 0.305-0.321, Q4_K 0.291-0.314 / 0.288-0.310, Q5_K 0.305-0.316 / 0.311-0.325, IQ4_XS 0.261-0.278 / 0.260-0.272; GTX 1080 (activations only, 16 experts of 1280 x 2560, 256 rows) Q8_0 1,799 / 1,830-1,841 us, Q4_0 1,738-1,796 / 1,782-1,798. The GTX 16 kernels on an RTX 2070 SUPER, activations only: Q8_0 0.887-0.905 / 0.852-0.868, IQ4_XS 0.874-0.888 / 0.845-0.854, Q4_K 0.968-0.977 / 0.930-0.948, Q5_K 0.973-0.997 / 0.962-0.972: 2 to 4 %, not taken | the tiles of a launch run with the activation tile varying fastest, so the blocks that run together read few weight tiles and one column block: the card's cache answers, there is no wait to hide, and the held values cost registers. A model kernel that walked the weight tiles first had gained 25 % (RTX 2070 SUPER) and 14 % (RTX 3070) and misled. On a GTX 1080 a tile loaded once is no faster than one loaded every step |
 | Qwen4's GDN recurrence on a second stream beside the gate's product (prompt pieces of 512 rows) | same bits; RTX 2070 SUPER 2,915 -> 3,091 us a piece, RTX 3070 1,851 -> 1,978 us | likely: the recurrence's few warps lose their turns to the product's on the same SM |
 | A tile of 128 x 128 for the FP16 tensor-core product (`weights_mma_kernel`), rows in cache-sized groups | same bits; 8192 x 2048 with 512 rows: RTX 2070 SUPER nothing beyond its drift (815 to 882 us), RTX 3070 608 -> 547 us but 256 x 8192 346 -> 1,500 us | not traced |
 | Qwen4's hyper-connection products as cuBLAS FP16 GEMMs on RTX 20 | 8,192 tokens: 0.540 against 0.541 ms a token; KLD -0.0015 ± 0.0007 against 16-bit rows | the FP32 to FP16 copy of the rows (43 us) and a dequantized copy for each read ate what cuBLAS won (74 + 114 us against 162 + 186); its sums depend on the row count; the own kernels of 31 came of it |

@@ -33,6 +33,16 @@ int main() {
     check(cut(moe, {160.0, 1.35, 1e9}, {160.0, 1.0, 1e9}, 1), 23, "quick links leave it to the speeds");
     check(cut(dense, {100.0, 3.0}, {100.0, 1.0}, 1), 30, "a dense model goes by speed");
     check(cut(dense, {25.0, 3.0}, {100.0, 1.0}, 1), 25, "a dense model goes by speed as far as it fits");
+    {
+        std::vector<CutLayer> grows = moe;   // every fourth layer attends
+        for (size_t l = 3; l < grows.size(); l += 4) grows[l].grows = 14.0;
+        CutCard quick{160.0, 1.35}, other{160.0, 1.0};
+        check(cut(grows, quick, other, 1), 23, "what grows fits beside the experts' places: the cut stays");
+        quick.keeps = other.keeps = 70.0;   // 90 bytes left: 20 layers with five that grow, on either card
+        check(cut(grows, quick, other, 1), 20, "a card keeps the room for what grows");
+        quick.keeps = other.keeps = 120.0;
+        check(cut(grows, quick, other, 1), 23, "no cut has that room: the rule without it");
+    }
     const basalt::core::LayerCut slow = basalt::core::layer_cut(moe, {160.0, 9.0, 10.0}, {160.0, 9.0, 7.0}, 1, 40);
     check(slow.uploading > slow.computing, 1, "slow links set the pace");
     const basalt::core::LayerCut quick = basalt::core::layer_cut(moe, {160.0, 1.35, 1e9}, {160.0, 1.0, 1e9}, 1, 40);
@@ -104,7 +114,10 @@ int main() {
             const basalt::core::CutCard slow{1000.0, 1.0 / 1.01, 100.0}, fast{1000.0, 1.0, 100.0};
             check(basalt::core::layer_cut(all, slow, fast, 1, 40).first, 20, "the least time");
             check(basalt::core::layer_cut(all, slow, fast, 1, 40, 0.02).first, 20, "no neighbour within 2 %");
-            check(basalt::core::layer_cut(all, slow, fast, 1, 40, 0.06).first, 21, "the neighbour within 6 % is taken, the next is not");
+            const basalt::core::LayerCut near = basalt::core::layer_cut(all, slow, fast, 1, 40, 0.06);
+            check(near.first, 21, "the neighbour within 6 % is taken, the next is not");
+            check(near.other == 20 && near.other_pace < near.pace, 1, "and the quicker cut is reported beside it");
+            check(basalt::core::layer_cut(all, slow, fast, 20, 21).other, 0, "a given cut has no other");
         }
         const basalt::core::LayerCut none = basalt::core::layer_cut(std::vector<CutLayer>(4, {30.0, 10.0}), {100.0, 1.0, 1.0}, {20.0, 1.0, 1.0}, 1, 4);
         check(none.share < 0.0, 1, "a card without room for one layer: no cut fits");

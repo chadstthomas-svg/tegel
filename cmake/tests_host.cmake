@@ -4,6 +4,7 @@
 # working-set lock of a host region (CPU only).
 add_executable(platform_memory_test
   tests/platform/memory_test.cpp
+  tests/platform/memory_commit_test.cpp
   tests/platform/memory_thp_test.cpp)
 target_link_libraries(platform_memory_test PRIVATE core ${_gpu_runtime_target})
 basalt_embed_manifest(platform_memory_test)
@@ -12,6 +13,11 @@ basalt_cpu_test(NAME platform_memory_test COMMAND platform_memory_test)
 add_executable(gpu_mem_info_test tests/core/gpu_mem_info_test.cpp)
 target_link_libraries(gpu_mem_info_test PRIVATE core ${_gpu_runtime_target})
 basalt_cpu_test(NAME gpu_mem_info_test COMMAND gpu_mem_info_test)
+
+# masked and biased redraws use disjoint Philox counters (CPU only).
+add_executable(redraw_counter_test tests/core/redraw_counter_test.cpp)
+target_link_libraries(redraw_counter_test PRIVATE core ${_gpu_runtime_target})
+basalt_cpu_test(NAME redraw_counter_test COMMAND redraw_counter_test)
 
 # A path carried as UTF-8 reaching the OS intact: the seam in both directions, and a path past 260 chars
 # (longPathAware). The program also runs itself as a child with a non-ASCII name as one argument, which is how a
@@ -163,6 +169,12 @@ target_include_directories(oldgpu_miss_share_test PRIVATE src)
 target_link_libraries(oldgpu_miss_share_test PRIVATE warnings)
 basalt_embed_manifest(oldgpu_miss_share_test)
 basalt_cpu_test(NAME oldgpu_miss_share_test COMMAND oldgpu_miss_share_test)
+# the chunk and the upload ring that fit beside a K/V (host only)
+add_executable(oldgpu_fit_test tests/oldgpu/fit_test.cpp)
+target_include_directories(oldgpu_fit_test PRIVATE src)
+target_link_libraries(oldgpu_fit_test PRIVATE warnings)
+basalt_embed_manifest(oldgpu_fit_test)
+basalt_cpu_test(NAME oldgpu_fit_test COMMAND oldgpu_fit_test)
 # a long feed's experts off the card between the CPU and the link (host only)
 add_executable(oldgpu_host_share_test tests/oldgpu/host_share_test.cpp)
 target_include_directories(oldgpu_host_share_test PRIVATE src)
@@ -446,6 +458,11 @@ target_link_libraries(serve_err_line_test PRIVATE warnings)
 basalt_embed_manifest(serve_err_line_test)
 basalt_cpu_test(NAME serve_err_line_test COMMAND serve_err_line_test)
 set_tests_properties(serve_err_line_test PROPERTIES TIMEOUT 60)
+add_executable(stall_watch_test tests/program/stall_watch_test.cpp)
+target_include_directories(stall_watch_test PRIVATE src/program/serve)
+target_link_libraries(stall_watch_test PRIVATE warnings)
+basalt_cpu_test(NAME stall_watch_test COMMAND stall_watch_test)
+set_tests_properties(stall_watch_test PROPERTIES TIMEOUT 60)
 # the lines the server reads from the engine: the conversation cache's figures and the context-overflow ERR
 add_executable(protocol_lines_test tests/program/protocol_lines_test.cpp)
 target_include_directories(protocol_lines_test PRIVATE include)

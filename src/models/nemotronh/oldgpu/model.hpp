@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/model/adapter.hpp"
+#include "basalt/model/memory_plan.hpp"
 #include "basalt/platform/mapped_file.hpp"
 #include "model/conversation_session.hpp"
 #include "models/nemotronh/oldgpu/stage.hpp"
@@ -23,7 +24,19 @@ public:
     model::Result plan(const model::LoadRequest& req, core::LoadPlan& reads, std::vector<std::unique_ptr<model::ModelSession>>& sessions) override;
     model::Result attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) override;
 
+    /// The dry run of a start (memory_plan.hpp).
+    static void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& out);
+
 private:
+    /// How the layers lie on the cards: what plan() opens and plan_memory() tells.
+    struct Laid {
+        std::vector<Stage::Setup> stages;       ///< one for each card
+        std::vector<Stage::Need> needs;
+        uint64_t head = 0;                      ///< what the output matrix's part takes on the first of two cards
+        std::string why;                        ///< not empty: it does not fit
+    };
+    /// `free`: bytes on each card.
+    static bool lay(const model::LoadRequest& req, const Pack& pack, const uint8_t* file, int64_t context, const std::vector<uint64_t>& free, Laid& out, std::string& err);
     int64_t vocab() const override { return pack_.geo.n_vocab; }
     int64_t max_context() const override { return context_; }
     int64_t position() const override { return pos_; }

@@ -173,6 +173,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         basalt::log::info("basalt museglimmer", "card %d: layers %d-%d%s%s, context %lld, fp16 KV %s", s.device, s.first, s.last - 1, hosted.c_str(),
                           s.last == g.n_layers ? " and the head" : "", static_cast<long long>(context_), gib(stages_.back()->kv_bytes()).c_str());
     }
+    if (stages_.size() > 1) two_cards_ = "split:" + std::to_string(cut.first) + "/" + std::to_string(g.n_layers);
     if (stages_.size() > 1)
         for (Crossing& c : crossing_) {
             if (!good(cudaHostAlloc(reinterpret_cast<void**>(&c.rows), static_cast<size_t>(chunk_) * static_cast<size_t>(g.n_embd) * 8, cudaHostAllocPortable), "the cards' exchange", err_)) return fail(err_);

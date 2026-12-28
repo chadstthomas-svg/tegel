@@ -29,7 +29,7 @@ namespace {
 constexpr int kMxfp4 = static_cast<int>(backend::QuantFormat::MXFP4), kMxfp8 = static_cast<int>(backend::QuantFormat::MXFP8);
 constexpr int kQ4_0 = static_cast<int>(backend::QuantFormat::Q4_0);
 
-constexpr int kBeside = 512;   ///< pairs of a layer the CPU computes beside the link
+constexpr int kBeside = 1024;   ///< pairs of a layer the CPU computes beside the link, at most
 
 /// Device bytes of a gated expert's values between the CPU's two products.
 size_t beside_hidden_bytes(const ExpertShape& s, size_t most) { return s.gated ? std::min(most, static_cast<size_t>(kBeside)) * static_cast<size_t>(s.n_ff) * 4 : 0; }
@@ -347,8 +347,8 @@ RowExperts::RowExperts(ExpertShape shape, ExpertActivation act, const char* who,
         const DownShape down{l.down_type, shape_.n_in, shape_.n_ff};
         const auto like = std::find_if(forms_.begin(), forms_.end(), [&](const auto& f) { return f != nullptr && f->is(down, l.down_at); });
         // Q4_0 by columns only for a run without tensor cores: with them a long prompt's products are so quick that turning
-        // the experts to rows for them and back cost more of a prompt than the tokens' gain was worth (Nemotron on an
-        // RTX 3070 with an RTX 2070 SUPER: 2,048 tokens read in 782 ms against 734 ms)
+        // the experts to rows for them and back cost more of a prompt than the tokens' gain was worth (on an RTX 3070 with
+        // an RTX 2070 SUPER: 2,048 tokens read in 782 ms against 734 ms)
         const bool turned = l.down_type != kQ4_0 || !half_cores_;
         forms_.push_back(shape_.gated || !turned || !down.has_columns() ? nullptr : like != forms_.end() ? *like : std::make_shared<DownByColumn>(down, l.down_at));
     }

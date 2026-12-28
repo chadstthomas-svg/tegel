@@ -1,6 +1,7 @@
 // src/model/conversation_session.cpp - see conversation_session.hpp.
 #include "model/conversation_session.hpp"
 
+#include "basalt/core/head_draws.hpp"
 #include "basalt/kernels/logprobs.hpp"
 
 #include <algorithm>
@@ -138,7 +139,8 @@ public:
 
     Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override {
         if (!has_row(row)) return no_row();
-        return draw(row, allow_mask, bias != nullptr ? bias : bias_.empty() ? nullptr : bias_.data(), token);
+        return draw(row, allow_mask, bias != nullptr ? bias : bias_.empty() ? nullptr : bias_.data(), token,
+                    core::redraw_counter(0, allow_mask != nullptr, bias != nullptr));
     }
 
     Result copy_logits(int row, float* out) override {
@@ -330,7 +332,8 @@ public:
         const WeightPlaces w = c_.weight_places();
         return "kv=" + kv_ + " chunk=" + std::to_string(c_.feed_rows()) + " experts_vram_bytes=" + std::to_string(w.experts_vram) +
                " experts_ram_bytes=" + std::to_string(w.experts_ram) + " experts_file_bytes=" + std::to_string(w.experts_file) +
-               " trunk_host_bytes=" + std::to_string(w.trunk_host) + kHostSamplerLacks;
+               " trunk_host_bytes=" + std::to_string(w.trunk_host) +
+               (c_.two_cards().empty() ? "" : " two_cards=" + c_.two_cards()) + kHostSamplerLacks;
     }
 
 private:
@@ -488,7 +491,8 @@ private:
         return {Status::Error, "the request starts at position " + std::to_string(pos) + " but the state is at " + std::to_string(at)};
     }
 
-    Result draw(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+    /// `apart`: high counter bits of a row drawn again, whose number must not be the refused draw's.
+    Result draw(int row, const uint32_t* allow_mask, const float* bias, int32_t& token, uint64_t apart = 0) {
         HostDraw d;
         d.bias = bias;
         if (bias == bias_.data() && only_lowers_) d.lowered = &lowered_;
@@ -496,7 +500,7 @@ private:
         d.history = history_.empty() ? nullptr : history_.data() + row * history_len_;
         d.history_len = history_len_;
         kernels::SamplerParams p = params_;
-        p.counter += static_cast<uint64_t>(row);
+        p.counter = (p.counter + static_cast<uint64_t>(row)) ^ apart;
         std::string err;
         if (!draw_short(c_, row, p, d, token, err)) return {Status::Error, err};
         if (token >= 0) return {};

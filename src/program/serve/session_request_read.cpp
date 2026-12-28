@@ -26,7 +26,7 @@ Flow SessionRequest::admit_room() {
         return Flow::proceed;
     }
     if (r.status != basalt::model::Status::Refused) {
-        emit_err("%s", r.message.c_str());
+        emit_engine_exit(r.message);
         return Flow::error;
     }
     // nothing runs that could give room back, the idle conversations and the reads that gave way are out: the pool can
@@ -476,8 +476,7 @@ Flow SessionRequest::read_to(int64_t to) {
             return Flow::next;
         }
         if (!r.ok()) {
-            basalt::log::error("basalt serve", "%s", r.message.c_str());
-            emit_err("%s", r.message.c_str());
+            emit_engine_exit(r.message);
             return Flow::error;
         }
         if (runtime_.halted()) {
@@ -494,7 +493,7 @@ Flow SessionRequest::read_to(int64_t to) {
     }
     mark_first_phase(FirstTokenTiming::Other);
     if (ck_to >= 0 && !rt_.checkpoint_at(ck_to, ck_to == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd, ids)) {
-        emit_err("saving a conversation checkpoint failed: %s", runtime_.err.c_str());
+        emit_engine_exit("saving a conversation checkpoint failed: " + runtime_.err);
         return Flow::error;
     }
     if (ck_to >= 0 && ck_to == turn_at && ck_to != root_at && turn_anchor) mark_turn_anchor(runtime_.checks, ck_to);
@@ -645,8 +644,7 @@ Flow SessionRequest::read_windows(int64_t to, int fw) {
         if (r.ok()) r = s->decode_kept(&s, &keep, 1);
         mark_first_phase(FirstTokenTiming::Commit);
         if (!r.ok()) {
-            basalt::log::error("basalt serve", "%s", r.message.c_str());
-            emit_err("%s", r.message.c_str());
+            emit_engine_exit(r.message);
             return Flow::error;
         }
         at += keep;

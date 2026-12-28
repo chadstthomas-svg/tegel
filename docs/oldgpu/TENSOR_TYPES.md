@@ -240,9 +240,12 @@ and repacks it to Q8_0 on GTX 10.
 
 - Qwen4 and Flash-Next: experts in IQ2, IQ3, IQ4, Q4_K or Q2_0. The smaller the experts, the more of them fit on the card.
 - UD-IQ1_S of Flash-Next does not load on old cards: in one of its layers the gate rows are in IQ2_S and the up rows in IQ2_XXS.
+- UD-Q6_K and Q8_0 of Qwen4 (51 and 60 GB) have run on an RTX 3070 with an RTX 2070 SUPER, split, in a PC with 60 GB of RAM and with prompts up to 8,046
+  tokens (v0.10.0-tegel.1). They have not been run on one card or on GTX 10 and GTX 16.
 - UD-IQ1_S of Qwen4 is meant for small cards: an RTX 3070 holds 72 % of its experts. As the smallest of unsloth's files it is the
   less accurate one; by how much has not been measured. On a card of 6 GB take UD-IQ4_XS when the RAM is there (32 GB), since the
-  small file gains little speed. With 16 GB take UD-IQ1_S: UD-IQ4_XS does not start there. GTX 1660 SUPER, context 17,000,
+  small file gains little speed. With 16 GB take UD-IQ1_S, which fits in that RAM: UD-IQ4_XS runs there too, but
+  [reads experts from the SSD](MEMORY.md#qwen4-35b-a3b-on-a-pc-with-16-gb-of-ram). GTX 1660 SUPER, context 17,000,
   prompts of 2,047 and 15,999 tokens, 128 written, two runs each (b1aa53c65):
 
   | Pack | Size | Experts on the card | Experts in RAM | Reading, tok/s | Writing, tok/s |
