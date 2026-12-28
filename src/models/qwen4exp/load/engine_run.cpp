@@ -351,9 +351,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 uint64_t bytes = 0;
                 if (!key.empty() && basalt::platform::file_size(prof, bytes) && bytes > 0) o.expert_profile = prof;
             }
+            (void) chosen_cards, (void) ppl_base, (void) ppl_out, (void) a3b_pack;   // Basalt's engine reads them
             return oldgpu::run_oldgpu_runtime(o, model_file, gm, n_vocab, model_eps, run_cards, vram_context);
         }
-#endif
+#else   // from here on the start of Basalt's own engine, which a build for older cards leaves out (cmake/oldgpu_kept.cmake)
         // TEGEL-END
         const bool has_mtp = !srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty();
         // the DMTP drafter: the MTP proposes T1 and the pack's dmtp section drafts T2..T7 behind it; it takes precedence
@@ -435,7 +436,9 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         o.native_dense = !holds("attn_output.weight") && !holds("ssm_out.weight");
         o.hc_bf16 = !hc_fp8 && !holds("hc_attn_down.weight");
         basalt::core::NativeDense::set_served_elsewhere(std::move(i8_names));
+#endif
     }
+#if !defined(BASALT_TEGEL_OLDGPU)
     const basalt::core::PackFiles pack_files = basalt::core::PackFiles::from(srcs);
     const basalt::core::ExpertFiles expert_files = basalt::core::ExpertFiles::from(srcs);
     // the int8 projections by layer: each card holds its own layers' (the main load and each split stage place theirs)
@@ -855,6 +858,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     context.err = &err;
     context.main_link_gbps = &main_link_gbps;
     return basalt::models::qwen4exp::generate::model(context);
+#endif
 }
 
 }  // namespace basalt::models::qwen4exp

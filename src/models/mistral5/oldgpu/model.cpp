@@ -19,6 +19,16 @@
 #include <cstdio>
 #include <utility>
 
+namespace basalt::models::mistral5 {
+
+// --draft-vocab, as Basalt's model.cpp has it: that file is left out here (cmake/oldgpu_kept.cmake), and nothing reads the list yet
+std::string& draft_vocab_file() {
+    static std::string path;
+    return path;
+}
+
+}  // namespace basalt::models::mistral5
+
 namespace basalt::models::mistral5::oldgpu {
 
 namespace {
