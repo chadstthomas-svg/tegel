@@ -181,7 +181,7 @@ Flash-Next keeps 16 bits, the row form, the integer products and FP32: its outpu
 BF16 comes from the NVFP4 weights, not the cache.
 
 On the old-GPU runtime (`UD-IQ4_XS`, RTX 2070, 28 December 2026) int8 was compared with fp16 against the exact FP32 arithmetic. On 136
-conversations it stays within the project's limit (KLD at most +0.002 with 95 % confidence): -0.00011 ± 0.00056. In nine texts of 16,000
+conversations it stays within the project's limit (KLD at most +0.002 with 95 % confidence): -0.00028 ± 0.00071 against fp16. In nine texts of 16,000
 tokens it does not: +0.0012 ± 0.0010, at most +0.0029, top-1 -0.08 points (8,955 rows). So on old cards fp16 is the setting for long chats, and
 int8 the one that saves VRAM.
 
