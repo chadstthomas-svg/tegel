@@ -15,6 +15,7 @@
 #include "models/qwen4exp/backend_ext_math.cuh"
 #include "models/qwen4exp/backend_ext_prompt.hpp"
 #include "models/qwen4exp/host_routing.hpp"
+#include "oldgpu/one_on_card.hpp"
 #include "oldgpu/row_experts.hpp"
 #include "../../oldgpu/random_blocks.hpp"
 #include "reference_kernels.hpp"
@@ -1510,6 +1511,7 @@ void test_row_products() {
 /// The read as one launch against its steps, for the two released shapes and one that takes the steps: with and without inject,
 /// after a mixer and after experts, and over again, as the launch leaves its counts for the next.
 void test_row_hc_read() {
+    ext::RowHcReadTurns turns{dev_zero<ext::RowHcReadCounts>(2), 0, false};
     const struct { QuantFormat down, up; int N, LR; bool as_bf16, released; } shapes[] = {
         {QuantFormat::Q8_0, QuantFormat::Q6_K, 2048, 256, true, true}, {QuantFormat::BF16, QuantFormat::BF16, 2560, 320, false, true},
         {QuantFormat::Q8_0, QuantFormat::Q8_0, 2048, 256, true, false}};
@@ -1540,7 +1542,7 @@ void test_row_hc_read() {
                     a.down = product(*down, xn, lo, T, ext::RowPost::ScaledSilu), a.up = product(*up, lo, mixed, T, ext::RowPost::HcMix);
                     a.down.scale = a.up.scale = 1.0f / hc, a.up.aux = xn;
                     if (inject) a.inject = product(*inj, xn, io, T);
-                    a.down.as_bf16 = a.inject.as_bf16 = a.up.as_bf16 = h.as_bf16;
+                    a.down.as_bf16 = a.inject.as_bf16 = a.up.as_bf16 = h.as_bf16, a.turns = &turns, turns.alone = (round & 4) != 0;
                     if (way == 0) {
                         run(ops->row_hc_open(*device, o, T), "row_hc_open");
                         products(inject ? std::vector<ext::RowProduct>{a.down, a.inject} : std::vector<ext::RowProduct>{a.down});
@@ -1556,6 +1558,84 @@ void test_row_hc_read() {
                 for (int k = 0; k < 3; ++k)
                     bits(std::string("row hc read ") + backend::quant_format_name(h.up) + " " + what[k] + tokens_name(T) + " round " + std::to_string(round), got[1][k], got[0][k]);
             }
+    }
+    free_all();
+}
+
+/// Reads of several streams at once: each stream runs a chain of reads whose every output goes into the next one's residual, so
+/// that a wrong bit in any of them stays.  Against the same chains by the steps, a stream after the other.  The first stream
+/// has its reads' work given out by block number, the last one takes the steps, and long launches of a further stream run between.
+void test_row_hc_read_of_streams() {
+    {
+        basalt::oldgpu::OneOnCard first, second;
+        check(first.take(0) && !second.take(0) && second.take(1) && first.take(0), "one holder has a card's place");
+        first.leave();
+        check(second.take(0) && !first.take(0) && first.take(1), "a place left is free again");
+    }
+    if (device->caps().cc_major < 7) return;
+    constexpr int kChains = 4, kReads = 4000, hc = 4;
+    const struct { QuantFormat down, up; int N, LR; bool as_bf16; } shapes[] = {{QuantFormat::Q8_0, QuantFormat::Q6_K, 2048, 256, true},
+                                                                                {QuantFormat::BF16, QuantFormat::BF16, 2560, 320, false}};
+    for (const auto& h : shapes) {
+        const int D = hc * h.N;
+        const std::string name = std::string("row hc read ") + backend::quant_format_name(h.up);
+        const auto down = mat(h.down, h.LR, D), up = mat(h.up, D, h.LR), inj = mat(h.down, hc, D);
+        const float* norm = dev(randn(static_cast<size_t>(D)));
+        struct Chain {
+            float *R, *mixed, *io, *xn, *lo;
+            cudaStream_t on;
+            ext::RowHcReadTurns turns;
+        };
+        const auto read = [&](Chain& c, bool one) {
+            const backend::Stream on = backend::Stream::from_native(reinterpret_cast<void*>(c.on));
+            ext::RowHcOpenArgs o;
+            o.R = c.R, o.bo = c.mixed, o.inj = c.io, o.norm = norm, o.xn = c.xn, o.hc = hc, o.n_embd = h.N, o.eps = 1e-6f, o.stream = on;
+            ext::RowHcReadArgs a;
+            a.open = &o, a.turns = one ? &c.turns : nullptr;
+            a.down = product(*down, c.xn, c.lo, 1, ext::RowPost::ScaledSilu), a.inject = product(*inj, c.xn, c.io, 1);
+            a.up = product(*up, c.lo, c.mixed, 1, ext::RowPost::HcMix);
+            a.down.scale = a.up.scale = 1.0f / hc, a.up.aux = c.xn;
+            a.down.as_bf16 = a.inject.as_bf16 = a.up.as_bf16 = h.as_bf16;
+            if (ext::cuda::row_hc_read_in_one(*device, a) != one || !ops->row_hc_read(*device, a).ok()) check(false, name + " of a chain runs");
+        };
+        std::vector<Chain> chains[2];
+        for (int k = 0; k < kChains; ++k) {
+            const std::vector<float> R = randn(static_cast<size_t>(D)), mixed = randn(static_cast<size_t>(h.N)), io = randn(hc);
+            for (int way = 0; way < 2; ++way) {
+                Chain c{dev(R), dev(mixed), dev(io), dev_zero<float>(static_cast<size_t>(D)), dev_zero<float>(static_cast<size_t>(h.LR)), stream, {}};
+                if (way == 1) cu(cudaStreamCreate(&c.on), "stream"), c.turns.card = dev_zero<ext::RowHcReadCounts>(2), c.turns.alone = k == 0;
+                chains[way].push_back(c);
+            }
+        }
+        for (Chain& c : chains[0])
+            for (int i = 0; i < kReads; ++i) read(c, false);
+        cu(cudaStreamSynchronize(stream), "chains by the steps");
+        cudaStream_t beside = nullptr;
+        cu(cudaStreamCreate(&beside), "stream");
+        ext::LinearPlan long_plan;
+        long_plan.weight = up->d, long_plan.in_cols = h.LR, long_plan.out_rows = D;
+        ext::LinearArgs long_args;
+        long_args.x = dev(randn(static_cast<size_t>(64 * h.LR))), long_args.out = dev_zero<float>(static_cast<size_t>(64 * D)), long_args.rows = 64;
+        long_args.stream = backend::Stream::from_native(reinterpret_cast<void*>(beside));
+        for (int i = 0; i < kReads; ++i) {
+            for (Chain& c : chains[1]) read(c, &c != &chains[1].back());
+            if (i % 20 == 0) check(ops->linear(*device, long_plan, long_args).ok(), "a long launch beside the reads runs");
+        }
+        cu(cudaStreamSynchronize(beside), "launches beside the chains"), cu(cudaStreamDestroy(beside), "stream");
+        for (Chain& c : chains[1]) cu(cudaStreamSynchronize(c.on), "chains at once"), cu(cudaStreamDestroy(c.on), "stream");
+        for (int k = 0; k < kChains; ++k) {
+            const Chain &c = chains[1][k], &w = chains[0][k];
+            const std::vector<float> R = fetch(w.R, static_cast<size_t>(D));
+            check(std::all_of(R.begin(), R.end(), [](float v) { return std::isfinite(v); }), name + " of a chain stays finite");
+            bits(name + " of streams at once, residual", fetch(c.R, R.size()), R);
+            bits(name + " of streams at once, mixed", fetch(c.mixed, static_cast<size_t>(h.N)), fetch(w.mixed, static_cast<size_t>(h.N)));
+        }
+        Chain one = chains[1][0];
+        one.on = stream;
+        for (const bool alone : {true, false}) {
+            one.turns.alone = alone;
+            std::printf("  bench %s in one launch%s: %.2f us\n", name.c_str(), alone ? ", by number" : "", micros([&] { read(one, true); }, 4000));
+        }
         free_all();
     }
 }
@@ -2173,6 +2253,7 @@ int main(int argc, char** argv) {
     for (const bool round : {false, true}) test_row_hc({QuantFormat::Q8_0, QuantFormat::Q6_K, QuantFormat::Q8_0}, round);
     test_row_hc_read();
     test_route_rows();
+    test_row_hc_read_of_streams();
     for (const QuantFormat few : {QuantFormat::BF16, QuantFormat::Q8_0}) test_row_gdn(few);
     test_row_keep();
     test_row_best();

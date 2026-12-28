@@ -1,6 +1,7 @@
 // src/models/inkling2/oldgpu/model.cpp - see model.hpp.
 #include "models/inkling2/oldgpu/model.hpp"
 
+#include "backend/common/cpu_expert_run.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/layer_cut.hpp"
@@ -121,6 +122,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
     s.kv = kv_ = req.kv == "int8" ? Kv::Int8 : Kv::Fp16;
     s.chunk = chunk_ = static_cast<int>(std::min<int64_t>(kChunk, context_));
     s.cpu_share = req.prefill_cpu_share;
+    backend::common::set_cpu_threads(req.pool_workers);
     s.keep_free = static_cast<uint64_t>(std::max(0, req.vram_reserve_given ? req.vram_reserve_mib : kReserveMib)) << 20;
     s.keep_free += core::pin_mapping_bytes(pack_.experts_range.bytes);   // the tables of the experts held in page-locked RAM
     if (!rank_experts(req.expert_profile, g, s.ranked, err_)) return fail(err_);
@@ -200,6 +202,8 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         stages_.clear(), second_.reset(), first_.reset();
     }
     const bool split = way == Way::Split;
+    if (split) two_cards_ = "split:" + std::to_string(cut) + "/" + std::to_string(g.n_layers);
+    else if (way == Way::Helper) two_cards_ = "peer";
     if (choose) basalt::log::info("basalt inkling2", "gpu-mode auto: %s%s%s", names[static_cast<int>(way)], why.empty() ? "" : ": ", why.c_str());
     else if (split) basalt::log::info("basalt inkling2", "layers below %d on card %d, the others on card %d%s%s", cut, cards[0].device, cards[1].device, why.empty() ? "" : ": ", why.c_str());
     for (const Stage* t : stages_) {

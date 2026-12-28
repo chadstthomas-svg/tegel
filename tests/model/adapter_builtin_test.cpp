@@ -259,6 +259,19 @@ int main(int argc, char** argv) {
     }
     check(model::find_flag("--route-prior", "qwen35") == nullptr && model::find_flag("--route-prior", "hy4flash") != nullptr,
           "a dense model does not take the routing flags");
+    // TEGEL-BEGIN: flags without effect on cards before RTX 40
+#if defined(BASALT_TEGEL_OLDGPU)
+    constexpr bool old_cards = true;
+#else
+    constexpr bool old_cards = false;
+#endif
+    check(model::no_effect_here(model::Flag::prefill, "qwen4exp") == old_cards && model::no_effect_here(model::Flag::kv_pool, "nemotronh") == old_cards &&
+              model::no_effect_here(model::Flag::max_running, "mistral5") == old_cards,
+          "flags that the runtimes for cards before RTX 40 do not read are named");
+    check(!model::no_effect_here(model::Flag::max_running, "qwen4exp") && !model::no_effect_here(model::Flag::ple_io, "qwen4exp") &&
+              !model::no_effect_here(model::Flag::kv_pool, "gemma4") && !model::no_effect_here(model::Flag::kv_pool, nullptr),
+          "and none that they read, or that another model takes");
+    // TEGEL-END
     if (const model::ModelAdapter* e = model::find_adapter("ernie55")) {
         const program::GpuModes gm = e->gpu_modes();
         check(gm.peer == 6 && gm.split == 2 && gm.tensor == 0,
