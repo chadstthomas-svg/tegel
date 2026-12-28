@@ -7,6 +7,9 @@
 // where the VRAM tier holds them and through OpTable::cpu(CpuExpertOps) over the mapped `experts` section otherwise, the PLE n-gram rows are gathered from the mapped
 // `gguf` section on the host, and the final head logits are sampled on the host (greedy baseline + simple sampling).
 //
+// A short prompt part read through the rows' path (feed): the idea is Basalt's, which reads such a part through its decode
+// windows (Basalt-Ampere 4aaccf2ab, MIT); the code is this runtime's own.
+//
 // Layout sources for the pack sections, tensor names and Qwen4 semantics:
 //   * include/basalt/models/qwen4exp/backend_ext.hpp (ops contracts + QSA/GDN/HC/PLE/shared layouts),
 //   * src/models/qwen4exp/load/{engine_run,model,weights,layer_plan}.cpp,
@@ -754,7 +757,8 @@ private:
     // the list lacks, the newest ones; all of the head without a list.
     struct DraftHead {
         WeightPlan weight;
-        std::vector<int32_t> ids;            // the token of each row; empty: the row is the token
+        std::vector<int32_t> ids;            // the token of each row; empty: `first` and the tokens after it
+        int32_t first = 0;
         std::vector<int32_t> row;            // of each token, -1: not among them
         size_t listed = 0, noted = 0;        // the list's rows, and the context's tokens given one after them
         uint8_t *d_rows = nullptr, *h_context = nullptr;
@@ -814,6 +818,9 @@ private:
         DraftHead head;
         int most = 0;                        // rows of a chunk that join the context, its last ones
         int64_t from = 0, at = 0;            // the context holds the positions from `from` up to `at`
+        /// The first position whose cells no later row took: a draft's block, the anchor and its drafts, follows the context's rows.
+        int64_t oldest() const { return at + 1 + drafter.drafts() - drafter.cells(); }
+        std::vector<int32_t> tokens;         // of the rows of a part of the head that is scored without a list
     };
     std::unique_ptr<Block> block_;
     int tap_slot_ = 0;                       // which of the two sets of rows between the cards this stage fills, or reads
@@ -5076,6 +5083,7 @@ bool OldGpuQwen4Runtime::load_mtp() {
 /// The rows of the main head for the tokens the pack lists, so that a draft reads a part of it, and room for the context's.
 bool OldGpuQwen4Runtime::load_draft_head(const core::ModelFile& file, DraftHead& h) {
     h.weight = head_plan_.weight;
+    h.first = static_cast<int32_t>(head_from_);
     const auto source = meta_tensors_.find("output.weight");
     if (file.find("mtp/draft_vocab") == nullptr || source == meta_tensors_.end() || source->second.fmt != stored_format(h.weight)) return true;
     std::vector<uint8_t> list;
@@ -5251,7 +5259,7 @@ bool OldGpuQwen4Runtime::mtp_cells(const float* R, const int32_t* next, int64_t 
     for (int64_t i = 0; i < m.head.weight.rows; ++i)
         if (m.h_logits[i] > *best - 16.0f) sum += std::exp(m.h_logits[i] - *best);
     *id = static_cast<int32_t>(best - m.h_logits);
-    if (!m.head.ids.empty()) *id = m.head.ids[static_cast<size_t>(*id)];
+    *id = m.head.ids.empty() ? m.head.first + *id : m.head.ids[static_cast<size_t>(*id)];
     *chance = static_cast<float>(1.0 / sum);
     return true;
 }
@@ -5329,10 +5337,14 @@ bool OldGpuQwen4Runtime::load_block() {
     s.shape = shape, s.pack = b.pack.tensors(), s.context = o_.max_context, s.chunk = b.most, s.piece = static_cast<int>(std::min<int64_t>(piece_rows_, b.most));
     s.hold = std::min(s.piece, 8 * shape.block);   // while the policy asks for no drafts, the context is brought up to date once in so many rows
     if (!load_draft_head(*b.file, b.head)) return false;
+    if (b.head.ids.empty() && b.head.first > 0) {
+        b.tokens.resize(static_cast<size_t>(head_rows_));
+        std::iota(b.tokens.begin(), b.tokens.end(), b.head.first);
+    }
     s.half_cores = half_cores_, s.device = dev_index_, s.stream = stream_, s.head_rows = b.head.ids.empty() ? head_rows_ : static_cast<int64_t>(b.head.listed) + kContextRows;
     for (const int layer : b.pack.layers()) s.crossing += layer < lo_;
     s.score = [this, &b](const float* x, int rows, float* logits, int64_t& n, const int32_t*& ids, std::string& err) {
-        n = b.head.weight.rows, ids = b.head.ids.empty() ? nullptr : b.head.ids.data();
+        n = b.head.weight.rows, ids = !b.head.ids.empty() ? b.head.ids.data() : b.head.first > 0 ? b.tokens.data() : nullptr;
         for (int r = 0; r < rows; r += kRowTokens)
             if (!row_products({product(b.head.weight, x + r * gm_.n_embd, logits + r * n, std::min(kRowTokens, rows - r))}, "draft head")) return err = err_, false;
         return true;
@@ -5375,7 +5387,7 @@ bool OldGpuQwen4Runtime::block_follow(int64_t pos0, int rows, bool prompt) {
     const int n = std::min(rows, b.most);
     const int64_t first = pos0 + rows - n;
     if (first > b.at || first < b.from) b.from = first;   // rows are missing before these, or none is held
-    else b.from = std::min(first, std::max(b.from, b.at - b.drafter.cells()));   // later rows took the oldest cells
+    else b.from = std::min(first, std::max(b.from, b.oldest()));
     b.at = first + n;
     b.drafter.forget(b.from);
     if (prompt && !note_tokens(b.head, chunk_tokens_.data(), rows)) return false;
@@ -5403,7 +5415,7 @@ void OldGpuQwen4Runtime::forget_context(int64_t from) {
     if (next_ != nullptr) return next_->forget_context(from);
     if (block_ == nullptr) return;
     Block& b = *block_;
-    b.from = std::max(b.from, b.at - b.drafter.cells());   // later rows took the oldest cells
+    b.from = std::max(b.from, b.oldest());
     b.at = std::min(b.at, std::max<int64_t>(from, 0));
     b.from = std::min(b.from, b.at);
     b.drafter.drop(b.at);
@@ -5671,10 +5683,15 @@ bool OldGpuQwen4Runtime::feed(const int32_t* tokens, int n, bool prompt) {
     }
     history_tokens_.resize(static_cast<size_t>(position_));
     history_tokens_.insert(history_tokens_.end(), tokens, tokens + n);
-    if (!run_chunk(history_tokens_, n, position_, prompt)) return false;
+    // A short part goes through the rows' path a few tokens at a time: one read of the weights serves them, where the
+    // chunk's exact products take a token's time for each.
+    const int piece = long_ ? n : std::min(n, kRowTokens);
+    for (int done = 0; done < n; done += last_rows_) {
+        last_rows_ = std::min(piece, n - done);
+        if (!run_chunk(history_tokens_, last_rows_, position_, prompt)) return false;
+        position_ += last_rows_;
+    }
     if (!timing_) report_host("prompt chunk");
-    position_ += n;
-    last_rows_ = n;
     return true;
 }
 

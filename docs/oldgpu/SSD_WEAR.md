@@ -61,6 +61,12 @@ used up are chats and versions deleted, the longest unused first. A lower budget
 does **not** lower the amount written.
 `POST /v1/cache/clear` empties the folder.
 
+### Where they lie, and who can read them
+
+In `conversations` inside the model's cache folder (`~/.cache/basalt/<model>/conversations`), or in the folder of `--conversation-cache-dir`.
+They hold your chats: the tokens as they are, not encrypted. Only your own user can read them (files 0600, folders 0700). To delete them, use
+`POST /v1/cache/clear` while the server runs, or delete that folder while it does not.
+
 ## What that means for a drive
 
 Makers state endurance as TBW, terabytes written. A common figure for a 1 TB consumer drive is 600 TBW. Small, old and
@@ -71,6 +77,10 @@ QLC drives can have much less: look yours up. Calculated, not measured, from the
 | 5 new chats of 27K tokens, 30 pauses over five minutes | 9 GB | about 180 years |
 | 20 first saves of 27K tokens | 18 GB | about 90 years |
 | 100 first saves of 82K tokens | 250 GB | about 6.6 years |
+| Agents at work all day: three or four chats of 50K to 200K tokens in turn, more than RAM holds | 250 to 420 GB | 4 to 6.5 years |
+
+The last line is a forecast: the requests of two logged days replayed on these rules, with fp16 K/V and little free RAM. NemoChonk's K/V is
+smaller: 100 to 140 GB. With room in RAM for the chats in use most of it is not written.
 
 Drives also write somewhat more inside than they are sent, more so when nearly full.
 
