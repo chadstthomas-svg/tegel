@@ -445,7 +445,9 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
   weight's bits lie in one byte, so a first pass in place would read as much as the product: Inkling 2 and Nemotron Cascade 3 would gain nothing.
 - **Measured** on 1,200 of the model's own output rows (three texts), Qwen4-35B-A3B: the best token was always among the 64 highest estimates, by 1.5 logits
   or more; the 20 best lay 2.2 below the 64th at most. Kernels, 1 row / 4 rows: RTX 3070 1,012 / 1,299 us whole, 589 / 706 us with a margin of 4;
-  RTX 2070 SUPER 1,050 / 1,528 and 744 / 1,084 us.
+  RTX 2070 SUPER 1,050 / 1,528 and 744 / 1,084 us,
+  GTX 1080 1,980 / 3,227 and 1,377 / 2,122 us. The codes lie in shared memory and four blocks of a row are read at once (27): with neither, a
+  GTX 1080 took 2,000 / 3,463 us, longer than the whole product. The RTX cards do not care.
 - **In a chat:** RTX 3070 alone with CPU experts, Qwen4-35B-A3B UD-IQ4_XS, `--max-context 131072`, lookup and block drafter on, greedy, prompts of 2,100 to 2,900
   tokens, tok/s, mean of two runs each in the order whole, short, short, whole:
 

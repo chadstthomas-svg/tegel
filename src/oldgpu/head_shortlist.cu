@@ -37,36 +37,52 @@ __global__ void code_kernel(const float* x, int cols, int8_t* codes, float* step
 }
 
 constexpr int kEstimateThreads = 256, kInTurn = 8;   // rows a warp takes one after the other
+constexpr int kAhead = 4;                            // blocks of a half warp read at once
+constexpr int kHeld = 32768;                         // bytes of codes in shared memory at most
 
 /// A weight by its high bits h: its step times 16 h + 7.5 - 32, the middle of what the low bits add. A warp a row, half of it a
-/// block, a word of high bits a lane; twice the value fits int8.
+/// block, a word of high bits a lane; twice the value fits int8. The codes lie in shared memory: [V][blocks][16].
 template <int V>
 __global__ void estimate_kernel(const uint8_t* w, int64_t row_bytes, int n_out, int blocks, const uint4* codes, const float* step, float* out) {
+    extern __shared__ uint4 held[];
+    for (int i = threadIdx.x; i < V * blocks * (kBlock / 16); i += kEstimateThreads) held[i] = codes[i];
+    __syncthreads();
     const int lane = threadIdx.x & 31, half = lane >> 4, word = lane & 15, side = 8 * ((word >> 2) & 1);
     for (int i = 0; i < kInTurn; ++i) {
         const int r = (blockIdx.x * (kEstimateThreads / 32) + threadIdx.x / 32) * kInTurn + i;
         if (r >= n_out) return;
         const uint8_t* const row = w + r * row_bytes;
         float sum[V] = {};
-        for (int b = half; b < blocks; b += 2) {
-            const uint8_t* const at = row + kBlockBytes * b + 128;
-            const uint32_t high = row::u32_2(at + 4 * word);
-            const uint32_t scales[2] = {row::u32_2(at + 64 + 8 * (word >> 3)), row::u32_2(at + 68 + 8 * (word >> 3))};
-            const float d = row::half(row::u16(at + 80));
-            uint4 x[V];
+        for (int first = half; first < blocks; first += 2 * kAhead) {
+            uint32_t high[kAhead], scales[kAhead][2], d[kAhead];
 #pragma unroll
-            for (int k = 0; k < V; ++k) x[k] = codes[(k * blocks + b) * (kBlock / 16) + word];
-            int part[V] = {};
-#pragma unroll
-            for (int z = 0; z < 4; ++z) {
-                const uint32_t twice = (((((z == 3 ? high >> 1 : high << (5 - 2 * z)) & 0x60606060u) | 0x80808080u) - 0x31313131u) ^ 0x80808080u);
-                const int s = static_cast<int8_t>(scales[z >> 1] >> (16 * (z & 1) + side));
-#pragma unroll
-                for (int k = 0; k < V; ++k)
-                    part[k] += s * DP4A(static_cast<int>(twice), static_cast<int>(z == 0 ? x[k].x : z == 1 ? x[k].y : z == 2 ? x[k].z : x[k].w), 0);
+            for (int a = 0; a < kAhead; ++a) {
+                const int b = first + 2 * a;
+                const uint8_t* const at = row + kBlockBytes * (b < blocks ? b : first) + 128;
+                high[a] = row::u32_2(at + 4 * word);
+                scales[a][0] = row::u32_2(at + 64 + 8 * (word >> 3)), scales[a][1] = row::u32_2(at + 68 + 8 * (word >> 3));
+                d[a] = row::u16(at + 80);
             }
 #pragma unroll
-            for (int k = 0; k < V; ++k) sum[k] = fmaf(d, static_cast<float>(part[k]), sum[k]);
+            for (int a = 0; a < kAhead; ++a) {
+                const int b = first + 2 * a;
+                if (b >= blocks) break;
+                int part[V] = {};
+                uint4 x[V];
+#pragma unroll
+                for (int k = 0; k < V; ++k) x[k] = held[(k * blocks + b) * (kBlock / 16) + word];
+#pragma unroll
+                for (int z = 0; z < 4; ++z) {
+                    const uint32_t twice = (((((z == 3 ? high[a] >> 1 : high[a] << (5 - 2 * z)) & 0x60606060u) | 0x80808080u) - 0x31313131u) ^ 0x80808080u);
+                    const int s = static_cast<int8_t>(scales[a][z >> 1] >> (16 * (z & 1) + side));
+#pragma unroll
+                    for (int k = 0; k < V; ++k)
+                        part[k] += s * DP4A(static_cast<int>(twice), static_cast<int>(z == 0 ? x[k].x : z == 1 ? x[k].y : z == 2 ? x[k].z : x[k].w), 0);
+                }
+                const float f = row::half(d[a]);
+#pragma unroll
+                for (int k = 0; k < V; ++k) sum[k] = fmaf(f, static_cast<float>(part[k]), sum[k]);
+            }
         }
 #pragma unroll
         for (int k = 0; k < V; ++k) {
@@ -142,7 +158,7 @@ cudaError_t launch(const Call& c) {
     uint8_t* const codes = c.room + kSteps + kScratch + kList;
     const auto blocks_of = [&](int rows) { return static_cast<unsigned>((c.n_out + rows - 1) / rows); };
     code_kernel<<<V, 256, 0, c.s>>>(c.x, c.n_in, reinterpret_cast<int8_t*>(codes), step);
-    estimate_kernel<V><<<blocks_of(kEstimateThreads / 32 * kInTurn), kEstimateThreads, 0, c.s>>>(c.w, c.row_bytes, c.n_out, c.n_in / kBlock,
+    estimate_kernel<V><<<blocks_of(kEstimateThreads / 32 * kInTurn), kEstimateThreads, static_cast<size_t>(V * c.n_in), c.s>>>(c.w, c.row_bytes, c.n_out, c.n_in / kBlock,
                                                                                               reinterpret_cast<const uint4*>(codes), step, c.out);
     if (const cudaError_t e = top_cut(c.out, V, c.n_out, HeadShortlist::kBest, best, scratch, c.s); e != cudaSuccess) return e;
     (c.as_bf16 ? score_kernel<V, true> : score_kernel<V, false>)<<<blocks_of(kStretch), kScoreThreads, 0, c.s>>>(c.w, c.row_bytes, c.n_out, c.n_in, c.x, best, c.margin, c.out);
@@ -152,7 +168,7 @@ cudaError_t launch(const Call& c) {
 }  // namespace
 
 bool HeadShortlist::takes(int type, int64_t n_out, int64_t n_in) {
-    return type == static_cast<int>(backend::QuantFormat::Q6_K) && n_in > 0 && n_in % kBlock == 0 && n_out >= kStretch && n_out <= kTopCols;
+    return type == static_cast<int>(backend::QuantFormat::Q6_K) && n_in > 0 && n_in % kBlock == 0 && kMostRows * n_in <= kHeld && n_out >= kStretch && n_out <= kTopCols;
 }
 uint64_t HeadShortlist::bytes(int64_t n_in) { return kSteps + kScratch + kList + static_cast<uint64_t>(kMostRows * n_in); }
 cudaError_t HeadShortlist::open(int64_t n_in) {
