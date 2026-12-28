@@ -33,6 +33,15 @@ int main() {
         return 77;
     }
     check_cuda(cudaSetDevice(0), "setDevice");
+#if defined(BASALT_TEGEL_OLDGPU)
+    int major = 0;
+    check_cuda(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0), "compute capability");
+    if (major < 8) {
+        std::printf("redraw_counter_parity: SKIP (the device sampler is compiled from sm_80 on; what runs on this card draws on the "
+                    "host, which conversation_session_test checks)\n");
+        return 77;
+    }
+#endif
 
     constexpr int kVocab = 3;
     const int trials = 20000;
