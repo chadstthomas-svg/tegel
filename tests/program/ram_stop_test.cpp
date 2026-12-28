@@ -24,6 +24,7 @@ void check(bool ok, const char* what) {
 }
 
 RamLevel g_level = RamLevel::Ok;
+bool g_asked = false;
 
 /// Ten layers a chunk; RAM comes back as soon as one of them was told to stop.
 struct Layers final : basalt::model::Conversation {
@@ -74,8 +75,9 @@ struct FakeModel final : basalt::model::LoadedModel {
 }  // namespace
 
 /// In place of platform::ram_guard_level (the linker's --wrap): a machine's RAM cannot be told to run short.
-extern "C" RamLevel __wrap__ZN6basalt8platform15ram_guard_levelEPmS1_PNS0_12MemoryStallsEPb(uint64_t* avail, uint64_t* floor,
-                                 basalt::platform::MemoryStalls*, bool*) {
+extern "C" RamLevel __wrap__ZN6basalt8platform15ram_guard_levelEPmS1_PNS0_12MemoryStallsEPbS4_(uint64_t* avail, uint64_t* floor,
+                                 basalt::platform::MemoryStalls*, bool*, bool*) {
+    g_asked = true;
     if (avail) *avail = g_level == RamLevel::Ok ? uint64_t{16} << 30 : 1;
     if (floor) *floor = uint64_t{2} << 30;
     return g_level;
@@ -92,6 +94,7 @@ int main() {
     started.sessions.push_back(basalt::model::make_conversation_session(layers, "none"));
     SessionRuntime rt(opts, file, err, started);
     check(!rt.halted(), "a request begins with enough RAM");
+    check(g_asked, "the guard here stands in for the platform's: the --wrap symbol in tests_host.cmake is its name");
     const std::vector<int32_t> tokens(500, 1);
     basalt::model::PrefillRequest r;
     r.tokens = tokens.data(), r.n_tokens = 500;

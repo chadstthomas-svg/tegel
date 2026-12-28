@@ -533,7 +533,7 @@ basalt_cpu_test(NAME park_slots_test COMMAND park_slots_test)
 set_tests_properties(park_slots_test PROPERTIES TIMEOUT 60)
 if(NOT WIN32)   # it needs the linker's --wrap
 add_executable(ram_stop_test tests/program/ram_stop_test.cpp)
-target_link_options(ram_stop_test PRIVATE LINKER:--wrap=_ZN6basalt8platform15ram_guard_levelEPmS1_PNS0_12MemoryStallsEPb)
+target_link_options(ram_stop_test PRIVATE LINKER:--wrap=_ZN6basalt8platform15ram_guard_levelEPmS1_PNS0_12MemoryStallsEPbS4_)
 target_include_directories(ram_stop_test PRIVATE src/program/serve src include ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(ram_stop_test PRIVATE serve_shared warnings)
 basalt_embed_manifest(ram_stop_test)
