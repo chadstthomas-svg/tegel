@@ -196,6 +196,8 @@ bool Dense::multiply(cudaStream_t s, const Matrix& m, const float* x, float* out
     return true;
 }
 
+bool Dense::sums(int type, int n_out) { return !on_half(type) && int8_cores() && mmq::supported(type) && mmq::fits(type, n_out); }
+
 void Dense::load(Sum& m) const {
     bool one = m.parts.size() > 1 && m.parts.size() <= kMostParts;
     for (Matrix& p : m.parts) {

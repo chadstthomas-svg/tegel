@@ -4,6 +4,7 @@
 #include "backend/common/weight_memory.hpp"
 #include "basalt/core/on_device.hpp"
 #include "oldgpu/blocks.hpp"
+#include "oldgpu/pack_form.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,7 +36,9 @@ bool Dflash2::load(std::string& err) {
     for (int i = 0; i < d_.layers; ++i) {
         const std::string b = "blk." + std::to_string(i) + ".";
         Layer l;
-        const int parts = d_.n_ff > kBlockColumns && d_.n_ff % kBlockColumns == 0 && d_.n_ff / kBlockColumns <= kMostParts ? d_.n_ff / kBlockColumns : 1;
+        // in parts only where one product takes them: else each row of each part would be a product of its own
+        const bool cut = d_.n_ff > kBlockColumns && d_.n_ff % kBlockColumns == 0 && d_.n_ff / kBlockColumns <= kMostParts;
+        const int parts = cut && s_.half_cores && s_.pack(b + "ffn_down.weight", one) && Dense::sums(block_type(one.type), width_) ? d_.n_ff / kBlockColumns : 1;
         std::vector<MatrixName> down;
         for (int j = 0; j < parts; ++j) down.push_back({b + "ffn_down.weight", E, j, parts});
         all.push_back({b + "attn_k.weight", kv}), all.push_back({b + "attn_v.weight", kv});
