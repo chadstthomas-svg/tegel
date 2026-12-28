@@ -422,7 +422,8 @@ private:
     bool fetched();
     void end_visits();
     cudaStream_t up_stream_ = nullptr;
-    cudaEvent_t routed_at_ = nullptr;    // a layer's router logits are on the host
+    cudaEvent_t routed_at_ = nullptr;    // a layer's routes, or its router logits, are on the host
+    bool card_routes_ = true;            // until the card's kernel refuses the model's experts
     cudaEvent_t chunk_sent_ = nullptr;   // the chunk's rows are on the card: they go before the first layer's experts
     cudaEvent_t up_done_[kMostParts] = {}, use_done_[kMostParts] = {};
     int64_t ahead_layer_ = -1;                      // whose experts are read ahead
@@ -926,6 +927,7 @@ private:
     bool run_layer(int li, int rows, bool prompt);
     bool run_qsa_layer(LayerRuntime& L, int64_t r0, int rows, int64_t chunk, bool prompt);
     bool append_index(LayerRuntime& L, const float* raw, int64_t r0, int rows);
+    bool route_left(int rows, std::vector<int32_t>& ids, std::vector<float>& weights);
     bool run_moe_layer(LayerRuntime& L, int rows, bool prompt);
 
     // A few tokens take few launches: a half's residual write waits for the launch that reads the stack next.
@@ -2205,7 +2207,7 @@ OldGpuQwen4Runtime::ChunkBuffers OldGpuQwen4Runtime::chunk_buffers(uint8_t* at, 
     floats(b.card_slots, std::min<int64_t>(rows * gm_.n_expert_used, kItemsPerSum) * gm_.n_embd);
     floats(b.inject, rows * gm_.hc);
     floats(b.inject2, rows * gm_.hc);
-    floats(b.router_logits, rows * gm_.n_expert);
+    floats(b.router_logits, rows * (gm_.n_expert + 2 * gm_.n_expert_used));   // behind the logits a row's routes: ids, weights
     b.parts = parts;
     part(b.stream, static_cast<int64_t>(static_cast<uint64_t>(parts * kStreamBlobs) * stream_blob_ + core::ExpertCache::kReadPast));
     if (rows <= piece_rows_) {   // with the stages' own buffers
@@ -4613,6 +4615,30 @@ bool OldGpuQwen4Runtime::launch_calls(LayerRuntime& L, int rows, const CardItems
     return !add || sum == c.sums.size() || add_up();   // every expert of the layer may have been the helper's
 }
 
+/// The rows the card left to the host are routed from their logits, a few in a million.
+bool OldGpuQwen4Runtime::route_left(int rows, std::vector<int32_t>& ids, std::vector<float>& weights) {
+    const int n_expert = static_cast<int>(gm_.n_expert), top_k = static_cast<int>(gm_.n_expert_used);
+    std::vector<float> logits;
+    std::vector<int32_t> id;
+    std::vector<float> w;
+    for (int r = 0; r < rows; ++r) {
+        if (ids[static_cast<size_t>(r) * top_k] != backend_ext::kRouteOnHost) continue;
+        logits.resize(static_cast<size_t>(n_expert)), id.resize(static_cast<size_t>(top_k)), w.resize(static_cast<size_t>(top_k));
+        if (const cudaError_t e = cudaMemcpy(logits.data(), d_router_logits_ + static_cast<int64_t>(r) * n_expert, logits.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            e != cudaSuccess) {
+            err_ = std::string("router logits: ") + cuda_text(e);
+            return false;
+        }
+        if (!router_topk_rows(logits.data(), 0, 1, n_expert, top_k, gm_.norm_topk, id, w, err_)) {
+            err_ += " (row " + std::to_string(r) + " of the chunk)";
+            return false;
+        }
+        std::copy(id.begin(), id.end(), ids.begin() + static_cast<std::ptrdiff_t>(r) * top_k);
+        std::copy(w.begin(), w.end(), weights.begin() + static_cast<std::ptrdiff_t>(r) * top_k);
+    }
+    return true;
+}
+
 bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
     const auto stream = backend::Stream::from_native(reinterpret_cast<void*>(stream_));
     const backend::Scratch scratch{d_scratch_, scratch_bytes_};
@@ -4631,10 +4657,29 @@ bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
         if (!check_result(ext_.linear(device_, L.router, la), "router linear")) return false;
     }
     const bool cpu_rows = !long_;
+    // a long chunk's rows are routed on the card, and the host takes the routes; else it takes the logits
+    const size_t n_slots = static_cast<size_t>(rows) * static_cast<size_t>(top_k);
+    float* const d_routes = d_router_logits_ + rows * n_expert;
+    bool card_routes = long_ && card_routes_;
+    if (card_routes) {
+        backend_ext::RouteRowsArgs ra;
+        ra.logits = d_router_logits_;
+        ra.ids = reinterpret_cast<int32_t*>(d_routes);
+        ra.weights = d_routes + n_slots;
+        ra.rows = rows;
+        ra.n_expert = static_cast<int>(n_expert);
+        ra.top_k = top_k;
+        ra.renorm = gm_.norm_topk;
+        ra.stream = stream;
+        const backend::Result routed = ext_.route_rows(device_, ra);
+        card_routes = card_routes_ = routed.status != backend::Status::NotImplemented;
+        if (card_routes && !check_result(routed, "route_rows")) return false;
+    }
     if ((cpu_rows && !copy_d2h_async(h_mixed_, d_mixed_, static_cast<size_t>(rows) * static_cast<size_t>(N) * sizeof(float),
                                      "mixed D2H")) ||
-        !copy_d2h_async(h_router_logits_, d_router_logits_,
-                        static_cast<size_t>(rows) * static_cast<size_t>(n_expert) * sizeof(float), "router logits D2H"))
+        !(card_routes ? copy_d2h_async(h_router_logits_, d_routes, 2 * n_slots * sizeof(float), "routes D2H")
+                      : copy_d2h_async(h_router_logits_, d_router_logits_, static_cast<size_t>(rows) * static_cast<size_t>(n_expert) * sizeof(float),
+                                       "router logits D2H")))
         return false;
     cudaError_t e = cudaEventRecord(routed_at_, stream_);
     if (!mark(kStageRouter)) return false;
@@ -4662,14 +4707,18 @@ bool OldGpuQwen4Runtime::run_moe_layer(LayerRuntime& L, int rows, bool prompt) {
 
     std::vector<int32_t> ids;
     std::vector<float> weights;
-    if (!router_topk_host(h_router_logits_, rows, static_cast<int>(n_expert), top_k, gm_.norm_topk, ids, weights,
-                          err_))
+    if (card_routes) {
+        const int32_t* const routed = reinterpret_cast<const int32_t*>(h_router_logits_);
+        ids.assign(routed, routed + n_slots);
+        weights.assign(h_router_logits_ + n_slots, h_router_logits_ + 2 * n_slots);
+        if (!route_left(rows, ids, weights)) return false;
+    } else if (!router_topk_host(h_router_logits_, rows, static_cast<int>(n_expert), top_k, gm_.norm_topk, ids, weights, err_)) {
         return false;
+    }
 
     // The card runs the experts it holds and, when enough rows share the others, those too; the CPU runs the rest at
     // the same time.
     const int64_t li = &L - layers_.data();
-    const size_t n_slots = static_cast<size_t>(rows) * static_cast<size_t>(top_k);
     std::vector<uint8_t> seen(static_cast<size_t>(n_expert), 0);
     size_t miss_slots = 0, misses = 0;
     std::vector<int32_t> from_file;
