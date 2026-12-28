@@ -1,6 +1,5 @@
 // tests/oldgpu/fit_test.cpp - the prompt chunk and the experts' upload ring that a start takes beside a K/V, for every size of a
-// card's room: a room in which a chunk fits beside the longest ring keeps both, and less room shortens the ring before it is
-// refused.
+// card's room: the longest chunk that fits with any ring, and the longest ring beside it.
 #include "oldgpu/fit.hpp"
 
 #include <algorithm>
@@ -33,28 +32,32 @@ ChunkFit plan(int64_t room, int rows = kChunk) {
 }  // namespace
 
 int main() {
-    // what a start took before the ring could give way
+    // the longest chunk beside the longest ring
     const auto before = [](int64_t room) {
         int n = kChunk;
         while (n > kPiece && needs(kKv, n, 16) > room) n = (n - 1) / kPiece * kPiece;
         return needs(kKv, n, 16) <= room ? n : 0;
     };
-    bool same = true, fits = true, monotone = true;
+    bool same = true, best = true, fits = true, monotone = true;
     int last = 0;
     for (int64_t room = kKv; room < kKv + 5000; ++room) {
         const ChunkFit f = plan(room);
-        if (const int n = before(room); n > 0) same &= f.rows == n && f.parts == 16;
+        const int n = before(room);
+        same &= f.rows >= n && (n < kChunk || (f.rows == kChunk && f.parts == 16));
+        for (const int parts : {16, 8, 4})   // no longer chunk has room, and no longer ring beside this one
+            for (int r = std::max(f.rows, kPiece); r <= kChunk; r += kPiece)
+                best &= r == f.rows ? parts <= f.parts || needs(kKv, r, parts) > room : needs(kKv, r, parts) > room;
         fits &= f.rows == 0 ? needs(kKv, kPiece, 4) > room : needs(kKv, f.rows, f.parts) <= room;
-        const int now = f.rows > 0 ? f.parts : 0;
-        monotone &= now >= last, last = now;
+        monotone &= f.rows >= last, last = f.rows;
     }
-    expect(same, "every room that was enough keeps its chunk and its ring");
+    expect(same, "a full chunk keeps the longest ring where both fit, and no chunk is shorter for a longer ring");
+    expect(best, "no longer chunk and no longer ring beside it would have fitted");
     expect(fits, "a plan fits its room, and none is refused that the shortest chunk and ring fit");
-    expect(monotone, "more room never shortens the ring");
+    expect(monotone, "more room never shortens the chunk");
     // the RTX 3070 with a helper at 131,072 tokens in FP16: the shortest chunk with the longest ring lacked 135 MiB
     const int64_t pair = needs(kKv, kPiece, 16) - 135;
     const ChunkFit f = plan(pair);
-    expect(before(pair) == 0 && f.parts == 8 && f.rows > kPiece, "135 MiB too few for 512 rows and 16 parts: " + std::to_string(f.rows) + " rows and " + std::to_string(f.parts) + " parts");
+    expect(before(pair) == 0 && f.parts > 0 && f.rows > kPiece, "135 MiB too few for 512 rows and 16 parts: " + std::to_string(f.rows) + " rows and " + std::to_string(f.parts) + " parts");
     expect(plan(needs(kKv, kPiece, 4) - 1).rows == 0, "less than the shortest chunk and ring need is refused");
     expect(plan(needs(kKv, kChunk, 16), 300).rows == 300 && plan(0, 300).rows == 0, "a chunk below a piece is taken whole or not at all");
     return std::printf(failures ? "%d FAILED\n" : "all passed\n", failures), failures > 0;

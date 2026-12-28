@@ -75,6 +75,7 @@ public:
     // session_engine.cpp
     int init_before_input() override;
     std::string identity_words() const;
+    uint64_t stored_identity() const;
     int init_after_input() override;
     void print_info() override;
     bool prompt_window_ready();
@@ -146,7 +147,10 @@ public:
                         bool say = true, bool* failed = nullptr, bool* refused_before = nullptr,
                         const std::function<bool()>& stop = {});
     bool park_current(size_t held, int64_t kept) override;
-    bool park_untiered();
+    bool shares_starts();
+    const ConvCheckpoint* start_root();
+    void thin_checks(int64_t kept, uint64_t cells);
+    bool park_untiered(bool handoff);
     bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override;
     bool copy_to_slot(int b, const std::vector<int32_t>&, std::string& e) override;
     bool slots_share_cells() const override { return false; }
@@ -190,6 +194,7 @@ public:
     /// The solo windows' policy (basalt/spec/draft_policy.hpp; the batch windows' is bpolicy): learns this machine's round
     /// times and the drafter's acceptance across requests.
     std::optional<basalt::spec::DraftPolicy> policy;
+    basalt::spec::HeldCopy held;   // the copies of a session whose wider windows take a prompt's way
     /// Prompt lookup (--suffix-draft) for a model whose sessions take copied drafts: the solo request's history.
     bool lookup_on() const { return o.suffix_draft > 0 && sessions_[0]->copy_drafts(); }
     std::optional<basalt::spec::SuffixDrafter> sfx;
@@ -393,6 +398,8 @@ private:
     void prompt_sfx_end() override;
     Flow prompt_end() override;
     bool turn_checkpoint_at_last_token() const override { return true; }
+    int64_t prompt_block_rows() const override { return std::max<int64_t>(1, rt_.session().prompt_block_rows()); }
+    int64_t prompt_exact_tokens() const override { return rt_.session().prompt_exact_tokens(); }
     DoneCounts done_counts() override;
     void report_request(const DoneCounts& dc) override { report_expert_counts(dc); }
     void progress_line(const char* tag, int64_t at_pos);
@@ -410,6 +417,7 @@ private:
     bool hybrid_drafts_ = false;   // the window's drafts are the drafter's (fill_drafts), not a lookup proposal
     bool drafter_before_ = false, drafter_after_ = false;   // the drafter ran before this round's window, after it
     std::vector<int32_t> drafts_, sbuf_;
+    std::vector<int32_t> unused_copy_;   // the lookup's proposal where the policy chose another window
     basalt::spec::WideCopy wide_copy_;   // how wide the request's copies go while it samples or a grammar holds it
     std::vector<float> conf_, window_conf_;
     int n_draft_ = 0;
