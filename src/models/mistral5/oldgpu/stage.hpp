@@ -194,7 +194,8 @@ private:
     backend::WeightMemory::Count counted_;
     cudaStream_t stream_ = nullptr;
     cudaStream_t beside_ = nullptr;      ///< a long chunk's recurrence and its routes on the way to the host
-    cudaEvent_t routed_ev_ = nullptr, normed_ev_ = nullptr;
+    cudaStream_t expert_stream_ = nullptr;   ///< the routed experts' products on this card
+    cudaEvent_t routed_ev_ = nullptr, computed_ev_ = nullptr, normed_ev_ = nullptr;
     std::vector<void*> owned_, owned_host_;
     core::LoadPlan plan_;                ///< load()'s tensors on their way to the card, until open() runs it
     std::vector<Block> blocks_;

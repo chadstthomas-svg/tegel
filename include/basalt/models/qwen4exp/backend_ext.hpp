@@ -452,6 +452,9 @@ struct QsaIndexArgs {
     const float* sin_tab = nullptr;
     QsaIndexerBuffers buffers;
     int rows = 0;
+    /// >= 0: pos_dev holds first_cell, first_cell + 1, ... (the caller knows a chunk's cells).  A card then pools the
+    /// chunk's blocks side by side, with the end state of the appends in order.
+    int64_t first_cell = -1;
     backend::Stream stream;
 };
 
@@ -767,33 +770,6 @@ struct RoutedAddArgs {
     backend::Stream stream;
 };
 
-/// The routes of a prompt's rows, found on the card: host_routing.hpp's router_topk_rows() for every row whose result the
-/// card's arithmetic settles, bit for bit.  ids[r * top_k] is kRouteOnHost for a row it does not settle (a logit that is not
-/// finite, a rounding too close to call, experts too close to order): the host routes that one from its logits.
-inline constexpr int32_t kRouteOnHost = -1;
-/// The logits of the rows left to the host, for it to take with the routes: `count` rows were left, and the first `rows` of
-/// them (in no order) are here, each with its row.  The caller sets count to 0 before the launch.
-struct RouteSpill {
-    int32_t* count = nullptr;   ///< device, one
-    int32_t* row = nullptr;     ///< device [rows]
-    float* logits = nullptr;    ///< device [rows][n_expert]
-    int rows = 0;               ///< the most it holds
-};
-struct RouteRowsArgs {
-    const float* logits = nullptr;   ///< device [rows][n_expert]
-    int32_t* ids = nullptr;          ///< device [rows][top_k]
-    float* weights = nullptr;        ///< device [rows][top_k]
-    RouteSpill spill;                ///< optional
-    int rows = 0;
-    int n_expert = 0;
-    int top_k = 0;
-    bool renorm = false;
-    /// For the kernel test: this lane of every row's warp decides, by itself and from the start, to leave the row to the host,
-    /// as one lane does whose own weight fails its rounding check.  A shuffle that such a lane would skip then stops the test.
-    int lone_lane = -1;
-    backend::Stream stream;
-};
-
 // ---------------------------------------------------------------------------------------------------------------
 // One to kRowTokens tokens: the steps of a layer in few launches.  Every result has the bits of the ops above.
 // ---------------------------------------------------------------------------------------------------------------
@@ -984,8 +960,6 @@ struct Ops {
     backend::Result (*routed_add)(backend::Device& device, const RoutedAddArgs& args) = nullptr;
     backend::Result (*norm_rope)(backend::Device& device, const NormRopeArgs& args) = nullptr;
     backend::Result (*row_hc_read)(backend::Device& device, const RowHcReadArgs& args) = nullptr;
-    /// Optional: refuses a geometry its warps do not hold, and the host routes.
-    backend::Result (*route_rows)(backend::Device& device, const RouteRowsArgs& args) = nullptr;
 };
 
 /// Bitmask of non-null function pointers in `ops` (null ops -> 0).

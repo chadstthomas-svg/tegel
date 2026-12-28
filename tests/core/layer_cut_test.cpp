@@ -33,6 +33,16 @@ int main() {
     check(cut(moe, {160.0, 1.35, 1e9}, {160.0, 1.0, 1e9}, 1), 23, "quick links leave it to the speeds");
     check(cut(dense, {100.0, 3.0}, {100.0, 1.0}, 1), 30, "a dense model goes by speed");
     check(cut(dense, {25.0, 3.0}, {100.0, 1.0}, 1), 25, "a dense model goes by speed as far as it fits");
+    {
+        std::vector<CutLayer> grows = moe;   // every fourth layer attends
+        for (size_t l = 3; l < grows.size(); l += 4) grows[l].grows = 14.0;
+        CutCard quick{160.0, 1.35}, other{160.0, 1.0};
+        check(cut(grows, quick, other, 1), 23, "what grows fits beside the experts' places: the cut stays");
+        quick.keeps = other.keeps = 70.0;   // 90 bytes left: 20 layers with five that grow, on either card
+        check(cut(grows, quick, other, 1), 20, "a card keeps the room for what grows");
+        quick.keeps = other.keeps = 120.0;
+        check(cut(grows, quick, other, 1), 23, "no cut has that room: the rule without it");
+    }
     const basalt::core::LayerCut slow = basalt::core::layer_cut(moe, {160.0, 9.0, 10.0}, {160.0, 9.0, 7.0}, 1, 40);
     check(slow.uploading > slow.computing, 1, "slow links set the pace");
     const basalt::core::LayerCut quick = basalt::core::layer_cut(moe, {160.0, 1.35, 1e9}, {160.0, 1.0, 1e9}, 1, 40);
