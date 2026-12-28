@@ -5,6 +5,7 @@
 #include "models/qwen4exp/cli/options.hpp"
 #include "models/qwen4exp/load/engine_local.hpp"
 #include "models/qwen4exp/meta.hpp"
+#include "models/qwen4exp/oldgpu_unread_flags.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/model_file.hpp"
@@ -74,6 +75,7 @@ public:
     bool shares_prompt_experts() const override { return true; }
     program::GpuModes gpu_modes() const override { return {kernels::kDmMaxX + 2, engine_local::SplitDrive::kMax, 2, true}; }
     bool before_sm80() const override { return true; }
+    std::vector<model::Flag> unread_flags() const override { return oldgpu_unread_flags(); }
 
     // pinned tiers; without --resident-experts a pack larger than free RAM is refused
     const char* quality_flags() const override { return "--spec 5 --adapt-swaps 0 --peer-adapt-swaps 0 --resident-experts"; }

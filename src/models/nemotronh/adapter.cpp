@@ -12,6 +12,7 @@
 //     adapter registers `pixtral`, `tekken` and `nemotronh` as the same split so either label loads.
 #include "models/nemotronh/adapter.hpp"
 
+#include "basalt/model/flag_table.hpp"
 #include "basalt/model/kv_formats.hpp"
 #include "basalt/model/memory_plan.hpp"
 #include "basalt/program/options.hpp"
@@ -51,6 +52,9 @@ public:
 #if defined(BASALT_TEGEL_OLDGPU)
     std::unique_ptr<model::LoadedModel> make_model() const override { return std::make_unique<oldgpu::Model>(); }
     bool before_sm80() const override { return true; }
+    std::vector<model::Flag> unread_flags() const override {   // one conversation at a time
+        return {model::Flag::max_running, model::Flag::resident_budget_gib};
+    }
     bool shares_prompt_experts() const override { return true; }
     program::GpuModes gpu_modes() const override { return {0, 2}; }   // split: the later layers on the second card
     void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& out) const override { oldgpu::Model::plan_memory(ask, out); }

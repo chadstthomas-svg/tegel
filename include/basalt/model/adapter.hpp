@@ -638,6 +638,7 @@ struct TokenNames {
 
 class FlagArgs;
 struct FlagRow;     // flag_table.hpp
+enum class Flag : int;
 struct MemoryAsk;   // memory_plan.hpp
 struct MemoryPlan;
 struct FlagValue;
@@ -711,6 +712,9 @@ public:
     /// Whether this build has the model's kernels for cards before sm_80 too (GTX 10, GTX 16, RTX 20). A build for older cards
     /// compiles upstream's for sm_80 and sm_86 only, so just a model with a runtime of its own there says yes.
     virtual bool before_sm80() const { return false; }
+    /// The flags the model takes that its runtime for older cards does not read, beside those that no such runtime reads
+    /// (no_effect_here): the start says of each one given that it has no effect.
+    virtual std::vector<Flag> unread_flags() const { return {}; }
     virtual TokenNames token_names() const = 0;
     /// The pre-tokenizer's name in the pack's tokenizer.json and its rule. `ignore_merges`: a piece that is itself a
     /// vocabulary entry is that token, not merged from its bytes (Hugging Face BPE's ignore_merges; llama.cpp ties it to
