@@ -5,14 +5,16 @@
 
 MODEL is a model of the settings file, by its alias or its file's name; with one model it can be left out. It lists what it tries
 first. Each choice is measured in turn, in the order A B B A, with text of the use you name. The faster one is written to the settings
-file, and the old file stays beside it. The answers stay the same: nothing here changes the model or the precision of its memory."""
+file, and the old file stays beside it. Nothing here changes the model or the precision of its memory."""
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -20,8 +22,9 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
-from serve import ROOT, bench, doctor, setup_models as table, setup_packs
+from serve import ROOT, bench, doctor, flag_table, setup_models as table, setup_packs
 from serve.config_check import problems
 from serve.setup import SetupError, another, doctor_report, write_config
 from serve.setup_cli import head, item, number, say, yes
@@ -29,10 +32,18 @@ from serve.setup_text import USES, memory
 from serve.util.config_json import load_config_json
 
 LIMIT_S = 300                               # no start of the model begins that would end after it
+ANSWER_S = 1200                             # a question that takes longer has failed
 DIE = 6                                     # cores that share a cache: fewer do not use up the RAM's speed, so one die alone cannot be faster
+CUT_STEP = 2                                # layers (of Nemotron and NemoChonk those with experts) that a cut is moved by
+OTHER = 30000                               # tokens of other text read before a turn is timed for the n-gram table
 LEAST = 0.03                                # a setting changes only for a turn that is shorter by this part
 WRITE, WRITE_MIN, WRITE_S = 256, 64, 20     # tokens written after each question: fewer where a start would write for longer than WRITE_S
-KEPT, COLD, NEW = 28000, 8300, 1100         # characters: of the kept chat (about 8,000 tokens), of a new chat (2,000) and of a follow-up's text (300)
+WRITE_FULL = 480                            # and with --full
+CHARS = 4                                   # characters of a token in the texts, about
+COLD = 2000                                 # tokens of a new chat
+# Tokens of the kept chat and of a follow-up in it. Coding with agents was seen to read about 25 new tokens for each one written, half of
+# its requests bring more than 12,000 new ones, and to chats of 40,000 and more.
+FOLLOW_UP, DEEP = (16000, 4000), (60000, 12000)
 FOR = {"coding": "code", "chat": "chat", "stories": "stories", "mix": "mix"}
 ASKS = {"code": "Write a new Python class for this module that records every change with a timestamp and can print a report. Answer with code only.",
         "chat": "I am new to this. Which three things should I look at first, and why? Explain in a friendly way.",
@@ -44,26 +55,41 @@ class TuneError(Exception):
 
 
 # ---- what there is to try
-# Each of these gives the choices for one setting, the present one first, as (label, entry of the settings file), or says in half a line
-# why there is nothing to try.
+# Each setting has a function that says why there is nothing to try, in half a line, or gives Choices. `state` is what the running server
+# says of the present entry (state_of); None before the first start.
+
+class Choices(NamedTuple):
+    now: str                                # what the present entry has
+    others: list[tuple[str, dict]]          # what else to try: (label, entry of the settings file)
+    text: str = ""                          # for the list before the start, where the labels are known only after it
+
 
 def card_list(entry: dict) -> list[str]:
     gpu = entry.get("gpu", 0)
     return [str(g) for g in gpu] if isinstance(gpu, list) else str(gpu).split(",")
 
 
-def on_cards(entry: dict, some: list[str], mode: str | None) -> dict:
-    out = {k: v for k, v in entry.items() if k not in ("gpu", "gpu-mode", "gpu-share")}
-    return {**out, "gpu": ",".join(some), **({"gpu-mode": mode} if len(some) == 2 else {})}
+def but(entry: dict, *without: str, **more) -> dict:
+    """The entry without some settings, and with others; `gpu_mode` stands for gpu-mode."""
+    return {k: v for k, v in entry.items() if k not in without} | {k.replace("_", "-"): v for k, v in more.items()}
 
 
 def fit_of(model: dict, entry: dict, report: dict, some: list[str]) -> dict:
     return table.fit(model, {**report, "usable_gpus": [int(i) for i in some]}, context=entry.get("max-context", 0))
 
 
-def cards(model: dict, entry: dict, report: dict, _folder: Path) -> list | str:
-    """One card or both."""
-    known, now = {str(c["index"]): c for c in table.usable_cards(report)}, card_list(entry)
+def names_of(report: dict) -> dict[str, str]:
+    return {str(c["index"]): table.short_name(c) for c in table.usable_cards(report)}
+
+
+def split_of(state: dict | None) -> tuple[int, int] | None:
+    """(parts on the first card, all parts), where two cards share the layers."""
+    m = re.fullmatch(r"split:(\d+)/(\d+)", (state or {}).get("two_cards") or "")
+    return m and (int(m[1]), int(m[2]))
+
+
+def cards(model: dict, entry: dict, report: dict, _folder: Path, _state) -> Choices | str:
+    known, now = names_of(report), card_list(entry)
     others = [i for i in known if i not in now]
     if len(now) == 1 and not others:
         return "there is one card"
@@ -75,36 +101,85 @@ def cards(model: dict, entry: dict, report: dict, _folder: Path) -> list | str:
         return "less of the model would lie in memory on one card"
 
     def label(some):
-        return " and ".join(table.short_name(known[i]) for i in some) if len(some) == 2 else f"{table.short_name(known[some[0]])} alone"
-    return [(label(now), entry), (label(then), on_cards(entry, then, model["two-cards"]))]
+        return " and ".join(known[i] for i in some) if len(some) == 2 else f"{known[some[0]]} alone"
+    mode = {"gpu_mode": model["two-cards"]} if len(then) == 2 else {}
+    return Choices(label(now), [(label(then), but(entry, "gpu-mode", "gpu-share", gpu=",".join(then), **mode))])
 
 
-def first_card(_model: dict, entry: dict, report: dict, _folder: Path) -> list | str:
-    known, now = {str(c["index"]): table.short_name(c) for c in table.usable_cards(report)}, card_list(entry)
-    if len(now) != 2 or not all(i in known for i in now):
-        return "one card is used"
+def two_cards(entry: dict, report: dict) -> str:
+    """Why nothing about a pair of cards can be tried; empty: it can."""
+    known, now = names_of(report), card_list(entry)
+    return "" if len(now) == 2 and all(i in known for i in now) else "one card is used"
+
+
+def first_card(_model: dict, entry: dict, report: dict, _folder: Path, _state) -> Choices | str:
+    if why := two_cards(entry, report):
+        return why
+    now, known = card_list(entry), names_of(report)
     if known[now[0]] == known[now[1]]:
         return "the cards are of one kind"
-    return [(known[now[0]], entry), (known[now[1]], on_cards(entry, now[::-1], entry.get("gpu-mode")))]
+    return Choices(known[now[0]], [(known[now[1]], but(entry, "gpu-share", gpu=",".join(now[::-1])))])
 
 
-def drafter(model: dict, entry: dict, _report: dict, folder: Path) -> list | str:
-    if "drafter" not in model:
-        return "the model has none"
-    on, off = dict(model["drafter"]["on"]), dict(model["drafter"]["off"])
+def second_card(model: dict, entry: dict, report: dict, _folder: Path, state) -> Choices | str:
+    """Whether the cards share the layers, or the second one only holds and computes experts."""
+    if why := two_cards(entry, report):
+        return why
+    if model.get("two-cards") != "auto":
+        return "the model knows one way to use two cards"
+    ways = {"split": "takes a part of the layers", "peer": "helps with the experts"}
+    now = ((state or {}).get("two_cards") or "").partition(":")[0]
+    if state is not None and now not in ways:
+        return "the engine uses one card"
+    other = "peer" if now == "split" else "split"
+    return Choices(ways.get(now, ""), [(ways[other], but(entry, "gpu-share", gpu_mode=other))] if now else [], " or ".join(ways.values()))
+
+
+def layer_cut(_model: dict, entry: dict, report: dict, _folder: Path, state) -> Choices | str:
+    """The cut that the engine chose, and those CUT_STEP layers either side."""
+    if why := two_cards(entry, report):
+        return why
+    if state is None:
+        return Choices("", [], f"where the engine puts it, or {CUT_STEP} layers to either side")
+    if (cut := split_of(state)) is None:
+        return "the cards do not share the layers"
+    return Choices(f"{cut[0]} of {cut[1]} on the first card", [c for step in (CUT_STEP, -CUT_STEP) if (c := moved(entry, cut, step))])
+
+
+def moved(entry: dict, cut: tuple[int, int], step: int) -> tuple[str, dict] | None:
+    first, parts = cut[0] + step, cut[1]
+    return (f"{first} of {parts}", but(entry, gpu_mode="split", gpu_share=f"{first},{parts - first}")) if 0 < first < parts else None
+
+
+def drafting(model: dict, entry: dict, _report: dict, folder: Path, state) -> Choices | str:
+    """The drafter, lookup in the chat, or both. Which models have lookup, and with which number, is what data/flags.toml says."""
+    drafter, lookup = model.get("drafter"), flag_table.load()["engine"]["suffix-draft"]
+    looks = model["arch"] in lookup["flag"]["models"]
+    on, off = (dict(drafter[k]) for k in ("on", "off")) if drafter else ({}, {})
     if "mtp" in on:                                             # a file of its own, beside the model's
         on["mtp"] = entry.get("mtp") or Path(entry["model"]).with_name(on["mtp"]).as_posix()
         if not (folder / on["mtp"]).is_file():
-            return "its file is not on this PC, tegel setup downloads it"
-    now = "mtp" in entry if "mtp" in on else entry.get("spec") != 0
-    rest = {k: v for k, v in entry.items() if k not in on.keys() | off.keys()}
-    choices = [("on", {**rest, **on}), ("off", {**rest, **off})]
-    return choices if now else choices[::-1]
+            drafter = None
+    if not drafter and not looks:
+        return "the model has no drafter"
+    names = {(True, True): "the drafter and repeats from the chat", (True, False): "the drafter alone",
+             (False, True): "repeats from the chat alone", (False, False): "none"}
+    ways = [(True, looks), *([(True, False), (False, "spec" not in off)] if looks else [(False, False)])] if drafter else [(False, True), (False, False)]
+    ways = list(dict.fromkeys(ways))
+    if state is None:
+        return Choices("", [], ", or ".join(names[w] for w in ways))
+    drafts = bool(drafter) and ("mtp" in entry if "mtp" in on else entry.get("spec") != 0)
+    now = drafts, bool(state.get("lookup"))
+
+    def entry_of(way):
+        copies = {"suffix-draft": lookup["flag"]["default"] if way[1] else 0} if looks else {}
+        return but(entry, *on, *off, "suffix-draft") | (on if way[0] else off) | copies
+    return Choices(names[now], [(names[w], entry_of(w)) for w in ways if w != now])
 
 
-def threads(model: dict, entry: dict, report: dict, _folder: Path) -> list | str:
-    """The performance cores alone, the cores of one die, all of them, and the engine's own number: each core as fast as the others and
-    near the same cache is the case where all of them are right."""
+def threads(model: dict, entry: dict, report: dict, _folder: Path, _state) -> Choices | str:
+    """The engine takes every physical core, which is right where each is as fast as the others and near the same cache. Else: the
+    performance cores alone, or the cores of one die."""
     cpu = report.get("cpu") or {}
     own, all_cores = cpu.get("expert_threads"), cpu.get("cores")
     if not own or not all_cores:
@@ -114,29 +189,49 @@ def threads(model: dict, entry: dict, report: dict, _folder: Path) -> list | str
     dies = cpu.get("l3_cores") or []
     now = entry.get("pool-workers") or own
     some = [own, cpu.get("performance_cores") or own, dies[0] if len(dies) > 1 and dies[0] >= DIE else own]
-    some = [n for n in dict.fromkeys(some) if 1 < n <= own and n != now]          # more would only spend a quota sooner
+    some = [n for n in dict.fromkeys(some) if 1 < n <= own and n != now]            # more would only spend a quota sooner
     if not some:
         return f"its {all_cores} cores are alike" if all_cores == own else "it has the threads that its quota allows"
-    rest = {k: v for k, v in entry.items() if k != "pool-workers"}
-    return [(str(now), entry), *((str(n), rest if n == own else {**rest, "pool-workers": n}) for n in some)]
+    return Choices(str(now), [(str(n), but(entry, "pool-workers", **({} if n == own else {"pool_workers": n}))) for n in some])
 
 
-def ngram_table(model: dict, entry: dict, report: dict, _folder: Path) -> list | str:
+def ngram_table(model: dict, entry: dict, report: dict, _folder: Path, _state) -> Choices | str:
     """The n-gram table on the drive, of which the system keeps in RAM what was read, or whole in RAM."""
     size, f = model.get("memory", {}).get("ngram", 0), fit_of(model, entry, report, card_list(entry))
     if not size:
         return "the model has none"
     if not hasattr(os, "posix_fadvise"):
         return "tune can measure it only on Linux"
-    in_ram = entry.get("ple-io") == "ram"
-    if not in_ram and (short := f["ram"] + size - f["ram_free"]) > 0:
+    places = [("on the drive", but(entry, "ple-io")), (f"in RAM, where it keeps {memory(size)} for as long as the model is loaded", but(entry, ple_io="ram"))]
+    if entry.get("ple-io") == "ram":
+        return Choices(places[1][0], places[:1])
+    if (short := f["ram"] + size - f["ram_free"]) > 0:
         return f"RAM lacks {memory(short, up=True)} to hold it"
-    rest = {k: v for k, v in entry.items() if k != "ple-io"}
-    choices = [("on the drive", rest), ("in RAM", {**rest, "ple-io": "ram"})]
-    return choices[::-1] if in_ram else choices
+    return Choices("on the drive", places[1:])
 
 
-SETTINGS = {"Cards": cards, "Drafter": drafter, "CPU threads": threads, "N-gram table": ngram_table, "First card": first_card}     # by expected gain
+def long_chats(model: dict, entry: dict, report: dict, _folder: Path, _state) -> Choices | str:
+    """Whether the conversation lies in VRAM, or in RAM so that the card holds more experts."""
+    f = fit_of(model, entry, report, card_list(entry))
+    context = f["context"]
+    if "history-kib" not in model["takes"]:
+        return "the model keeps them in VRAM"
+    if context < sum(DEEP) + 2 * table.RESIDENT:
+        return "the longest chat is too short for it"
+    if entry.get("kv-resident"):
+        return Choices("in RAM", [("in VRAM", but(entry, "kv-resident"))])
+    if f["history"]:
+        return "they are in RAM already, since VRAM is too small"
+    if f["ram"] + context * model["takes"]["history-kib"] * 1024 > f["ram_free"]:
+        return "RAM has no room for them"
+    return Choices("in VRAM", [("in RAM", but(entry, kv_resident=table.RESIDENT))])
+
+
+# in the order in which they are tried: what is expected to gain most first, and what changes the ground for others before those
+SETTINGS = {"Cards": cards, "First card": first_card, "Drafting": drafting, "Second card": second_card, "Layer cut": layer_cut,
+            "CPU threads": threads, "N-gram table": ngram_table, "Long chats": long_chats}
+ONLY_FULL = {"Long chats"}                  # a start takes minutes there
+TOLD = {"Drafting", "Second card", "Layer cut"}     # the server says what it made of these, so a choice without effect shows after one start
 
 
 def model_of(entry: dict, folder: Path) -> dict | None:
@@ -147,18 +242,33 @@ def model_of(entry: dict, folder: Path) -> dict | None:
 
 # ---- the measurement
 
-def text_of(use: str) -> list[list[dict]]:
+def user(text: str) -> dict:
+    return {"role": "user", "content": text}
+
+
+def sources() -> str:
+    return "".join(p.read_text(encoding="utf-8") for d in ("serve/engine", "serve") for p in sorted((ROOT / d).glob("*.py")))
+
+
+def other_text() -> list[dict]:
+    """A chat of about OTHER tokens that has nothing of text_of()'s: it leaves the rows of the n-gram table in the page cache that much of
+    any text shares, as earlier chats would."""
+    return [user("".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "docs/oldgpu").glob("*.md")))[:OTHER * CHARS])]
+
+
+def text_of(use: str, context: int, full: bool = False) -> list[list[dict]]:
     """The chats of one start: the first gets the server going, each of the others is a turn that is timed. For coding and a mix it is a
     question in a chat that is kept, for chat and stories the beginning of one."""
-    def user(text):
-        return {"role": "user", "content": text}
     doc = (ROOT / "docs/running.md").read_text(encoding="utf-8")
     if use in ("chat", "stories"):
-        return [[user("Say hello.")], [user(doc[:COLD] + "\n\n" + ASKS[use])]]
-    code = "".join((ROOT / "serve" / name).read_text(encoding="utf-8") for name in ("engine/process_slots.py", "setup_fetch.py"))
-    chat = [user(code[:KEPT] + "\n\nThis is the module I work on. Read it, I have questions about it.")]
-    told = {"role": "assistant", "content": "I have read the module. What would you like to know or change?"}
-    more = {"code": code[KEPT:KEPT + NEW], "chat": doc[:NEW], "stories": doc[NEW:2 * NEW]}
+        return [[user("Say hello.")], [user(doc[:COLD * CHARS] + "\n\n" + ASKS[use])]]
+    kept, new = DEEP if full and context >= 2 * DEEP[0] else FOLLOW_UP
+    if context < 2 * kept:                                  # a short chat then, of the same shape
+        kept, new = context // 2, context // 8
+    code = sources()
+    chat = [user(code[:kept * CHARS] + "\n\nThis is the project I work on. Read it, I have questions about it.")]
+    told = {"role": "assistant", "content": "I have read it. What would you like to know or change?"}
+    more = {"code": code[kept * CHARS:(kept + new) * CHARS], "chat": doc[:1100], "stories": doc[1100:2200]}
     return [chat, *([*chat, told, user(f"{more[k]}\n\n{ASKS[k]}")] for k in (("code",) if use == "code" else ASKS))]
 
 
@@ -166,7 +276,7 @@ def request(base: str, chat: list[dict], count: int) -> dict:
     body = {"model": "tune", "messages": chat, "max_tokens": count, "temperature": 0, "ignore_eos": True, "chat_template_kwargs": {"enable_thinking": False}}
     req = urllib.request.Request(base + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=LIMIT_S) as r:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=ANSWER_S) as r:
             doc = json.load(r)
         used, times = doc["usage"], doc["timings"]
         return {"read": times["prompt_ms"] / 1e3, "write": times["predicted_ms"] / 1e3, "prompt": used["prompt_tokens"],
@@ -176,52 +286,95 @@ def request(base: str, chat: list[dict], count: int) -> dict:
 
 
 class Tune:
-    def __init__(self, engine_bin: str, config: Path, use: str, limit: float):
-        self.engine_bin, self.config, self.use, self.limit = engine_bin, config, use, limit
-        self.start, self.count, self.longest = time.monotonic(), 0, 0.0
+    """The starts of one tune: what was measured, and the time that is left."""
 
-    def measure(self, entry: dict, shared: dict) -> dict:
-        """Starts the server with this entry and times the turns: seconds of reading and of writing."""
-        chats = text_of(self.use)
+    def __init__(self, engine_bin: str, config: Path, use: str, limit: float, shared: dict, context: int, full: bool = False):
+        self.engine_bin, self.config, self.use, self.limit, self.shared = engine_bin, config, use, limit, shared
+        self.context, self.full = context, full
+        self.start, self.count, self.longest = time.monotonic(), 0, 0.0
+        self.last: tuple[dict, dict | None] = {}, None      # the newest entry and run of the present choice
+
+    def measure(self, entry: dict, title: str = "") -> dict:
+        """Starts the server with this entry and times the turns: seconds of reading and of writing, and what the server says of itself."""
+        chats = text_of(self.use, self.context, self.full)
         entry = {k: v for k, v in entry.items() if not k.startswith("conversation-cache-disk")}         # these chats are nobody's
         with tempfile.TemporaryDirectory(prefix="tegel-tune-") as tmp:
             trial = self.config.with_name(f".{self.config.name}.tune")          # beside the settings, whose paths are relative to them
             try:
-                trial.write_text(json.dumps({"version": 2, "engine": shared, "models": [entry]}), encoding="utf-8")
+                trial.write_text(json.dumps({"version": 2, "engine": self.shared, "models": [entry]}), encoding="utf-8")
                 with bench.OwnServer(self.engine_bin, ["--config", str(trial), "--totals-file", "none"], Path(tmp) / "server.log", quiet) as server:
+                    state = {**state_of(server.base), "drafter": (entry.get("mtp"), entry.get("spec"))}
+                    if title == "N-gram table":
+                        request(server.base, other_text(), 1)
                     first = request(server.base, chats[0], 16)
                     if not self.count:
                         each = WRITE_S / (len(chats) - 1) * first["written"] / first["write"]
-                        self.count = int(max(WRITE_MIN, min(WRITE, each)))
+                        self.count = WRITE_FULL if self.full else int(max(WRITE_MIN, min(WRITE, each)))
                     turns = [request(server.base, chat, self.count) for chat in chats[1:]]
             finally:
                 trial.unlink(missing_ok=True)
-        return {"read": sum(t["read"] for t in turns), "write": sum(t["write"] for t in turns), "turns": turns}
+        return {"read": sum(t["read"] for t in turns), "write": sum(t["write"] for t in turns), "turns": turns, "state": state}
 
-    def compare(self, title: str, now: tuple, other: tuple, shared: dict) -> dict:
+    def timed(self, title: str, label: str, entry: dict) -> dict:
+        """measure() with its line on the screen."""
+        began = time.monotonic()
+        print(f"  {title}: {label}", end="", flush=True)
+        if title == "N-gram table":
+            forget_table(self.config.parent / entry["model"])
+        try:
+            run = self.measure(entry, title)
+        except bench.BenchError:
+            print(": does not start", flush=True)
+            raise
+        self.longest = max(self.longest, time.monotonic() - began)
+        print(f": reading {run['read']:.2f} s, writing {run['write']:.2f} s", flush=True)
+        return run
+
+    def present(self, title: str, label: str, entry: dict, starts: int) -> dict | None:
+        """The present choice's first run: its newest one, if that was measured the same way. None: there is no time for `starts` more."""
+        known = title != "N-gram table" and self.last[0] == entry
+        if time.monotonic() - self.start + (starts + (not known)) * self.longest > self.limit:
+            return None
+        if known:
+            return self.last[1]
+        run = self.timed(title, label, entry)
+        if title != "N-gram table":                         # the page cache was emptied for that one
+            self.last = entry, run
+        return run
+
+    def compare(self, title: str, now: tuple, other: tuple) -> dict:
         """Two choices of a setting, in the order A B B A: what was measured, with what decide() says. It ends as soon as the other one
         cannot win any more. One that this PC cannot run loses."""
         out = {"title": title, "arms": (now, other), "runs": ([], [])}
-        for step, arm in enumerate((0, 1, 1, 0)):
-            began = time.monotonic()
-            if began - self.start + (4 - step) * self.longest > self.limit:
-                break
-            print(f"  {title}: {out['arms'][arm][0]}", end="", flush=True)
-            if title == "N-gram table":
-                forget_table(self.config.parent / now[1]["model"])
-            try:
-                run = self.measure(out["arms"][arm][1], shared)
-            except bench.BenchError as e:
-                if arm == 0:
-                    raise
-                print(": does not start", flush=True)
-                return {**out, "pick": 0, "decided": True, "gain": None, "failed": str(e)}
-            out["runs"][arm].append(run)
-            self.longest = max(self.longest, time.monotonic() - began)
-            print(f": reading {run['read']:.2f} s, writing {run['write']:.2f} s", flush=True)
-            if arm == 1 and turn(run) >= turn(out["runs"][0][0]):
-                break
-        return {**out, **decide(out["runs"])}
+        a, b = out["runs"]
+        if (first := self.present(title, *now, 3)) is None:
+            return {**out, **decide(out["runs"])}
+        a.append(first)
+        try:
+            b.append(self.timed(title, *other))
+            if title in TOLD and b[0]["state"] == first["state"]:
+                return {**out, "pick": 0, "decided": True, "gain": None, "failed": "changes nothing here"}
+            if turn(b[0]) < turn(first):
+                b.append(self.timed(title, *other))
+                a.append(self.timed(title, *now))
+        except bench.BenchError:
+            if len(b) == 2:                                 # then it was the present choice
+                raise
+            return {**out, "pick": 0, "decided": True, "gain": None, "failed": "does not start"}
+        out |= decide(out["runs"])
+        if title != "N-gram table":
+            self.last = out["arms"][out["pick"]][1], out["runs"][out["pick"]][-1]
+        return out
+
+
+def quiet(_text: str) -> None:
+    pass
+
+
+def state_of(base: str) -> dict:
+    """What the server says that it made of its settings."""
+    status = bench.get(base, "/v1/status") or {}
+    return {"two_cards": status.get("two_cards"), "lookup": (status.get("drafting") or {}).get("lookup")}
 
 
 def turn(run: dict) -> float:
@@ -229,7 +382,7 @@ def turn(run: dict) -> float:
 
 
 def forget_table(pack: Path) -> None:
-    """Drops the n-gram table from the system's page cache, so that a start finds it as a text that is new to this PC does."""
+    """Drops the n-gram table from the system's page cache, so that the starts that are compared find it alike."""
     file = setup_packs.ModelFile(str(pack))
     at, _ = file.section("gguf")
     found = json.loads(file.read("meta"))["tensors"]["per_layer_token_embd.weight"]
@@ -267,7 +420,7 @@ def result_text(r: dict) -> str:
     kept, other = r["arms"][r["pick"]][0], r["arms"][1 - r["pick"]][0]
     what = f"{r['title']}: {'now' if r['pick'] else 'stays'} {kept}"
     if "failed" in r:
-        return f"{what}. The model does not start with {other}"
+        return f"{what}. {other[0].upper()}{other[1:]}: {r['failed']}"
     if r["gain"] is None:
         return f"{what}. Not measured: the time was up; tegel tune --full measures it"
     a, b = seconds(r["runs"][r["pick"]]), seconds(r["runs"][1 - r["pick"]])
@@ -293,9 +446,13 @@ def note_of(config: Path) -> dict:
 def write_note(config: Path, engine_bin: str, model: str, use: str, results: list[dict], before: Path | None) -> None:
     version = subprocess.run([engine_bin, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
     doc = {"what": "measured on this PC by tegel tune", "date": time.strftime("%Y-%m-%d %H:%M"), "version": version, "model": model, "for": use,
-           "before": before.name if before else note_of(config).get("before"), "results": [
+           "before": before.name if before else note_of(config).get("before"), "settings": digest(config), "results": [
                {"setting": r["title"], "text": result_text(r), "runs": {label: runs for (label, _), runs in zip(r["arms"], r["runs"])}} for r in results]}
     note_path(config).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def digest(config: Path) -> str:
+    return hashlib.sha256(config.read_bytes()).hexdigest() if config.is_file() else ""
 
 
 def undo(config: Path) -> str:
@@ -304,6 +461,8 @@ def undo(config: Path) -> str:
     old = config.with_name(name) if isinstance(name, str) and name and name == Path(name).name else None
     if old is None or not old.is_file():
         raise TuneError(f"there is nothing to undo for {config}")
+    if config.exists() and note_of(config).get("settings") != digest(config):
+        raise TuneError(f"{config.name} was changed after the tune, so nothing is put back. The settings from before the tune are in {old.name}")
     aside = another(config)
     if config.exists():
         config.rename(aside)
@@ -349,16 +508,19 @@ class Tuning:
         self.index = pick_model(self.doc, wanted)
         self.entry, self.shared = self.doc["models"][self.index], self.doc.get("engine", {})
         self.name = str(self.entry.get("alias") or Path(self.entry["model"]).name)
-        if both := self.shared.keys() & {"gpu", "gpu-mode", "gpu-share", "mtp", "spec", "pool-workers", "ple-io"}:
+        if both := self.shared.keys() & {"gpu", "gpu-mode", "gpu-share", "mtp", "spec", "suffix-draft", "pool-workers", "ple-io", "kv-resident"}:
             raise TuneError(f"{config.name} sets {' and '.join(sorted(both))} for all models under \"engine\": move it to the model first")
         self.report = report or doctor_report(engine_bin)
         self.model = model_of(self.entry, config.absolute().parent)
         found = {title: self.choices(title) for title in SETTINGS} if self.model else {}
-        self.trials = {title: c for title, c in found.items() if isinstance(c, list)}
+        for title in ONLY_FULL & found.keys():
+            if not full and not isinstance(found[title], str):
+                found[title] = "only with --full, it takes several minutes"
+        self.trials = {title: c for title, c in found.items() if not isinstance(c, str)}
         self.left_out = {title: c for title, c in found.items() if isinstance(c, str)}
 
-    def choices(self, title: str) -> list | str:
-        return SETTINGS[title](self.model, self.entry, self.report, self.config.absolute().parent)
+    def choices(self, title: str, state: dict | None = None) -> Choices | str:
+        return SETTINGS[title](self.model, self.entry, self.report, self.config.absolute().parent, state)
 
     def nothing(self) -> str:
         why = "; ".join(f"{title}: {text}" for title, text in self.left_out.items()) or "tune does not know this model family"
@@ -370,29 +532,59 @@ class Tuning:
         if "loaded" in (bench.get(f"http://127.0.0.1:{port}", "/health") or {}):
             raise TuneError(f"Tegel is running on port {port}: stop it, then start tune again")
         say(f"Tune measures on this PC what is faster for {self.name}:\n")
-        for title, choices in self.trials.items():
-            say((title, "label"), ": " + " or ".join(label for label, _ in choices), indent=2, hang=4)
+        for title, c in self.trials.items():
+            say((title, "label"), ": " + (c.text or " or ".join([c.now, *(label for label, _ in c.others)])), indent=2, hang=4)
         for title, why in self.left_out.items():
             say((f"Not {title}: {why}", "secondary"), indent=2, hang=4)
-        starts = sum(4 * (len(c) - 1) for c in self.trials.values())
         used = in_use(table.usable_cards(self.report))
-        say(f"\nIt starts the model up to {starts} times and takes "
-            + ("as long as that needs, half a minute to two minutes each." if self.full else f"about {LIMIT_S // 60} minutes at most.")
+        say("\nIt starts the model again for each of them, "
+            + ("one to four times, half a minute to some minutes each." if self.full else f"for about {LIMIT_S // 60} minutes at most.")
             + " The cards must be free, so close games and other programs that use them" + (f" (in use now: {used})" if used else "")
             + ". Ctrl+C stops it and changes nothing.")
 
+    def plan(self, run: Tune, state: dict) -> None:
+        """Says what the time is enough for, by the start that was just measured, and sets the limit: LIMIT_S, or what the first setting
+        takes where that is more."""
+        each = run.longest
+        needs = [(title, 3 * len(c.others)) for title in SETTINGS if title not in ONLY_FULL and not isinstance(c := self.choices(title, state), str)]
+        if not needs:
+            return
+        run.limit = max(LIMIT_S, 1.1 * each * (1 + needs[0][1]))
+        fits, left = [], run.limit / each - 1
+        for title, starts in needs:                         # in the order in which they are tried
+            if starts > left and fits:
+                break
+            fits.append(title)
+            left -= starts
+        rest = [title for title, _ in needs[len(fits):]]
+        say(f"\nA start takes {each:.0f} s here, so {math.ceil(run.limit / 60)} minutes at most are enough for: {', '.join(fits)}."
+            + (f" These follow only if time is left: {', '.join(rest)}. With --full all of them are measured." if rest else "") + "\n")
+
     def run(self, use: str) -> None:
         """Measures, writes the settings if something is faster, and the note beside them."""
-        run, results = Tune(self.engine_bin, self.config, use, math.inf if self.full else LIMIT_S), []
+        context = fit_of(self.model, self.entry, self.report, card_list(self.entry))["context"]
+        run, results = Tune(self.engine_bin, self.config, use, math.inf, self.shared, context, self.full), []
         print(flush=True)
-        for title in SETTINGS:
-            choices = self.choices(title)
-            if isinstance(choices, str):
+        state = run.present("Now", "as it is", self.entry, 0)["state"]
+        if not self.full:
+            self.plan(run, state)
+        for title in SETTINGS:                              # all: what is kept for one decides what there is to try for the next
+            if title in ONLY_FULL and (not self.full or use in ("chat", "stories")):        # nothing is kept there
                 continue
-            now, *others = choices
-            for other in others:
-                results.append(run.compare(title, now, other, self.shared))
-                now = results[-1]["arms"][results[-1]["pick"]]
+            if isinstance(c := self.choices(title, state), str):
+                continue
+            now, others, further = (c.now, self.entry), list(c.others), False
+            while others:
+                other = others.pop(0)
+                results.append(r := run.compare(title, now, other))
+                if r["pick"]:
+                    now, state = other, r["runs"][1][-1]["state"]
+                    if title == "Layer cut":                # one step more this way, and none the other way
+                        cut, before = split_of(state), split_of(r["runs"][0][-1]["state"])
+                        others = [] if further else [c for c in [moved(now[1], cut, cut[0] - before[0])] if c]
+                        further = True
+                elif r["runs"][0]:
+                    state = r["runs"][0][-1]["state"]
             self.entry = now[1]
         head("Measured on this PC")
         for r in results:
@@ -431,7 +623,6 @@ def main(argv: list[str]) -> int:
     if problems := doctor.environment_problems():
         print("tegel tune: error: " + "\n".join(problems), file=sys.stderr)
         return 1
-    from serve import flag_table
     from serve.config import parser_arguments
     ap = argparse.ArgumentParser(prog="tegel tune", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     for key, entry in flag_table.load()["tune"].items():

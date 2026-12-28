@@ -176,6 +176,7 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk and Qwen4 (one card) read 8,192 rows, Flash-Next 4,096, 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
 - **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes.
+- **Not done:** the sizes are constants. No flag sets them (`--prefill` has no effect here), and `tegel tune` does not try others.
 
 ### 7 Expert swaps and a start profile
 - **What:** `core::ExpertHeat` counts uses, and hot experts replace cold ones. A profile in `data/profiles` says which start on the card.

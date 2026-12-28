@@ -50,6 +50,9 @@ The numbers are calculated from the sizes of the model's parts, for a chat of 12
 - **RAM:** the experts that are not in VRAM, and 4 GB beside them: 2 GB for the program and 2 GB that it leaves free. It is compared with what
   is free now, so closing other programs can change the answer.
 - **Slower: ... read from the SSD:** the experts do not all fit in RAM, and the missing ones are read when they are needed.
+- **Slower: ... leaves no room for experts:** the chat takes the VRAM that would hold them, and the CPU computes them. Inkling 2 Mini on one
+  RTX 3070 wrote 15 tok/s with `max-context` 131,072 and 24 to 25 with 65,536 (measured: 128 tokens after a new prompt of 8,297, two starts each,
+  commit 84850e978).
 - **Slower: ... run from RAM:** a model without experts does not fit in VRAM, and a part of its layers is computed from RAM.
 - **Does not fit:** even that is not enough, and the size cannot be chosen. About 0.6 GB of each card count as taken by the driver and a desktop.
 
@@ -71,32 +74,42 @@ and Qwen3.8-27B have theirs in the model's file, and `spec` turns it on or off.
 ```sh
 bin/tegel tune                 # the model in basalt_config.json; with several, add its alias
 bin/tegel tune --for coding    # the answer to its question: coding, chat, stories or mix
-bin/tegel tune --full          # everything there is to try, without the time limit
+bin/tegel tune --full          # everything there is to try, with longer chats and without the time limit
 bin/tegel tune --undo          # the settings from before it
 ```
 
-The engine sets most things by itself at each start. Tune measures what it does not. It first lists what it will try, and what not and why:
+The engine sets most things by itself at each start. Tune measures what it does not, or what it can only calculate. It first lists what it
+will try, and what not and why, and tries it in this order:
 
 | Setting | Choices | Tried where |
 |---|---|---|
 | Cards (`gpu`, `gpu-mode`) | one or both | the PC has two, and one alone holds as much of the model in memory |
-| Drafter (`mtp`, `spec`) | on or off | the model has one and its file is there |
+| First card (`gpu`) | either | two different cards are used |
+| Drafting (`mtp`, `spec`, `suffix-draft`) | the drafter, repeats from the chat, both or none | the model has one of them, and the drafter's file is there |
+| Second card (`gpu-mode`) | takes a part of the layers, or helps with the experts | the model can do both: NemoChonk and Inkling |
+| Layer cut (`gpu-share`) | where the engine puts it, or 2 layers to either side; if one is faster, 2 more that way | two cards share the layers |
 | CPU threads (`pool-workers`) | all cores, the performance cores, the cores of one die of 6 or more | the CPU computes a part of the model, and its cores are not alike |
 | N-gram table (`ple-io`) | on the drive or in RAM | Qwen4-35B-A3B and Flash-Next on Linux, with RAM to spare for the whole table |
-| First card (`gpu`) | either | two different cards are used |
+| Long chats (`kv-resident`) | the chat in VRAM, or in RAM with more experts in VRAM | only with `--full`, for coding and a mix, where VRAM can hold the chat |
 
-It starts the model on a free port with each choice and times whole turns, in the order A B B A: a follow-up question in a chat of about
-8,000 tokens for coding and a mix, a new chat of about 2,000 tokens for chat and stories, and up to 256 tokens written. The text is of the
-kind you name. For a mix it is one turn each of code, chat and story. Before each start for the n-gram table, the table is dropped from the
-system's page cache, as if the text were new to the PC.
+It starts the model on a free port with each choice and times whole turns, in the order A B B A. A choice that is slower at its first run, or
+that changes nothing on this PC, is not run again.
+
+- **Coding and a mix:** a question with about 4,000 new tokens in a chat of about 16,000. With `--full` it is 12,000 new tokens in a chat of
+  60,000, which is what agents send most. For a mix it is one turn each of code, chat and story, and the last two bring about 300 tokens.
+- **Chat and stories:** a new chat of about 2,000 tokens.
+- It writes 256 tokens after each, fewer on a slow PC, and 480 with `--full`.
+- **N-gram table:** each start first reads about 30,000 tokens of other text, so that the system's page cache holds what earlier chats leave
+  there. The result says how much RAM the table keeps.
 
 A setting changes only if both of its runs were faster than both of the other's, by at least 3 % and by more than the runs of one choice
-differ. Otherwise the present one stays. The time of the whole turn decides; the result shows reading and writing apart. The answers stay
-the same, since neither the model nor its precision changes.
+differ. Otherwise the present one stays. The time of the whole turn decides; the result shows reading and writing apart. Neither the model nor
+its precision changes. With other cards an answer can still get other words, since not every kind of card rounds alike.
 
-It takes about 5 minutes at most, and says what it did not get to. The cards must be free: stop Tegel, and close games. Ctrl+C stops it and
-changes nothing. The old settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with
-date, version and model, are in `basalt_config.tune.json`. They are for this PC only.
+After the first start tune says for which settings 5 minutes are enough on this PC. If a start is so slow that they would not decide even
+one, it takes the time for the first. The cards must be free: stop Tegel, and close games. Ctrl+C stops it and changes nothing. The old
+settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with date, version and model, are
+in `basalt_config.tune.json`. They are for this PC only. `--undo` does nothing if the settings were changed after the tune.
 
 ## Another model from Hugging Face
 

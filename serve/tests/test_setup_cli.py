@@ -64,7 +64,7 @@ def test_a_link_in_the_terminal(pc, monkeypatch, capsys):
             raise setup_fetch.FetchError("nothing there")
         return [{**known[0], "model": "a/b", "name": "Linked"}]
     monkeypatch.setattr(setup_link, "look", look)
-    answers = iter(["2", "", "2", "http://evil", "2", "a/b", "y", "", "", "", "1", "n"])
+    answers = iter(["2", "", "2", "http://evil", "2", "a/b", "y", "", "", "", "1", "", "n"])
     monkeypatch.setattr(setup_cli, "ask", lambda q: next(answers))
     setup_cli.run(pc)
     shown = capsys.readouterr().out
@@ -86,7 +86,7 @@ def test_the_yes_for_a_link_comes_when_its_numbers_are_known(pc, tmp_path, monke
     monkeypatch.setattr(pc, "_inspect", inspect)
     said = []
 
-    def answer(question, answers=iter(["2", "a/b", "n", "2", "y", "", "", "n"])):
+    def answer(question, answers=iter(["2", "a/b", "n", "2", "y", "", "", "", "n"])):
         said.append((question, capsys.readouterr().out))
         return next(answers)
     monkeypatch.setattr(setup_cli, "ask", answer)
@@ -100,7 +100,7 @@ def test_the_yes_for_a_link_comes_when_its_numbers_are_known(pc, tmp_path, monke
 def test_a_pack_that_is_there_goes_straight_to_the_settings(pc, tmp_path, monkeypatch, capsys):
     (tmp_path / "models").mkdir()
     (tmp_path / "models/p.basalt").write_bytes(b"ready")
-    answers = iter(["", "", "n"])                                           # the model, the settings, no start
+    answers = iter(["", "", "", "n"])                                       # the model, the settings, no tune, no start
     monkeypatch.setattr(setup_cli, "ask", lambda q: next(answers))
     setup_cli.run(pc)
     shown = capsys.readouterr().out
@@ -122,6 +122,6 @@ def test_what_it_is_for_is_asked_before_the_yes(drafts, tmp_path, monkeypatch, c
     shown = " ".join(capsys.readouterr().out.split())
     asked = [q.removesuffix(" ") for q in said if q.startswith(("For", "Use the", "Start the"))]
     assert asked == ["For [4]", "Use the drafter? [y/N]", "Start the download? [Y/n]", "For [4]", "Use the drafter? [Y/n]", "Start the download? [Y/n]"]
-    assert said[-2:] == ["Tune it now? [y/N]", "Start it now? [Y/n]"] and "Drafter: on or off" in shown
+    assert said[-2:] == ["Tune it now? [y/N]", "Start it now? [Y/n]"] and "Drafting: the drafter" in shown
     assert "So it is off for stories" in shown and "Downloads 3 MB and makes files of" in shown
     assert json.loads((tmp_path / "basalt_config.json").read_text())["models"][0]["mtp"] == "models/d.basalt"

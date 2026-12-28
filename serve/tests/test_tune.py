@@ -14,7 +14,7 @@ CORES = {"cores": 6, "performance_cores": 6, "l3_cores": [3, 3], "expert_threads
 
 @pytest.fixture
 def pc(tmp_path, monkeypatch):
-    """A settings file with Qwen4 and its drafter on two cards; `times` maps what is measured to seconds of a turn."""
+    """A settings file with Qwen4 and its drafter on two cards. `times` maps an entry and the number of the start to seconds of a turn."""
     from serve.config import ENGINE_FLAGS
     (tmp_path / "report").write_text(json.dumps(report(R3070, R2070, free=20) | {"cpu": CORES}))       # no room for the table in RAM
     engine = tmp_path / "tegel"
@@ -32,16 +32,27 @@ def pc(tmp_path, monkeypatch):
 
         @staticmethod
         def times(seconds):
-            def measure(_self, entry, _shared):
-                Pc.tried.append((entry["gpu"], "mtp" in entry))
-                value = seconds(entry["gpu"], "mtp" in entry, len(Pc.tried))
-                return {"read": 1.0, "write": value, "turns": [{}]}
+            def measure(_self, entry, title=""):
+                Pc.tried.append(seen(entry))
+                return {"read": 1.0, "write": seconds(entry, len(Pc.tried)), "turns": [{}], "state": state(entry)}
             monkeypatch.setattr(tune.Tune, "measure", measure)
 
         @staticmethod
         def tune(*words):
             return tune.main(["--engine-bin", str(engine), "--config", str(config), *words])
     return Pc
+
+
+def state(entry):
+    """What a server would say of the entry: a cut after 20 of 48 layers where nothing is set."""
+    first = entry.get("gpu-share", "20,28").split(",")[0]
+    return {"two_cards": f"split:{first}/48" if "," in entry["gpu"] else None, "lookup": entry.get("suffix-draft", 3),
+            "drafter": entry.get("mtp")}
+
+
+def seen(entry):
+    return " ".join([entry["gpu"], *(["cut " + entry["gpu-share"]] if "gpu-share" in entry else []), *(["drafter"] if "mtp" in entry else []),
+                     *(["lookup"] if state(entry)["lookup"] else [])])
 
 
 def runs(*seconds):
@@ -61,22 +72,40 @@ def test_a_setting_changes_only_when_both_runs_are_clearly_better():
     assert pick((10,), (10.1,)) == (0, False) and pick((10,), (11,)) == (0, True)       # it cannot win any more
 
 
-def tried(model, entry, tmp_path, *cards, cpu=CORES, **ram):
+def tried(model, entry, tmp_path, *cards, cpu=CORES, state=None, **ram):
     """What there is to try for each setting: the choices beside the present one, or why there is none."""
-    made = {title: make(model, entry, report(*cards, **ram) | {"cpu": cpu}, tmp_path) for title, make in tune.SETTINGS.items()}
-    return {title: c if isinstance(c, str) else [label for label, _ in c[1:]] for title, c in made.items()}
+    made = {title: make(model, entry, report(*cards, **ram) | {"cpu": cpu}, tmp_path, state) for title, make in tune.SETTINGS.items()}
+    return {title: c if isinstance(c, str) else [label for label, _ in c.others] or c.text for title, c in made.items()}
 
 
-def test_the_cards_and_the_drafter_are_tried_where_there_is_a_choice(tmp_path):
-    entry = {"model": MUSE["pack"], "gpu": "0,1", "gpu-mode": "split"}
+def test_the_cards_are_tried_where_there_is_a_choice(tmp_path):
+    muse, nemo = ({"model": m["pack"], "gpu": "0,1", "gpu-mode": m["two-cards"]} for m in (MUSE, NEMO))
     one = tried(NEMO, {"model": NEMO["pack"]}, tmp_path, G1080)
-    assert (one["Cards"], one["Drafter"], one["First card"]) == ("there is one card", "the model has none", "one card is used")
+    assert (one["Cards"], one["First card"], one["Second card"], one["Layer cut"]) == ("there is one card", *["one card is used"] * 3)
     assert tried(NEMO, {"model": NEMO["pack"], "gpu": 0}, tmp_path, R3070, R2070)["Cards"] == ["RTX 3070 and RTX 2070 SUPER"]
-    assert "tegel setup" in tried(QWEN, {"model": QWEN["pack"]}, tmp_path, G1080)["Drafter"]
-    two = tried(MUSE, entry, tmp_path, R3070, R2070)
-    assert (two["Drafter"], two["First card"]) == (["off"], ["RTX 2070 SUPER"]) and "less of the model" in two["Cards"]
-    assert tried(MUSE, {**entry, "spec": 0}, tmp_path, R3070, R2070)["Drafter"] == ["on"]
-    assert "one kind" in tried(MUSE, entry, tmp_path, R3070, {**R3070, "index": 1})["First card"]
+    two = tried(MUSE, muse, tmp_path, R3070, R2070)
+    assert two["First card"] == ["RTX 2070 SUPER"] and "less of the model" in two["Cards"] and "one way" in two["Second card"]
+    assert "one kind" in tried(MUSE, muse, tmp_path, R3070, {**R3070, "index": 1})["First card"]
+    assert "helps with" in tried(NEMO, nemo, tmp_path, R3070, R2070)["Second card"]
+    split, peer = (tried(NEMO, nemo, tmp_path, R3070, R2070, state={"two_cards": s}) for s in ("split:9/12", "peer"))
+    assert (split["Second card"], split["Layer cut"]) == (["helps with the experts"], ["11 of 12", "7 of 12"])
+    assert peer["Second card"] == ["takes a part of the layers"] and "do not share" in peer["Layer cut"]
+    assert tried(NEMO, nemo, tmp_path, R3070, R2070, state={"two_cards": "split:11/12"})["Layer cut"] == ["9 of 12"]
+
+
+def test_drafter_and_lookup_are_tried_alone_and_together(tmp_path):
+    drafter = QWEN["drafter"]["pack"]
+    on = {"model": QWEN["pack"], "mtp": drafter}
+    (tmp_path / drafter).write_bytes(b"")
+    both, alone = {"lookup": 3}, {"lookup": 0}
+    assert tried(QWEN, on, tmp_path, G1080, state=both)["Drafting"] == ["the drafter alone", "repeats from the chat alone"]
+    assert tried(QWEN, on, tmp_path, G1080, state=alone)["Drafting"] == ["the drafter and repeats from the chat", "repeats from the chat alone"]
+    choice = tune.drafting(QWEN, on, {}, tmp_path, both)
+    assert [entry for _, entry in choice.others] == [{**on, "suffix-draft": 0}, {"model": QWEN["pack"], "suffix-draft": 3}]
+    (tmp_path / drafter).unlink()
+    assert tried(QWEN, {"model": QWEN["pack"]}, tmp_path, G1080, state=both)["Drafting"] == ["none"]
+    assert tried(MUSE, {"model": MUSE["pack"]}, tmp_path, R3070, state=alone)["Drafting"] == ["none"]
+    assert tried(MUSE, {"model": MUSE["pack"], "spec": 0}, tmp_path, R3070, state=alone)["Drafting"] == ["the drafter alone"]
 
 
 def test_the_threads_are_tried_on_a_cpu_with_unlike_cores(tmp_path):
@@ -94,24 +123,41 @@ def test_the_threads_are_tried_on_a_cpu_with_unlike_cores(tmp_path):
 def test_the_table_is_tried_in_ram_where_it_has_room(tmp_path, monkeypatch):
     entry = {"model": QWEN["pack"]}
     assert tried(NEMO, entry, tmp_path, R3070)["N-gram table"] == "the model has none"
-    assert "RAM lacks" in tried(QWEN, entry, tmp_path, R3070, free=25)["N-gram table"]
     if hasattr(tune.os, "posix_fadvise"):
-        assert tried(QWEN, entry, tmp_path, R3070, free=40)["N-gram table"] == ["in RAM"]
+        assert "RAM lacks" in tried(QWEN, entry, tmp_path, R3070, free=25)["N-gram table"]
+        assert tried(QWEN, entry, tmp_path, R3070, free=40)["N-gram table"][0].startswith("in RAM, where it keeps 11 GB")
         assert tried(QWEN, {**entry, "ple-io": "ram"}, tmp_path, R3070, free=5)["N-gram table"] == ["on the drive"]
     monkeypatch.delattr(tune.os, "posix_fadvise", raising=False)
     assert "Linux" in tried(QWEN, entry, tmp_path, R3070, free=40)["N-gram table"]
 
 
+def test_long_chats_are_tried_in_ram_where_vram_holds_them(tmp_path):
+    def of(cards, context=131072, model=QWEN, **more):
+        entry = {"model": model["pack"], "gpu": ",".join(str(c["index"]) for c in cards), "max-context": context}
+        return tried(model, entry, tmp_path, *cards, **more)["Long chats"]
+    assert of([R3070, R2070]) == ["in RAM"]
+    assert "already" in of([R3070], 262144) and "too short" in of([R3070, R2070], 65536) and "no room" in of([R3070, R2070], free=14)
+    assert "in VRAM" in of([R3070, R2070], model=NEMO)
+
+
 @posix
 def test_the_faster_settings_are_written_and_can_be_undone(pc, capsys):
     before = pc.path.read_text()
-    pc.times(lambda gpu, drafter, n: 5 + drafter + (gpu != "0,1") * 2)
+    pc.times(lambda entry, n: 9 - ("mtp" not in entry) - {"20": 0, "22": 1, "24": 2}.get(state(entry)["two_cards"][6:8], 0)
+             if "," in entry["gpu"] else 12)
     assert pc.tune("--for", "stories") == 0
-    assert pc.tried == [("0,1", True), ("0", True), ("0,1", True), ("0,1", False), ("0,1", False), ("0,1", True), ("0,1", False), ("1,0", False)]
+    assert pc.tried == [
+        "0,1 drafter lookup", "0 drafter lookup",                                   # one card cannot win any more after one start
+        "1,0 drafter lookup",                                                       # against the start that is known
+        "0,1 drafter", "0,1 lookup", "0,1 lookup", "0,1 drafter lookup",
+        "0,1 cut 22,26 lookup", "0,1 cut 22,26 lookup", "0,1 lookup",               # it wins, so one step more that way
+        "0,1 cut 24,24 lookup", "0,1 cut 24,24 lookup", "0,1 cut 22,26 lookup"]
     shown = " ".join(capsys.readouterr().out.split())
-    assert "Measured on this PC" in shown and "Drafter: now off. A turn took 6.0 s, and 7.0 s with on. Reading 1.00 against 1.00 s" in shown
+    assert "Measured on this PC" in shown and "Not CPU threads: its 6 cores are alike" in shown and "Not Long chats: only with --full" in shown
+    assert ("Drafting: now repeats from the chat alone. A turn took 9.0 s, and 10.0 s with the drafter and repeats from the chat. "
+            "Reading 1.00 against 1.00 s") in shown
     entry = json.loads(pc.path.read_text())["models"][0]
-    assert "mtp" not in entry and entry["gpu-mode"] == "split" and "measured" not in pc.path.read_text()
+    assert "mtp" not in entry and entry["gpu-share"] == "24,24" and "measured" not in pc.path.read_text()
     note = json.loads(tune.note_path(pc.path).read_text())
     assert note["what"].startswith("measured on this PC") and note["model"] == "qwen" and note["date"] and note["for"] == "stories"
     assert (pc.path.parent / note["before"]).read_text() == before
@@ -122,39 +168,48 @@ def test_the_faster_settings_are_written_and_can_be_undone(pc, capsys):
 @posix
 def test_without_a_clear_winner_nothing_changes(pc, capsys):
     before = pc.path.read_text()
-    pc.times(lambda _gpu, _drafter, n: 5 - (n in (2, 5)) + (n in (3, 6)))
+    pc.times(lambda _entry, n: 5 - (n == 2) + (n == 3))
     assert pc.tune("--for", "mix") == 0
     assert pc.path.read_text() == before and "too close to decide" in " ".join(capsys.readouterr().out.split())
     assert not list(pc.path.parent.glob("basalt_config-*.json"))
 
 
 @posix
+def test_a_second_run_that_loses_is_no_lack_of_time(pc, capsys):
+    pc.times(lambda _entry, n: {2: 9, 3: 11}.get(n, 10))
+    assert pc.tune("--for", "mix", "--full") == 0
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "too close to decide" in shown and "the time was up" not in shown
+
+
+@posix
 def test_a_stop_changes_nothing(pc, capsys):
     before = pc.path.read_text()
 
-    def stop(_gpu, _drafter, n):
+    def stop(entry, n):
         if n == 6:
             raise KeyboardInterrupt
-        return 5 + (_gpu == "0,1")                              # one card has won by then
+        return 5 + (entry["gpu"] == "0,1")                      # one card has won by then
     pc.times(stop)
     assert pc.tune("--for", "mix") == 130
     assert pc.path.read_text() == before and not tune.note_path(pc.path).exists() and "as they were" in capsys.readouterr().out
 
 
 @posix
-def test_a_choice_the_pc_cannot_run_loses(pc, capsys):
-    def measure(_self, entry, _shared):
-        if entry["gpu"] != "0,1":
+def test_a_choice_the_pc_cannot_run_or_that_changes_nothing_loses(pc, monkeypatch, capsys):
+    def seconds(entry, _n):
+        if entry["gpu"] == "0":
             raise bench.BenchError("no room")
-        return {"read": 1.0, "write": 1.0, "turns": [{}]}
-    pc.times(lambda *_: 1)
-    tune.Tune.measure = measure                                 # the fixture's monkeypatch puts the real one back
+        return 1.0 + len(entry)
+    pc.times(seconds)
+    monkeypatch.setitem(globals(), "state", lambda entry: {"two_cards": "split:20/48", "lookup": 3, "drafter": entry.get("mtp")})
     assert pc.tune("--for", "mix") == 0
-    assert "The model does not start with RTX 3070 alone" in " ".join(capsys.readouterr().out.split())
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "RTX 3070 alone: does not start" in shown and "The drafter alone: changes nothing here" in shown
 
 
 @posix
-def test_no_start_begins_that_ends_after_the_time(pc, monkeypatch):
+def test_no_start_begins_that_ends_after_the_time(pc, monkeypatch, capsys):
     clock = [0.0]
     monkeypatch.setattr(tune.time, "monotonic", lambda: clock[0])
 
@@ -163,9 +218,39 @@ def test_no_start_begins_that_ends_after_the_time(pc, monkeypatch):
         return 5
     pc.times(slow)
     assert pc.tune("--for", "mix") == 0
-    assert len(pc.tried) == 4                                   # 2 for each choice that does not win; the last would take until 320 s
+    assert len(pc.tried) == 5                                   # a choice can take three starts, and the last would then end at 320 s
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "A start takes 40 s here, so 5 minutes at most are enough for: Cards, First card. These follow only if time is left: Drafting," in shown
     note = json.loads(tune.note_path(pc.path).read_text())
     assert "Not measured: the time was up" in note["results"][-1]["text"]
+    pc.tried.clear()
+    assert pc.tune("--for", "coding", "--full") == 0 and len(pc.tried) > 5
+
+
+@posix
+def test_slow_starts_still_decide_the_first_setting(pc, monkeypatch, capsys):
+    clock = [0.0]
+    monkeypatch.setattr(tune.time, "monotonic", lambda: clock[0])
+
+    def slow(entry, _n):
+        clock[0] += 100
+        return 5 + (entry["gpu"] == "0,1")
+    pc.times(slow)
+    assert pc.tune("--for", "mix") == 0
+    assert pc.tried == ["0,1 drafter lookup", "0 drafter lookup", "0 drafter lookup", "0,1 drafter lookup"]
+    assert "so 8 minutes at most are enough for: Cards." in " ".join(capsys.readouterr().out.split())
+    assert json.loads(pc.path.read_text())["models"][0]["gpu"] == "0"
+
+
+@posix
+def test_an_undo_leaves_later_settings_alone(pc, capsys):
+    pc.times(lambda entry, _n: 5 + (entry["gpu"] == "0,1"))
+    assert pc.tune("--for", "mix") == 0
+    doc = json.loads(pc.path.read_text())
+    doc["models"][0]["model"] = "models/another.basalt"
+    pc.path.write_text(json.dumps(doc))
+    assert pc.tune("--undo") == 1 and "changed after the tune" in capsys.readouterr().err
+    assert json.loads(pc.path.read_text()) == doc
 
 
 @posix
@@ -178,7 +263,8 @@ def test_it_refuses_beside_a_running_server_and_without_an_answer(pc, monkeypatc
 
 
 @posix
-def test_nothing_left_is_one_line(pc, capsys):
+def test_nothing_left_is_one_line(pc, monkeypatch, capsys):
+    monkeypatch.setitem(tune.SETTINGS, "Drafting", lambda *_: "the model has no drafter")
     (pc.path.parent / "report").write_text(json.dumps(report(R3070, free=20)))
     doc = json.loads(pc.path.read_text())
     doc["models"][0] = {"model": doc["models"][0]["model"]}
@@ -186,7 +272,7 @@ def test_nothing_left_is_one_line(pc, capsys):
     (pc.path.parent / "models" / QWEN["drafter"]["pack"]).unlink()
     assert pc.tune() == 0
     out = capsys.readouterr().out
-    assert "nothing is left to tune" in out and "tegel setup downloads it" in " ".join(out.split())
+    assert "nothing is left to tune" in out and "Drafting: the model has no drafter" in " ".join(out.split())
 
 
 def test_a_model_is_named_by_its_alias_or_file():
@@ -217,11 +303,23 @@ def test_a_start_is_timed_with_the_text_of_the_use(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "OwnServer", Server)
     monkeypatch.setattr(tune, "request", request)
     entry = {"model": "m.basalt", "conversation-cache-disk-mib": 100, "mtp": "d.basalt"}
-    found = tune.Tune("tegel", tmp_path / "c.json", "mix", 300).measure(entry, {})
+    monkeypatch.setattr(tune, "state_of", lambda _base: {"lookup": 3})
+    found = tune.Tune("tegel", tmp_path / "c.json", "mix", 300, {}, 131072).measure(entry)
     assert (found["read"], found["write"]) == (3.0, 3.0) and list(tmp_path.iterdir()) == []
     assert given["models"] == [{"model": "m.basalt", "mtp": "d.basalt"}] and given["words"][2:] == ["--totals-file", "none"]
     kept = asked[0][0]
     assert all(chat[:1] == kept and len(chat) == 3 for chat, _ in asked[1:]) and [n for _, n in asked] == [16, 106, 106, 106]
     asked.clear()
-    tune.Tune("tegel", tmp_path / "c.json", "stories", 300).measure(entry, {})
+    tune.Tune("tegel", tmp_path / "c.json", "stories", 300, {}, 131072).measure(entry)
     assert "lighthouse" in asked[1][0][0]["content"] and len(asked) == 2 and asked[1][1] == 256
+    asked.clear()
+    tune.Tune("tegel", tmp_path / "c.json", "code", 300, {}, 131072, full=True).measure(entry, "N-gram table")
+    assert [n for _, n in asked] == [1, 16, 480]                # other text first
+
+
+@pytest.mark.parametrize("context, full, kept, new", [(131072, False, 16000, 4000), (131072, True, 60000, 12000), (32768, True, 16000, 4000),
+                                                      (8192, False, 4096, 1024)])
+def test_a_follow_up_has_the_shape_of_work_on_code(context, full, kept, new):
+    first, turn = tune.text_of("code", context, full)
+    sizes = [len(chat[-1]["content"]) / tune.CHARS for chat in (first, turn)]
+    assert sizes == pytest.approx([kept, new], abs=60) and turn[0] == first[0] and turn[-1]["content"][:400] not in first[0]["content"]
