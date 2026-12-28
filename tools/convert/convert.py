@@ -10,6 +10,7 @@
     python3 tools/convert/convert.py --verify PACK.basalt --gguf MODEL-00001-of-0000N.gguf
     python3 tools/convert/convert.py --dspark FILE --into PACK.basalt --undo-dir DIR
     python3 tools/convert/convert.py --drafter DFLASH2_DIR --into QWEN4EXP_PACK.basalt --undo-dir DIR
+    python3 tools/convert/convert.py --drafter DFLASH2_DIR --out DRAFTER.basalt [--draft-vocab IDS] [--name NAME] [--force]
     python3 tools/convert/convert.py --dmtp DMTP_DIR --into QWEN4EXP_PACK.basalt --undo-dir DIR
     python3 tools/convert/convert.py --sections-from BASE.basalt --checkpoint DIR --out MODEL.basalt [--dense-q8-0] [--mtp-dense FILE] \\
         [--name NAME] [--workers N] [--force]
@@ -208,7 +209,7 @@ from convert_job import (DryWriter, Job, MTP_LAYER_SECTIONS, SMALL_SECTIONS_BYTE
                          mtp_lost_matrices, mtp_lost_note, source_record)
 from convert_splice import (add_dense_i8, add_dspark, check_dspark, dspark_record, splice_dense_i8,  # noqa: E402
                             splice_experts_mxfp8, splice_head_i8, splice_mtp, splice_one_copy, splice_ple)
-from convert_sources import from_checkpoint, from_exl3, requant_dense  # noqa: E402
+from convert_sources import from_checkpoint, from_exl3, qwen4_draft_vocab, requant_dense  # noqa: E402
 from convert_sources import exl3_meta  # noqa: E402,F401
 
 
@@ -917,6 +918,15 @@ def main():
         sys.exit(0 if ok else 1)
     if not a.out:
         ap.error("--out is required")
+    if a.drafter and not (a.gguf or a.checkpoint or a.splice or a.exl3 or a.requant_dense_q6k):
+        if a.sections_from or a.dspark or a.dflash2 or a.dfly or a.nvfp4 or a.mmproj or a.mtp_source or a.dry_run or not Path(a.drafter).is_dir():
+            ap.error("--drafter with --out alone takes a DFlash 2 drafter's directory, --draft-vocab, --name and --force: the drafter as a pack of its own")
+        from dflash2_attach import write_pack
+        try:
+            write_pack(a, source_record, (lambda n: S.draft_vocab_bytes(a.draft_vocab, n)) if a.draft_vocab else qwen4_draft_vocab)
+        except S.ConvertError as e:
+            die(str(e))
+        return
     if a.dspark and (a.checkpoint or a.requant_dense_q6k or a.sections_from):
         ap.error("--dspark goes with --gguf")
     if a.requant_dense_q6k:

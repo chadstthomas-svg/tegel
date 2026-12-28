@@ -126,6 +126,21 @@ struct PlanOptions {
 namespace shape {
 inline constexpr int64_t kChunkRows = 8192, kSplitChunkRows = 2048;   ///< the most rows of a prompt chunk, on one card and on two
 inline constexpr int64_t kPieceRows = 512;    ///< rows the dense stages take at a time
+/// The same inside a chunk whose buffers lie in lent expert places, where the stages' own buffers lie too
+inline constexpr int64_t kLongPieceRows = 2048;
+/// Whether a long prompt's dense products take their rows in 8-bit codes: the 35B-A3B (32 GDN value heads), whose outputs
+/// it left where they were (docs/precision/qwen4-35b-a3b.md). Flash-Next keeps 16-bit codes until its own outputs are
+/// measured with 8.
+inline constexpr bool dense_rows_8bit(int64_t gdn_value_heads) { return gdn_value_heads == 32; }
+/// Whether a long prompt's GDN recurrence takes 16 rows at once on RTX cards: the 35B-A3B, for the same reason. Flash-Next
+/// keeps a row after the other until its own outputs are measured.
+inline constexpr bool gdn_in_chunks(int64_t gdn_value_heads) { return gdn_value_heads == 32; }
+/// Whether a long prompt's hyper-connection products run on the FP16 tensor cores of RTX cards: the 35B-A3B, whose
+/// outputs came closer to the reference with them. Flash-Next keeps the integer products until measured.
+inline constexpr bool hc_on_cores(int64_t gdn_value_heads) { return gdn_value_heads == 32; }
+/// Whether a long prompt's products with BF16 matrices (router, GDN gates, indexer, n-gram embedding) run on those cores
+/// too: the 35B-A3B. Flash-Next keeps FP32 until measured.
+inline constexpr bool bf16_on_cores(int64_t gdn_value_heads) { return gdn_value_heads == 32; }
 inline constexpr int kStreamBlobs = 16;       ///< experts in a part of an upload or read buffer
 inline constexpr int kOwnParts = 3;           ///< parts of the upload buffer beside the experts' places
 inline constexpr int64_t kHistoryCells = 20480;   ///< of a layer's K/V on the card at least when the history lies in RAM

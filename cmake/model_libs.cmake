@@ -49,6 +49,9 @@ if(BASALT_MODEL_QWEN4EXP)
 if(BASALT_TEGEL_OLDGPU)
   add_library(model_qwen4exp_oldgpu_ext STATIC src/models/qwen4exp/backend_ext_kernels.cu
     src/models/qwen4exp/backend_ext_gemm.cu
+    src/models/qwen4exp/backend_ext_bf16_cores.cu
+    src/models/qwen4exp/backend_ext_gdn_chunk.cu
+    src/models/qwen4exp/backend_ext_hc_chunk.cu
     src/models/qwen4exp/backend_ext_prompt.cpp
     src/models/qwen4exp/backend_ext_prompt_qsa.cu
     src/models/qwen4exp/backend_ext_row_products_v1.cu
@@ -79,6 +82,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   # TEGEL-BEGIN: old-GPU Qwen4 extension table + host capability/format/memory planner
   src/models/qwen4exp/backend_ext.cpp src/models/qwen4exp/oldgpu_plan.cpp
   src/models/qwen4exp/oldgpu_runtime.cpp
+  src/models/qwen4exp/oldgpu_block_pack.cpp
   src/models/qwen4exp/oldgpu_session.cpp
   src/models/qwen4exp/host_routing.cpp
   src/models/qwen4exp/host_rows.cpp
@@ -252,6 +256,13 @@ if(BUILD_TESTING)
   endif()
   list(APPEND BASALT_BACKEND_EXTRA_LINK_TARGETS qwen4exp_oldgpu_plan_test)
   basalt_cpu_test(NAME qwen4exp_oldgpu_plan_test COMMAND qwen4exp_oldgpu_plan_test)
+  # a pack's DFlash 2 section as the old cards' drafter reads it (host only)
+  if(BASALT_TEGEL_OLDGPU)
+    add_executable(qwen4exp_oldgpu_block_pack_test tests/models/qwen4exp/oldgpu_block_pack_test.cpp src/models/qwen4exp/oldgpu_block_pack.cpp)
+    target_include_directories(qwen4exp_oldgpu_block_pack_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(qwen4exp_oldgpu_block_pack_test PRIVATE model_file warnings ${_gpu_runtime_target})
+    basalt_cpu_test(NAME qwen4exp_oldgpu_block_pack_test COMMAND qwen4exp_oldgpu_block_pack_test)
+  endif()
   # the host's routing against its definition (host only)
   add_executable(qwen4exp_host_routing_test tests/models/qwen4exp/host_routing_test.cpp src/models/qwen4exp/host_routing.cpp)
   target_include_directories(qwen4exp_host_routing_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -28,6 +28,7 @@
 //  14. drafting that commits more tokens per ms than plain rounds keeps drafting (after a short plain probe);
 //  15. drafting that loses pauses for most rounds, measures itself again, and drafts again when its rounds get cheap;
 //  16. an untimed policy always drafts.
+//  21. with a gain asked for, drafting that gains less than it pauses, and drafting that gains more goes on.
 // Between replies (new_reply):
 //  20. the copies of a file written again do not make the next reply try useless ones for longer than after a start.
 #include "basalt/spec/draft_policy.hpp"
@@ -292,6 +293,43 @@ int run_draft_policy_test() {
         DraftPolicy fixed(5, 0.03, false);
         loop(fixed, 100, 1.0, 50.0, 1 << 30, 0.0, d);
         check(d == 50, "untimed: always drafts");
+        DraftPolicy even(5), wants(5, 0.03, true, 1.0, 0.03);
+        loop(even, 800, 2.0, 13.9, 1 << 30, 0.0, d);    // 0.144 tokens/ms against 0.143
+        check(d > 380, "drafting that gains 1 %: goes on");
+        loop(wants, 800, 2.0, 13.9, 1 << 30, 0.0, d);
+        check(d < 60, "drafting that gains 1 % where 3 % are asked: paused for most rounds");
+        DraftPolicy lost(5), lost_gain(5, 0.03, true, 1.0, 0.03);
+        int all = 0, all_gain = 0;
+        const auto count = [&](DraftPolicy& p, int& n) {   // every drafting round of 2,000, a draft of 0.57 of a token's time
+            bool before = false;
+            for (int i = 0; i < 2000; ++i) {
+                const bool now = p.draft_next();
+                p.observe_round(before, now, 1, 1, now ? 11.0 : 7.0);
+                n += now, before = now;
+            }
+        };
+        count(lost, all), count(lost_gain, all_gain);
+        check(all_gain * 3 < all * 2 && all_gain < 80, "a drafter far behind where a gain is asked: its probes end once their rate is known");
+        DraftPolicy pays(5, 0.03, true, 1.0, 0.03);
+        loop(pays, 400, 2.0, 12.0, 1 << 30, 0.0, d);    // 0.167 tokens/ms
+        check(d > 190, "drafting that gains 17 % where 3 % are asked: drafts nearly every round");
+        pays.new_reply();   // the chat turns to a text whose drafts fail
+        int turned = 0;
+        for (int i = 0; i < 100; ++i) {
+            const bool now = pays.draft_next();
+            pays.observe_round(now, now, 1, 1, now ? 11.0 : 7.0);
+            turned += now;
+        }
+        check(turned < 30, "a reply whose drafts fail after one whose drafts paid: its first rounds end the drafting");
+        DraftPolicy patchy(5, 0.03, true, 1.0, 0.03);   // drafts kept in patches, 1 % behind plain in all: 4 rounds of 3 tokens, 12 of one
+        int in_patches = 0;
+        bool before = false;
+        for (int i = 0; i < 4000; ++i) {
+            const bool now = patchy.draft_next(), lucky = i % 16 < 4;
+            patchy.observe_round(before, now, now ? 2 : 1, now && lucky ? 3 : 1, now ? (lucky ? 24.0 : 16.5) : 12.2);
+            in_patches += now, before = now;
+        }
+        check(in_patches < 800, "drafts kept in patches that do not pay in all: a lucky patch does not keep the drafting on");
     }
     {
         DraftPolicy full(DraftPolicy::kMaxT);

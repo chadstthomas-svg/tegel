@@ -1,22 +1,22 @@
-// src/models/museglimmer/oldgpu/kernels.cu - see kernels.hpp.
-#include "models/museglimmer/oldgpu/kernels.hpp"
+// src/oldgpu/gqa.cu - see gqa.hpp.
+#include "oldgpu/gqa.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
-namespace basalt::models::museglimmer::oldgpu {
+namespace basalt::oldgpu::gqa {
 namespace {
 
 constexpr int kThreads = 256, kWarps = kThreads / 32;
-constexpr int kDim = kHeadDim;
 
 void check(const char* what) {
     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
-        throw std::runtime_error(std::string("museglimmer ") + what + ": " + cudaGetErrorString(e));
+        throw std::runtime_error(std::string("oldgpu gqa ") + what + ": " + cudaGetErrorString(e));
 }
 
 __device__ __forceinline__ float warp_sum(float v) {
@@ -124,7 +124,7 @@ struct Span {
 };
 __host__ __device__ __forceinline__ Span span_of(const Attend& a, int64_t r) {
     const int64_t pos = a.pos0 + r, lo = a.sh.window > 0 ? pos - a.sh.window + 1 : 0;
-    return {lo > 0 ? lo : 0, (a.last >= 0 ? a.last : pos) + 1};
+    return {lo > a.first ? lo : a.first, (a.last >= 0 ? a.last : pos) + 1};
 }
 /// A block's part of one row and key head: per query head the largest score, the sum of exp(score - largest), the values' sum.
 template <int G>
@@ -320,10 +320,26 @@ size_t attend_scratch_bytes(int rows, int64_t keys, int n_kv) {
 void attend_rows(const Attend& a, int rows, void* scratch, void* stream) {
     if (rows <= 0) return;
     const int group = a.sh.n_head / a.sh.n_kv;
-    if (a.kv.cap % kKeys != 0 || (group != 4 && group != 16)) throw std::invalid_argument("museglimmer attend_rows: a shape without a kernel");
+    if (a.kv.cap % kKeys != 0 || (group != 4 && group != 8 && group != 16)) throw std::invalid_argument("oldgpu gqa attend_rows: a shape without a kernel");
     if (group == 16) attend<16>(a, rows, scratch, static_cast<cudaStream_t>(stream));
+    else if (group == 8) attend<8>(a, rows, scratch, static_cast<cudaStream_t>(stream));
     else attend<4>(a, rows, scratch, static_cast<cudaStream_t>(stream));
     check("attend_rows");
+}
+
+void rope_tables(int hd, int rot, double base, int64_t positions, float* lo, float* hi) {
+    const int h = hd / 2;
+    for (int i = 0; i < h; ++i) {
+        const double f = i < rot ? std::pow(base, -2.0 * i / hd) : 0.0;
+        for (int b = 0; b < 256; ++b) {
+            lo[(static_cast<size_t>(b) * h + i) * 2] = static_cast<float>(std::cos(b * f));
+            lo[(static_cast<size_t>(b) * h + i) * 2 + 1] = static_cast<float>(std::sin(b * f));
+        }
+        for (int64_t a = 0; a < (positions + 255) / 256; ++a) {
+            hi[(static_cast<size_t>(a) * h + i) * 2] = static_cast<float>(std::cos(static_cast<double>(a * 256) * f));
+            hi[(static_cast<size_t>(a) * h + i) * 2 + 1] = static_cast<float>(std::sin(static_cast<double>(a * 256) * f));
+        }
+    }
 }
 
 int top_parts(int64_t vocab) { return static_cast<int>((vocab + kPartTokens - 1) / kPartTokens); }
@@ -334,4 +350,4 @@ void top_rows(const float* logits, int64_t ld, int rows, int64_t vocab, TopPart*
     check("top_rows");
 }
 
-}  // namespace basalt::models::museglimmer::oldgpu
+}  // namespace basalt::oldgpu::gqa

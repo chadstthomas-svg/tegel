@@ -167,7 +167,9 @@ equivalence holds.
 On the GPUs the old-GPU runtime serves, the draft layer is a pack of its own:
 `convert.py --gguf QWEN4.gguf --mtp-only --compat-bf16 --draft-vocab IDS --out MTP.basalt` writes it from a GGUF that holds the
 next-n block, and `--mtp MTP.basalt` loads it. Windows hold up to 4 tokens, the draft head adds the context's own tokens to its
-list, and the output is that of plain decode. A server can also draft without the pack: where the reply repeats text of the
+list, and the output is that of plain decode. `--mtp` also takes a DFlash 2 block drafter as a pack of its own
+(`convert.py --drafter DFLASH2_DIR --out DRAFTER.basalt`, 0.42 GB): it drafts from the rows of five of the model's layers and
+takes 224 MiB on the card with the output head, and its numbers are below. A server can also draft without the pack: where the reply repeats text of the
 conversation (an edited file, a quoted function), the tokens that followed the earlier occurrence fill the window, at no cost
 in VRAM. This lookup is on by default, on one card and on two, where the runs below measured it. `--suffix-draft 0` or `--spec 1`
 gives plain decode. The engine
@@ -203,6 +205,46 @@ texts were the same.
 The default itself, with no flag given, ran on the RTX 3070 at commit b7cb2fefd against `--suffix-draft 0`, again with two
 chats at once, while other programs ran on the PC: all eight texts of each chat were the same, and the repeated code went
 from 74 to 81 tok/s to 139 to 148. Its story times differ by 11 % among the plain starts, so they show nothing.
+
+The block drafter (`--mtp DRAFTER.basalt --suffix-draft 0`, the pack with the shipped draft list) against plain decode
+(`--suffix-draft 0`), commit dd4e259d5, UD-IQ4_XS, `--max-context 32768`, greedy, two server starts a side in the order plain,
+drafter, drafter, plain, alone on the PC. Each start answers three chats and then a second turn of each, whose first turn is
+reused from the cache; every reply is 256 tokens:
+
+| Card | Request | Prompt | Plain tok/s | Drafter tok/s | Drafts kept, first start |
+|---|---|---|---|---|---|
+| RTX 2070 SUPER (215 W) | advice from a manual | 2,104 | 80.4, 80.5 | 86.7, 88.3 | 100 of 134 |
+| RTX 2070 SUPER (215 W) | its second turn | 2,379 | 80.2, 80.5 | 94.0, 93.0 | 129 of 151 |
+| RTX 2070 SUPER (215 W) | a new class for a module | 2,244 | 78.7, 79.5 | 101.1, 105.1 | 159 of 189 |
+| RTX 2070 SUPER (215 W) | its second turn | 2,519 | 77.3, 78.5 | 105.7, 105.9 | 173 of 199 |
+| RTX 2070 SUPER (215 W) | new story | 2,078 | 82.0, 81.7 | 78.6, 80.5 | 59 of 92 |
+| RTX 2070 SUPER (215 W) | its second turn | 2,353 | 83.8, 83.9 | 81.4, 80.9 | 68 of 102 |
+| RTX 3070 + RTX 2070 SUPER (220 W, 215 W) | advice from a manual | 2,104 | 98.3, 99.3 | 112.2, 110.0 | 126 of 177 |
+| RTX 3070 + RTX 2070 SUPER (220 W, 215 W) | its second turn | 2,379 | 99.2, 99.5 | 119.7, 121.5 | 141 of 190 |
+| RTX 3070 + RTX 2070 SUPER (220 W, 215 W) | a new class for a module | 2,244 | 98.6, 98.7 | 134.1, 135.0 | 167 of 210 |
+| RTX 3070 + RTX 2070 SUPER (220 W, 215 W) | its second turn | 2,519 | 98.8, 99.0 | 141.4, 143.2 | 177 of 211 |
+| RTX 3070 + RTX 2070 SUPER (220 W, 215 W) | new story | 2,078 | 98.5, 98.7 | 94.1, 91.9 | 83 of 154 |
+| RTX 3070 + RTX 2070 SUPER (220 W, 215 W) | its second turn | 2,353 | 99.5, 99.8 | 99.0, 98.5 | 97 of 164 |
+
+All 24 replies with the drafter are the text of plain decode. Code and advice write 9 to 44 % faster. The story wrote 3 %
+slower on the one card and 6 % slower on the two in its first turn, 1 % in its second: the engine kept drafting there, since
+half to two thirds of its drafts are kept, which nearly pays. On the RTX 2070 SUPER the drafter takes the place of 166 of the 2,846
+experts the card holds.
+
+Since commit 3c3ee52a6 the drafter rests where it does not gain 3 % over plain rounds, and it is tried again as the chat
+goes on. The same runs on the two cards with five chats (the three above, a second story of 2,088 tokens and a question of
+2,077 with a short answer), drafter against plain, first and second turn: advice 1.153 and 1.198, code 1.371 and 1.449, the
+short answer 1.141 and 1.171, the story 0.984 and 0.992, the second story 0.996 and 0.991. On the RTX 2070 SUPER alone: advice
+1.114 and 1.184, code 1.322 and 1.369, the short answer 1.110 and 1.142, the story 0.994 and 0.994, the second story 0.996
+and 0.991. All 30 texts of each are those of
+plain decode. A resting drafter still costs the experts whose place it took (147 of 3,657 on the second card) and the drafts
+that test the text again, up to 2 % in these runs. With lookup on, as a server has it by default, lookup with the drafter
+against lookup alone on the two cards: advice 1.136 and 1.197, code 1.367 and 1.452, the short answer 1.128 and 1.212, the
+story 0.983 and 0.978, the second story 1.003 and 0.992, the same texts again. On the RTX 3070 alone an earlier state of this
+policy ran, which judged a drafting phase by its last rounds and so kept drafting on a story more often: advice 1.193 and
+1.241, code 1.461 and 1.505, the story 0.994 and 1.071, the second story 1.042 and 0.974. On a GTX 1080, by the command
+line with one prompt of each kind and 128 tokens, code writes 19 % faster and the story 5 % slower: a reply that short is
+mostly the policy's first drafts. So the drafter is for code and for answers that follow their sources, and it stays a flag.
 
 An earlier run on one RTX 2080 Ti (11 GB, 300 W, PCIe 3.0 x16, Xeon E5-2686 v4), commit 4072bccb4, four server starts each:
 

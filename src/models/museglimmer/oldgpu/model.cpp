@@ -73,6 +73,22 @@ std::vector<Stage::Setup> Model::stages_of(const Cut& cut, const model::LoadRequ
     return v;
 }
 
+basalt::oldgpu::Dflash2::Setup Model::drafter(int chunk, const Stage* last) const {
+    const DraftGeometry& g = pack_.geo.draft;
+    basalt::oldgpu::Dflash2::Setup d;
+    basalt::oldgpu::Dflash2Shape& sh = d.shape;
+    sh.layers = g.layers, sh.block = g.block, sh.mask_id = g.mask_id, sh.n_head = g.n_head, sh.n_kv = g.n_kv, sh.hd = g.hd, sh.n_ff = g.n_ff, sh.window = g.window;
+    sh.conv_group = g.conv_group, sh.rank = g.rank, sh.top_k = g.top_k, sh.taps = kTaps, sh.eps = g.eps, sh.rope_base = g.rope_base;
+    sh.width = pack_.geo.n_embd, sh.vocab = pack_.geo.n_vocab;
+    d.pack = [all = tensors(pack_, map_.data())](const std::string& name, basalt::oldgpu::PackTensor& out) { return all("dflash." + name, out); };
+    d.context = context_, d.chunk = chunk, d.half_cores = half_cores_;
+    d.embed = [this](const int32_t* tokens, int rows, float* out, std::string& err) { return embedding_rows(pack_, map_.data(), tokens, rows, out, err); };
+    if (last == nullptr) return d;
+    d.device = last->device(), d.stream = last->stream(), d.head = &last->head_matrix();
+    for (int j = 0; j < kTaps; ++j) d.crossing += kTapLayers[j] < last->first();
+    return d;
+}
+
 bool Model::choose(const model::LoadRequest& req, Cut& cut) {
     const int layers = pack_.geo.n_layers;
     const auto& cards = req.gpus.cards;
@@ -88,10 +104,8 @@ bool Model::choose(const model::LoadRequest& req, Cut& cut) {
         for (size_t i = 0; i < stages.size(); ++i) {
             if (!Stage::need(stages[i], need[i], err_)) return false;
             if (c.draft && i + 1 == stages.size()) {
-                Drafter::Setup d;
-                d.pack = &pack_, d.file = map_.data(), d.context = context_, d.chunk = stages[i].chunk;
                 uint64_t bytes = 0;
-                if (!Drafter::need(d, bytes, err_)) return false;
+                if (!basalt::oldgpu::Dflash2::need(drafter(stages[i].chunk, nullptr), bytes, err_)) return false;
                 need[i] += bytes;
             }
             yes = yes && need[i] <= room[i];
@@ -167,10 +181,8 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
             if (!good(cudaEventCreateWithFlags(&c.taken, cudaEventDisableTiming), "an event", err_)) return fail(err_);
         }
     if (cut.draft) {
-        Drafter::Setup d;
-        d.pack = &pack_, d.file = map_.data(), d.context = context_, d.chunk = chunk_, d.half_cores = half_cores_, d.last = stages_.back().get();
-        drafter_ = std::make_unique<Drafter>();
-        if (!drafter_->open(d, err_)) return fail(err_);
+        drafter_ = std::make_unique<basalt::oldgpu::Dflash2>();
+        if (!drafter_->open(drafter(chunk_, stages_.back().get()), err_)) return fail(err_);
         basalt::log::info("basalt museglimmer", "drafter: DFlash 2 on card %d, %d layers, blocks of %d, %s", stages_.back()->device(), g.draft.layers, g.draft.block, gib(drafter_->bytes()).c_str());
     }
     return {};
@@ -211,18 +223,23 @@ bool Model::feed(const int32_t* tokens, int n, bool prompt) {
     if (n < 1 || n > chunk_ || pos_ + n > context_ || (!prompt && n > lookup_)) return err_ = "a feed outside the chunk or the context", false;
     Stage &a = *stages_.front(), &b = *stages_.back();
     const bool cores = prompt && long_;
+    const int slot = static_cast<int>(crossed_ % 2);   // of the drafter's rows on their way between the cards
     const auto tap = [&](const Stage& s) {
-        return drafter_ ? Stage::Tap([&](int l, const float* x, int rows, std::string& err) { return drafter_->tap(s, l, x, rows, cores, err); }) : Stage::Tap();
+        if (!drafter_) return Stage::Tap();
+        return Stage::Tap([&](int l, const float* x, int rows, std::string& err) {
+            const int* at = std::find(std::begin(kTapLayers), std::end(kTapLayers), l);
+            return at == std::end(kTapLayers) || drafter_->tap(static_cast<int>(at - kTapLayers), x, 0, rows, cores, &s == &b ? nullptr : s.stream(), slot, err);
+        });
     };
     if (!a.embed(tokens, n, err_)) return false;
     if (&a != &b) {
         Crossing& c = crossing_[crossed_++ % 2];
         if (!good(cudaEventSynchronize(c.taken), "the second card's work", err_) || !a.forward(n, pos_, cores, tap(a), err_) || !a.give(c.rows, n, c.given, err_) ||
-            (drafter_ && !drafter_->begin(n, cores, c.given, err_)) || !b.take(c.rows, n, c.given, err_))
+            (drafter_ && !drafter_->begin(n, cores, c.given, b.spare_rows(), slot, err_)) || !b.take(c.rows, n, c.given, err_))
             return false;
         const core::OnDevice on(b.device());
         if (!good(cudaEventRecord(c.taken, b.stream()), "the second card's work", err_)) return false;
-    } else if (drafter_ && !drafter_->begin(n, cores, nullptr, err_)) {
+    } else if (drafter_ && !drafter_->begin(n, cores, nullptr, nullptr, slot, err_)) {
         return false;
     }
     if (!b.forward(n, pos_, cores, tap(b), err_) || (drafter_ && !drafter_->commit(n, pos_, cores, err_))) return false;

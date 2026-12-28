@@ -1,0 +1,41 @@
+// src/models/qwen4exp/backend_ext_hc_chunk.hpp - the hyper-connection products of a long prompt on the FP16 tensor cores.
+//
+// A read of the hyper-connections multiplies the normalized residual ([rows][hc n_embd]) by `down` and `inject` (Q8_0)
+// and the low-rank rows by `up` (Q6_K), then mixes the hc streams.  Here rows and weights are FP16: a row's values and
+// a weight (its code times its scale) each rounded to 11 bits, where the integer products round the rows to 8, and the
+// sums FP32.  A weight under 6e-5 keeps 3e-8 of absolute precision.  The low-rank rows' activation and the mix of the
+// streams happen where the sums are, so the second product's output does not pass through memory.
+#pragma once
+
+#include <cuda_runtime_api.h>
+
+#include <cstdint>
+
+namespace basalt::models::qwen4exp::backend_ext::cuda {
+
+struct HcChunkArgs {
+    const uint8_t* down;     ///< Q8_0 [lr][hc n_embd]
+    const uint8_t* inject;   ///< Q8_0 [hc][hc n_embd], or null with inject_out
+    const uint8_t* up;       ///< Q6_K [hc n_embd][lr]
+    const uint16_t* xn;      ///< [rows][hc n_embd] FP16: the normalized residual
+    float* lo;               ///< [rows][lr]: silu(down xn / hc)
+    float* inject_out;       ///< [rows][hc]: inject xn
+    float* mixed;            ///< [rows][n_embd]: sum over the streams of xn sigmoid(up lo), over hc
+    float* work;             ///< rows * hc * n_embd floats
+    int rows, hc, n_embd, lr;
+};
+
+inline constexpr int kHcSegment = 1024;   ///< inputs of `down` and `inject` a block sums
+
+/// Whether the kernels take these sizes: 4 streams, n_embd and lr in 256s, and `work` holds each segment's sums of `down`
+/// and `inject` (in tiles of 64 outputs) and the low-rank rows in FP16.  The formats are the caller's to check.
+constexpr bool hc_chunk_covers(int64_t hc, int64_t n_embd, int64_t lr) {
+    return hc == 4 && n_embd > 0 && n_embd % 256 == 0 && lr > 0 && lr % 256 == 0 &&
+           hc * n_embd / kHcSegment * ((lr + hc + 63) / 64 * 64) + lr / 2 <= hc * n_embd;
+}
+/// Enqueues both products on `stream`.  Only on a card with FP16 tensor cores.
+void hc_chunk_products(cudaStream_t stream, const HcChunkArgs& args);
+/// Loads the kernels now.
+void load_hc_chunk();
+
+}  // namespace basalt::models::qwen4exp::backend_ext::cuda

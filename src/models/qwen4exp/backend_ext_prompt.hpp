@@ -1,7 +1,8 @@
 // src/models/qwen4exp/backend_ext_prompt.hpp - long prompt chunks' matrix products on packed weights.
 //
-// The weights stay quantized and the activations are rounded per 32-value block, to 16 bits for a dense product and to 8
-// for the routed experts, so a product is integer dots (basalt/prefill/moe_mmq.hpp).  The rounding differs from gemm()'s;
+// The weights stay quantized and the activations are rounded per 32-value block, so a product is integer dots
+// (basalt/prefill/moe_mmq.hpp): to 8 bits for the routed experts, and for the dense products to 16 bits (two passes) or,
+// where the model's outputs were measured to stay (PromptProductsArgs::dense8), to 8.  The rounding differs from gemm()'s;
 // a row's result still does not depend on the others.
 #pragma once
 
@@ -20,6 +21,15 @@ namespace basalt::models::qwen4exp::backend_ext::cuda {
 void prompt_arithmetic(bool on);
 /// Whether they are in it.
 bool prompt_arithmetic();
+/// Whether they are in it and the GDN recurrence runs in chunks of 16 rows (backend_ext_gdn_chunk.hpp): the model asked
+/// (PromptProductsArgs::gdn_chunks), the card has FP16 tensor cores and no card of the run lacks them (fp32 not set).
+bool prompt_gdn_chunks();
+/// The same for the hyper-connections' products on the FP16 tensor cores (backend_ext_hc_chunk.hpp, PromptProductsArgs::hc_cores).
+bool prompt_hc_cores();
+/// Whether a product of `rows` rows with the BF16 matrix runs on the FP16 tensor cores (backend_ext_bf16_cores.hpp,
+/// PromptProductsArgs::bf16_cores), and that product, a pure enqueue.
+bool prompt_bf16_cores(const detail::MatView& w, const float* x, int64_t rows);
+void prompt_bf16_product(cudaStream_t stream, const detail::MatView& w, const float* x, float* out, int64_t rows);
 
 /// Whether prompt_product() takes this product now: the device is in the prompt arithmetic, prompt_products_op() readied it,
 /// and the format, the matrix and the row count suit it.

@@ -5,8 +5,8 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/platform/mapped_file.hpp"
 #include "model/conversation_session.hpp"
-#include "models/museglimmer/oldgpu/drafter.hpp"
 #include "models/museglimmer/oldgpu/stage.hpp"
+#include "oldgpu/dflash2.hpp"
 
 #include <memory>
 #include <string>
@@ -58,6 +58,8 @@ private:
     /// The cut with the fewest MLPs in host memory, then the most on the first card; without the drafter only where nothing else
     /// makes room.
     bool choose(const model::LoadRequest& req, Cut& cut);
+    /// The pack's drafter beside the stage with the head (null: as open() would take it, for its size).
+    basalt::oldgpu::Dflash2::Setup drafter(int chunk, const Stage* last) const;
     /// The head's rows cover row `row` of the last feed().
     bool have_head(int row);
 
@@ -77,7 +79,7 @@ private:
     bool long_ = false;                           ///< the prompt tokens read together take the prompt arithmetic
     bool half_cores_ = false;                     ///< every card has FP16 tensor cores
     std::vector<std::unique_ptr<Stage>> stages_;
-    std::unique_ptr<Drafter> drafter_;
+    std::unique_ptr<basalt::oldgpu::Dflash2> drafter_;
     Crossing crossing_[2];
     int64_t crossed_ = 0;
     int64_t pos_ = 0;

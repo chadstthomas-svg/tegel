@@ -31,7 +31,8 @@
 // drafter at all. Whether to draft at all is weighed on whole rounds: tokens committed per ms over rounds that verified
 // the drafter's drafts and drafted again, against one token per ms of a plain round. Drafting is the default; plain
 // rounds are measured in a short probe; when drafting loses it pauses for a stretch (doubling while it keeps losing),
-// then drafts a short probe to measure itself again. Untimed policies always draft.
+// then drafts a short probe to measure itself again. Untimed policies always draft. A drafter whose context waits
+// while it rests can ask for a gain: see the constructor.
 #pragma once
 
 #include <array>
@@ -46,7 +47,10 @@ public:
     /// `timed` false: round times are not read, every round costs the prior shape of its size, so the picks follow the
     /// drafts' outcomes alone (the same tokens give the same windows on every run). `off_card_share` in [0, 1] blends the
     /// unmeasured prior from resident GPU Tensor Core scaling (0) to CPU-spilled MoE scaling (1).
-    explicit DraftPolicy(int max_t, double margin = 0.03, bool timed = true, double off_card_share = 1.0);
+    /// `gain`: drafting goes on only while its rounds give 1 + gain times the tokens per ms of plain rounds. Plain
+    /// rounds are then timed first and again from time to time (a start's slow rounds must not stand for good), a
+    /// drafting phase is judged by all its rounds and ends when it is behind them, and every reply begins as a probe.
+    explicit DraftPolicy(int max_t, double margin = 0.03, bool timed = true, double off_card_share = 1.0, double gain = 0.0);
 
     struct Pick {
         bool lookup = false;
@@ -109,6 +113,7 @@ private:
 
     int max_t_;
     double margin_;
+    double gain_;
     bool timed_;
     std::array<double, kMaxT + 1> shape_{};
     double scale_ = 0.0;                                   // round ms = scale x base(size)
@@ -129,6 +134,10 @@ private:
     bool drafting_ = true, probing_plain_ = false;
     int left_ = 0;                                         // rounds left in the current phase
     int pause_ = 0;                                        // the next plain stretch's length
+    bool probe_ = false;                                   // with a gain asked for: drafting began again, or a reply did
+    int probe_at_ = 0;                                     // the rounds after which that is judged
+    double probe_tok_ = 0.0, probe_ms_ = 0.0;              // the drafting phase's tokens and ms so far
+    int probe_n_ = 0;
 };
 
 /// How wide one request may copy while it samples (temperature above 0) or a grammar constrains it.

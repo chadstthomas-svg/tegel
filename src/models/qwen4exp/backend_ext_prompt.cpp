@@ -1,6 +1,9 @@
 // src/models/qwen4exp/backend_ext_prompt.cpp - see backend_ext_prompt.hpp.
 #include "models/qwen4exp/backend_ext_prompt.hpp"
+#include "models/qwen4exp/backend_ext_bf16_cores.hpp"
+#include "models/qwen4exp/backend_ext_gdn_chunk.hpp"
 #include "models/qwen4exp/backend_ext_gemm.hpp"
+#include "models/qwen4exp/backend_ext_hc_chunk.hpp"
 #include "models/qwen4exp/backend_ext_prompt_qsa.hpp"
 
 #include "basalt/core/device.hpp"
@@ -33,6 +36,10 @@ struct Products {
     int32_t* spans = nullptr;      ///< {0, r} for r <= rows, the row bounds of a single matrix
     int32_t* identity = nullptr;   ///< i for i < the most rows of a launch
     PromptProductsArgs size;
+    bool gdn_chunks = false;       ///< size.gdn_chunks on a card with FP16 tensor cores, when no card of the run lacks them
+    bool hc_cores = false;         ///< size.hc_cores likewise
+    /// size.bf16_cores likewise, where `low` holds a BF16 product's partial sums: 8-bit rows leave it to them
+    bool bf16_cores = false;
 
     ~Products() {
         for (void* p : {activations, static_cast<void*>(spans), static_cast<void*>(identity)})
@@ -74,10 +81,11 @@ void load_prompt(const Products& p) {
     const auto tiles = [&](QuantFormat f, int64_t rows, bool experts) {
         const int type = static_cast<int>(f);
         if (!done.emplace(type, rows % 128 == 0, experts).second) return;
-        mmq::load(type, rows, experts, !experts);
+        const bool wide = !experts && !a.dense8;
+        mmq::load(type, rows, experts, wide);
         // the activations' rounding, by one row of what the buffer holds
         const float* x = reinterpret_cast<const float*>(static_cast<const char*>(p.low) + p.activation_bytes / 2);
-        mmq::quantize(x, nullptr, p.activations, type, 256, 256, 1, nullptr, experts ? nullptr : p.low);
+        mmq::quantize(x, nullptr, p.activations, type, 256, 256, 1, nullptr, wide ? p.low : nullptr);
         if (experts) mmq::swiglu_clamped_quantize(x, x, p.activations, type, 1, 256, 0.0f, nullptr, nullptr, true);
     };
     for (const auto& [f, rows] : a.matrices) {
@@ -90,6 +98,9 @@ void load_prompt(const Products& p) {
         tiles(e.down_fmt, e.n_embd, true);
     }
     load_block_kernels();
+    if (p.gdn_chunks) load_gdn_chunk();
+    if (p.hc_cores) load_hc_chunk();
+    if (p.bf16_cores) load_bf16_cores();
     load_qsa_kernels(a.kv_mode);
     load_prompt_qsa(a.kv_mode, core::device_tensor_cores() && !a.fp32);
 }
@@ -111,11 +122,15 @@ Result prompt_products_op(backend::Device&, const PromptProductsArgs& args) {
 
     auto p = std::make_unique<Products>();
     p->size = args;
+    p->gdn_chunks = args.gdn_chunks && core::device_tensor_cores() && !args.fp32;
+    p->hc_cores = args.hc_cores && core::device_tensor_cores() && !args.fp32;
     const int64_t most = std::max<int64_t>(args.rows, args.items);
     std::vector<int32_t> spans(2 * static_cast<size_t>(args.rows + 1), 0), identity(static_cast<size_t>(most));
     for (int32_t r = 0; r <= args.rows; ++r) spans[2 * static_cast<size_t>(r) + 1] = r;
     for (int32_t i = 0; i < most; ++i) identity[static_cast<size_t>(i)] = i;
     p->activation_bytes = mmq::q8_bytes(most, args.cols);
+    p->bf16_cores = args.bf16_cores && args.dense8 && core::device_tensor_cores() && !args.fp32 &&
+                    static_cast<size_t>(args.rows) * kBf16WorkFloats * sizeof(float) <= p->activation_bytes;
     e = cudaMalloc(&p->activations, 2 * p->activation_bytes);
     if (e == cudaSuccess) p->low = static_cast<uint8_t*>(p->activations) + p->activation_bytes;
     if (e == cudaSuccess) e = cudaMalloc(reinterpret_cast<void**>(&p->spans), spans.size() * sizeof(int32_t));
@@ -138,6 +153,27 @@ bool prompt_arithmetic() {
     return device >= 0 && in_prompt_arithmetic[static_cast<size_t>(device)];
 }
 
+bool prompt_gdn_chunks() {
+    const Products* p = prompt_arithmetic() ? products_here() : nullptr;
+    return p != nullptr && p->gdn_chunks;
+}
+
+bool prompt_hc_cores() {
+    const Products* p = prompt_arithmetic() ? products_here() : nullptr;
+    return p != nullptr && p->hc_cores;
+}
+
+bool prompt_bf16_cores(const detail::MatView& w, const float* x, int64_t rows) {
+    const Products* p = prompt_arithmetic() ? products_here() : nullptr;
+    return p != nullptr && p->bf16_cores && w.fmt == QuantFormat::BF16 && rows <= p->size.rows && bf16_cores_covers(w.rows, w.cols) &&
+           w.row_bytes == 2 * w.cols && (reinterpret_cast<uintptr_t>(w.data) | reinterpret_cast<uintptr_t>(x)) % 16 == 0;
+}
+
+void prompt_bf16_product(cudaStream_t stream, const detail::MatView& w, const float* x, float* out, int64_t rows) {
+    bf16_cores_product(stream, {reinterpret_cast<const uint16_t*>(w.data), x, out, static_cast<float*>(products_here()->low), static_cast<int>(rows),
+                                static_cast<int>(w.rows), static_cast<int>(w.cols)});
+}
+
 bool prompt_covers(const detail::MatView& w, int64_t rows) {
     const Products* p = prompt_arithmetic() ? products_here() : nullptr;
     return p != nullptr && rows <= p->size.rows && mmq::q8_bytes(rows, w.cols) <= p->activation_bytes &&
@@ -150,8 +186,9 @@ Result prompt_product(cudaStream_t stream, const detail::MatView& w, const float
     Products& p = *products_here();
     const int type = static_cast<int>(w.fmt);
     // the activations' layout goes by the weights' format
+    void* low = p.size.dense8 ? nullptr : p.low;
     const bool kept = before != nullptr && prompt_covers(*before, rows) && before->fmt == w.fmt && before->cols == w.cols;
-    if (!kept) mmq::quantize(x, nullptr, p.activations, type, w.cols, w.cols, rows, stream, p.low);
+    if (!kept) mmq::quantize(x, nullptr, p.activations, type, w.cols, w.cols, rows, stream, low);
     mmq::Product m;
     m.w = w.data;
     m.type = type;
@@ -160,7 +197,7 @@ Result prompt_product(cudaStream_t stream, const detail::MatView& w, const float
     m.expert_bytes = static_cast<size_t>(w.rows * w.row_bytes);
     m.n = 1;
     m.xq = p.activations;
-    m.xq_low = p.low;
+    m.xq_low = low;
     m.bounds = p.spans + 2 * rows;
     m.ids = p.identity;
     m.total_rows = m.max_rows = rows;

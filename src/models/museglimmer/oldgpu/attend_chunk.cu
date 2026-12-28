@@ -15,7 +15,7 @@
 namespace basalt::models::museglimmer::oldgpu {
 namespace {
 
-constexpr int kThreads = 256, kRowsHeld = 4, kGroup = 16, kDim = kHeadDim;
+constexpr int kThreads = 256, kRowsHeld = 4, kGroup = 16, kDim = basalt::oldgpu::gqa::kDim;
 constexpr int kTile = 64, kHalf = kTile / 2;   ///< keys a block stages, a warp takes of them
 constexpr int kLd = kDim + 8;                  ///< eight neighbouring rows reach different banks
 constexpr int kLoads = kTile * kDim / 8 / kThreads;
@@ -205,7 +205,7 @@ bool attend_cores() { return core::device_tensor_cores(); }
 
 void attend_chunk(const Attend& a, int rows, void* stream) {
     if (rows <= 0) return;
-    if (a.sh.n_head != kGroup * a.sh.n_kv || a.last >= 0 || a.kv.cap % kTile != 0)
+    if (a.sh.n_head != kGroup * a.sh.n_kv || a.last >= 0 || a.first > 0 || a.kv.cap % kTile != 0)
         throw std::invalid_argument("museglimmer attend_chunk: a shape without a kernel");
     attend_chunk_kernel<<<dim3(static_cast<unsigned>(a.sh.n_kv), static_cast<unsigned>((rows + kRowsHeld - 1) / kRowsHeld)), kThreads, 0,
                          static_cast<cudaStream_t>(stream)>>>(a, rows);

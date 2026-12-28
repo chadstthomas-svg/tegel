@@ -494,6 +494,11 @@ Result gemm(cudaStream_t s, const detail::MatView& w, const float* x, float* out
     if (reinterpret_cast<uintptr_t>(w.data) % align != 0 || static_cast<uintptr_t>(w.row_bytes) % align != 0)
         return bad("weight rows are not aligned");
     if (prompt_covers(w, rows)) return prompt_product(s, w, x, out, rows, before);
+    if (prompt_bf16_cores(w, x, rows)) {
+        prompt_bf16_product(s, w, x, out, rows);
+        const cudaError_t e = cudaGetLastError();
+        return e == cudaSuccess ? Result{} : bad(cudaGetErrorString(e));
+    }
     if (w.as_bf16 && !rounds_to_bf16(w.fmt)) return bad("the weights have no BF16 form");
     if (rare_dense_format(w.fmt)) {   // the same bits by the kernels every model shares
         constexpr int64_t kMost = 64;
