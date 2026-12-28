@@ -14,45 +14,50 @@ constexpr int kScales = kHeadDim / kKvGroup;   ///< of a head
 /// A head of a cell is named by the address its values begin at.
 struct Fp16Cells {
     typedef half Raw;   ///< a value as it is read
+    static constexpr bool kScaled = false;
     __device__ static __forceinline__ const uint8_t* head(const uint8_t* cache, size_t cell, int heads, int g) { return cache + (cell * heads + g) * (kHeadDim * sizeof(half)); }
-    __device__ static __forceinline__ Raw raw(const uint8_t* h, int, int, int d) { return reinterpret_cast<const half*>(h)[d]; }
+    __device__ static __forceinline__ Raw raw(const uint8_t* h, int d) { return reinterpret_cast<const half*>(h)[d]; }
     __device__ static __forceinline__ float value(Raw r) { return __half2float(r); }
     /// Four values from value i, a multiple of 4.
-    __device__ static __forceinline__ void four(const uint8_t* h, int, int, int i, float* x) {
+    __device__ static __forceinline__ void four(const uint8_t* h, int i, float* x) {
         const uint2 bits = *reinterpret_cast<const uint2*>(h + i * sizeof(half));
         const __half2 a = *reinterpret_cast<const __half2*>(&bits.x), b = *reinterpret_cast<const __half2*>(&bits.y);
         x[0] = __low2float(a), x[1] = __high2float(a), x[2] = __low2float(b), x[3] = __high2float(b);
     }
     /// Eight from value i, a multiple of 8, as halves.
-    __device__ static __forceinline__ uint4 eight(const uint8_t* h, int, int, int i) { return *reinterpret_cast<const uint4*>(h + i * sizeof(half)); }
+    __device__ static __forceinline__ uint4 eight(const uint8_t* h, int i) { return *reinterpret_cast<const uint4*>(h + i * sizeof(half)); }
 };
 
-/// Codes [heads][kHeadDim], behind them the scales [heads][kScales] in FP16; a value is code * scale, which FP32 holds exactly.
+/// A head has its codes [kHeadDim], then its scales [kScales] in FP16 and 4 unused bytes: eight codes are one aligned read, and
+/// only the blocks that read a head's codes read its scales. A value is code * scale, which FP32 holds exactly.
+/// Codes become numbers by their bits, put into the mantissa of a constant: a card converts integers at a quarter of its rate.
 struct Int8Cells {
-    struct Raw {
-        int8_t code;
-        half scale;
-    };
-    __device__ static __forceinline__ const uint8_t* head(const uint8_t* cache, size_t cell, int heads, int g) { return cache + cell * kv_cell_bytes(Kv::Int8, heads) + g * kHeadDim; }
-    __device__ static __forceinline__ half* scales(const uint8_t* h, int heads, int g) {
-        return reinterpret_cast<half*>(const_cast<uint8_t*>(h) + (heads - g) * kHeadDim) + g * kScales;
+    typedef int8_t Raw;
+    static constexpr bool kScaled = true;   ///< value() leaves the scale out
+    __device__ static __forceinline__ const uint8_t* head(const uint8_t* cache, size_t cell, int heads, int g) { return cache + (cell * heads + g) * kv_cell_bytes(Kv::Int8, 1); }
+    __device__ static __forceinline__ half* scales(const uint8_t* h) { return reinterpret_cast<half*>(const_cast<uint8_t*>(h) + kHeadDim); }
+    __device__ static __forceinline__ Raw raw(const uint8_t* h, int d) { return reinterpret_cast<const int8_t*>(h)[d]; }
+    __device__ static __forceinline__ float value(Raw r) { return __int_as_float(0x4b400000 + r) - 12582912.0f; }   // 1.5 * 2^23 + r
+    __device__ static __forceinline__ void four(const uint8_t* h, int i, float* x) {
+        const uint32_t codes = *reinterpret_cast<const uint32_t*>(h + i) ^ 0x80808080u;   // code + 128
+        const float s = __half2float(scales(h)[i / kKvGroup]), a = 32768.0f * s, b = -32896.0f * s;
+        // 1 + (code + 128) / 2^15, times 2^15 s, less (2^15 + 128) s: exact
+        const uint32_t one = 0x3f800000u;
+        x[0] = __fmaf_rn(__uint_as_float(__byte_perm(codes, one, 0x7604)), a, b);
+        x[1] = __fmaf_rn(__uint_as_float(__byte_perm(codes, one, 0x7614)), a, b);
+        x[2] = __fmaf_rn(__uint_as_float(__byte_perm(codes, one, 0x7624)), a, b);
+        x[3] = __fmaf_rn(__uint_as_float(__byte_perm(codes, one, 0x7634)), a, b);
     }
-    __device__ static __forceinline__ Raw raw(const uint8_t* h, int heads, int g, int d) { return {reinterpret_cast<const int8_t*>(h)[d], scales(h, heads, g)[d / kKvGroup]}; }
-    __device__ static __forceinline__ float value(Raw r) { return (float) r.code * __half2float(r.scale); }
-    __device__ static __forceinline__ void four(const uint8_t* h, int heads, int g, int i, float* x) {
-        const uint32_t codes = *reinterpret_cast<const uint32_t*>(h + i);
-        const float s = __half2float(scales(h, heads, g)[i / kKvGroup]);
-#pragma unroll
-        for (int k = 0; k < 4; ++k) x[k] = (float) (int8_t) (codes >> (8 * k)) * s;
-    }
-    __device__ static __forceinline__ uint4 eight(const uint8_t* h, int heads, int g, int i) {
+    __device__ static __forceinline__ uint4 eight(const uint8_t* h, int i) {
         const uint2 codes = *reinterpret_cast<const uint2*>(h + i);
-        const float s = __half2float(scales(h, heads, g)[i / kKvGroup]);
-        const auto two = [&](uint32_t c) {
-            const __half2 v = __floats2half2_rn((float) (int8_t) c * s, (float) (int8_t) (c >> 8) * s);
+        const half s = scales(h)[i / kKvGroup];
+        const __half2 ss = __halves2half2(s, s), base = __floats2half2_rn(-1664.0f, -1664.0f);
+        const auto two = [&](uint32_t c, uint32_t bytes) {   // 1536 + (code + 128) as FP16, less 1664
+            const uint32_t bits = __byte_perm(c ^ 0x80808080u, 0x66666666u, bytes);
+            const __half2 v = __hmul2(__hadd2(*reinterpret_cast<const __half2*>(&bits), base), ss);
             return *reinterpret_cast<const uint32_t*>(&v);
         };
-        return make_uint4(two(codes.x), two(codes.x >> 16), two(codes.y), two(codes.y >> 16));
+        return make_uint4(two(codes.x, 0x4140), two(codes.x, 0x4342), two(codes.y, 0x4140), two(codes.y, 0x4342));
     }
 };
 

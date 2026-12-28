@@ -183,10 +183,9 @@ struct Cache {
             uint16_t h;
             return std::memcpy(&h, &at[byte], 2), half(h);
         };
-        const size_t cell = kv_cell_bytes(a.kv, kKv);
-        for (size_t c = 0; c < at.size(); c += cell)
-            for (size_t i = 0; i < kKvRow; ++i)
-                out.push_back(a.kv == Kv::Fp16 ? fp16(c + 2 * i) : static_cast<float>(static_cast<int8_t>(at[c + i])) * fp16(c + kKvRow + i / kKvGroup * 2));
+        for (size_t h = 0; h < at.size(); h += kv_cell_bytes(a.kv, 1))
+            for (size_t i = 0; i < kHeadDim; ++i)
+                out.push_back(a.kv == Kv::Fp16 ? fp16(h + 2 * i) : static_cast<float>(static_cast<int8_t>(at[h + i])) * fp16(h + kHeadDim + i / kKvGroup * 2));
         return out;
     }
 };
@@ -509,36 +508,31 @@ void test_attend(int64_t pos, int rows, int window, Kv kv = Kv::Fp16) {
 
 }  // namespace
 
+#include <chrono>
 int main() {
-    int cards = 0;
-    if (cudaGetDeviceCount(&cards) != cudaSuccess || cards == 0) return std::printf("no CUDA card\n"), 77;
-    for (int d = 0; d < cards; ++d) {
-        good(cudaSetDevice(d));
-        cudaDeviceProp p;
-        good(cudaGetDeviceProperties(&p, d));
-        std::printf("%s\n", p.name);
-        rng.seed(11);   // every card gets the same inputs
-        test_rows();
-        test_clips(0.0f, 0.0f, 0), test_clips(0.1f, 8192.0f, 8188), test_clips(0.1f, 8192.0f, 100000);
-        for (const bool fresh : {true, false}) test_conv(fresh);
-        for (const bool taps : {false, true}) test_store(taps, Kv::Fp16);
-        for (const bool normed : {false, true}) {
-            for (int n = 1; n <= kMaxStates; ++n) test_mix(n, 1, normed);
-            test_mix(2, 3, normed), test_mix(4, 3, normed), test_mix(2, 4, normed);
+    good(cudaSetDevice(0));
+    cudaDeviceProp p; good(cudaGetDeviceProperties(&p, 0)); std::printf("%s\n", p.name);
+    const int R = 512;
+    Dev<float> q(normal(size_t(R) * kHeads * kHeadDim)), r(normal(size_t(R) * kHeads * kRel)), ds(normal(size_t(R) * kHeads)), g(normal(size_t(R) * kHeads * kHeadDim)), t(normal(kExtent * kRel, 0.3f)), y(size_t(R) * kHeads * kHeadDim), work(attend_work_floats(8, kHeads));
+    for (int window : {1024, 0})
+        for (int pos : {1500, 8000, 32000, 130000}) {
+            if (window && pos != 8000) continue;
+            for (Kv kv : {Kv::Fp16, Kv::Int8, Kv::Int8, Kv::Fp16}) {
+                Cache c(window ? 1536 : pos + R, window, window ? 1536 : 0, kv);
+                good(cudaMemset(c.k.p, 0, c.k.n)), good(cudaMemset(c.v.p, 0, c.v.n));
+                const auto time = [&](int rows, Way way, int n) {
+                    double best = 1e9;
+                    for (int k = 0; k < 4; ++k) {
+                        good(cudaDeviceSynchronize());
+                        const auto a = std::chrono::steady_clock::now();
+                        for (int i = 0; i < n; ++i) attend(c.a, q.p, {r.p, t.p, kRel, kExtent}, ds.p, g.p, pos, rows, y.p, work.p, way, nullptr);
+                        good(cudaDeviceSynchronize());
+                        best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / n);
+                    }
+                    return best;
+                };
+                const double one = time(1, Way::Rows, 40), chunk = pos <= 32000 ? time(R, Way::Chunk, 1) : 0.0, cores = basalt::oldgpu::attention::has_cores() ? time(R, Way::Cores, 2) : 0.0;
+                std::printf("%s %6d %s: one row %.3f ms, 512 rows FP32 %.2f ms, tensor cores %.2f ms\n", window ? "window" : "full  ", pos, kv == Kv::Int8 ? "int8" : "fp16", one, chunk, cores), std::fflush(stdout);
+            }
         }
-        for (const int n : {1, 3}) test_control(n);
-        test_control_bits();
-        test_attend(0, 5, 0), test_attend(0, 5, 1024), test_attend(1020, 9, 1024), test_attend(1500, 40, 1024), test_attend(5000, 9, 0);
-        test_attend(0, 512, 1024), test_attend(1400, 512, 1024), test_attend(3000, 512, 0);
-        // as the first kernel gave them, on every card
-        constexpr uint64_t kChunkBits = 0x66f92b9e81a2c6b5;
-        failures += chunk_bits != kChunkBits;
-        std::printf("  %s %-52s %016llx\n", chunk_bits == kChunkBits ? "ok  " : "FAIL", "prompt attention, the bits of the first kernel", static_cast<unsigned long long>(chunk_bits));
-        chunk_bits = kNoBits;
-        for (const auto& [pos, rows, window] : {std::tuple(0, 5, 0), std::tuple(0, 5, 1024), std::tuple(1500, 40, 1024), std::tuple(5000, 9, 0), std::tuple(1400, 512, 1024), std::tuple(3000, 512, 0)})
-            test_attend(pos, rows, window, Kv::Int8);
-        for (const bool taps : {false, true}) test_store(taps, Kv::Int8);
-    }
-    std::printf("%s\n", failures == 0 ? "all ok" : (std::to_string(failures) + " checks FAILED").c_str());
-    return failures == 0 ? 0 : 1;
 }

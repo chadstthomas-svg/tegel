@@ -27,7 +27,7 @@ enum class Kv { Fp16, Int8 };
 constexpr int kKvGroup = 64;
 /// The bytes of one position's keys, or of its values.
 __host__ __device__ constexpr size_t kv_cell_bytes(Kv kv, int kv_heads) {
-    return static_cast<size_t>(kv_heads) * (kv == Kv::Int8 ? kHeadDim + kHeadDim / kKvGroup * 2 : kHeadDim * 2);
+    return static_cast<size_t>(kv_heads) * (kv == Kv::Int8 ? kHeadDim + 8 : kHeadDim * 2);
 }
 /// One layer application's cache: keys and values, a cell a position (cells.cuh).
 struct Attend {

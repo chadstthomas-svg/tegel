@@ -189,9 +189,9 @@ __global__ void __launch_bounds__(kHeadDim) kv_kernel(KvArgs a) {
     for (int w = 0; w < kKvGroup / WARP; ++w) top = fmaxf(top, most[d / kKvGroup * (kKvGroup / WARP) + w]);
     const half scale = __float2half(top / 127.0f);
     const float s = __half2float(scale);
-    uint8_t* to = a.cache[which] + cell * kv_cell_bytes(Kv::Int8, a.kv_heads) + g * kHeadDim;
+    uint8_t* to = const_cast<uint8_t*>(Int8Cells::head(a.cache[which], cell, a.kv_heads, g));
     reinterpret_cast<int8_t*>(to)[d] = (int8_t) (s > 0.0f ? max(-127, min(127, __float2int_rn(val / s))) : 0);
-    if (d % kKvGroup == 0) Int8Cells::scales(to, a.kv_heads, g)[d / kKvGroup] = scale;
+    if (d % kKvGroup == 0) Int8Cells::scales(to)[d / kKvGroup] = scale;
 }
 
 // ---- the depth mix ---------------------------------------------------------------------------------------------------
