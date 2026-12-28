@@ -5058,8 +5058,15 @@ bool OldGpuQwen4Runtime::note_tokens(DraftHead& h, const int32_t* tokens, int n)
         else h.ids.push_back(t);
         h.ids[at] = t;
         h.row[static_cast<size_t>(t)] = static_cast<int32_t>(at);
-        std::memcpy(h.h_context + k * row, stored(source, t, 1, made), row);
-        if (!copy_h2d_async(h.d_rows + at * row, h.h_context + k * row, row, "draft head row")) return false;
+        // The row lies on this card with the output matrix: from there by a launch. A copy from the file would wait for
+        // the drive where RAM is short, and one from host memory behind the experts on their way to the card.
+        const bool here = row % 4 == 0 && t >= head_from_ && t < head_from_ + head_rows_;
+        const uint8_t* from = here ? static_cast<const uint8_t*>(head_plan_.weight.data) + static_cast<size_t>(t - head_from_) * row : h.h_context + k * row;
+        if (!here) std::memcpy(h.h_context + k * row, stored(source, t, 1, made), row);
+        if (here || (n <= kRowTokens && row % 4 == 0)
+                ? !row_products({table_copy(reinterpret_cast<const int32_t*>(from), reinterpret_cast<int32_t*>(h.d_rows + at * row), static_cast<int64_t>(row / 4))}, "draft head row")
+                : !copy_h2d_async(h.d_rows + at * row, from, row, "draft head row"))
+            return false;
     }
     h.weight.rows = static_cast<int64_t>(h.ids.size());
     return true;
