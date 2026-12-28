@@ -728,6 +728,17 @@ static void stopped_reads() {
         q.pos = two.position(), q.stop = nullptr, two.faulty = false;
         check(again.message == "the second card" && q.pos == 3 && !t->prefill_chunk(q).ok(), "and the state is lost then, too");
     }
+    {
+        Layers once;
+        const auto t = make_conversation_session(once, "none");
+        int asked = 0;
+        PrefillRequest q;
+        q.tokens = tokens.data(), q.n_tokens = 24;
+        q.stop = [&] { return ++asked == 17; };   // yes inside the second chunk, and never again
+        check(t->prefill_chunk(q).ok() && once.position() == 3 && asked == 17, "a yes that is taken back has still ended the read");
+        q.pos = 3, q.stop = nullptr;
+        check(t->prefill_chunk(q).message.find("no checkpoint") != std::string::npos, "with its state lost");
+    }
     Layers c;
     const auto s = make_conversation_session(c, "none");
     PrefillRequest r;

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -23,9 +24,12 @@ public:
     Session(Conversation& c, std::string kv) : c_(c), kv_(std::move(kv)) {}
 
     Result prefill_chunk(const PrefillRequest& r) override {
-        if (r.stop) c_.stop_when(r.stop);
-        Result read = read_chunk(r);
-        const bool ended = read.status == Status::Error && r.stop && r.stop();   // (a refused read has moved nothing)
+        // the first yes stands for this read: a layer that heard it has stopped, whatever the caller answers next
+        std::atomic<bool> told{false};
+        const std::function<bool()> stop = [&] { return told || (r.stop && r.stop() && (told = true)); };
+        if (r.stop) c_.stop_when(stop);
+        Result read = read_chunk(r, stop);
+        const bool ended = read.status == Status::Error && told;   // (a refused read has moved nothing)
         if (ended) lost_ = true;   // whatever else was found: it may be inside a chunk
         if (ended && c_.error() == kReadStopped) {   // as at a chunk's end: the caller sees its own stop
             read = c_.settle() || c_.error() == kReadStopped ? Result{} : Result{Status::Error, c_.error()};   // a card's own fault stays one
@@ -36,7 +40,7 @@ public:
         return read;
     }
 
-    Result read_chunk(const PrefillRequest& r) {
+    Result read_chunk(const PrefillRequest& r, const std::function<bool()>& stop) {
         if (r.n_images > 0) return {Status::NotImplemented, "this runtime takes no images"};
         if (Result s = seek(r.pos, r.n_tokens); !s.ok()) return s;
         const auto hand_aside = [&] {   // the states set aside go to their checkpoints, the earlier first
@@ -53,7 +57,7 @@ public:
         c_.reading(r.n_tokens);
         c_.coming({r.tokens, static_cast<size_t>(r.n_tokens)});
         for (int at = 0; at < r.n_tokens;) {
-            if (r.stop && r.stop()) break;
+            if (stop()) break;
             const int n = c_.next_rows(r.n_tokens - at);
             const int64_t end = r.pos + at + n;
             // a copy for each: with one, a position reached while the last one leaves waits for the next chunk
