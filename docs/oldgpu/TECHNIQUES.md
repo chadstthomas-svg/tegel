@@ -456,6 +456,10 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   (dd4e259d5): code 79.1 to 103.1 tok/s, chat 80.4 to 87.5, a story 81.9 to 79.5; the second turn of each chat 77.9 to 105.8, 80.3 to 93.5, 83.8 to 81.1.
   With the RTX 3070: code 98.7 to 134.6, chat 98.8 to 111.1, the story 98.6 to 93.0 and 99.6 to 98.8 in its second turn. The drafter takes the
   place of 166 of 2,846 experts on the single card.
+  **All these figures are without lookup drafting (22) on both sides (`--suffix-draft 0`),** to study the drafter. Users have the lookup by default. Against
+  that default the drafter gives, on both cards (76b070335, five chats of the same kind, first and second turn, two starts a side): chat x 1.14 and
+  1.20, code x 1.37 and 1.45, a short answer x 1.13 and 1.21, two stories x 0.98 to 1.00. These chats repeat little. In work with tools, whose
+  replies quote files, the lookup alone brings much of the gain, so a figure for that must be taken against the default.
 - **A drafter that rests.** On a story half of the drafts are kept, which does not pay, and the policy kept drafting: its rule was "not slower than
   plain rounds", and the windows' times vary by more than the difference. A model can now hand the policy a gain (`ModelSession::draft_gain`, Qwen4
   with a block drafter: 3 %): drafting goes on only when it beats plain rounds by that much. Plain rounds are then timed before the first draft and
@@ -464,7 +468,8 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   from code to a story stops drafting there. A model that hands in nothing has the old rule. While the drafter rests, the rows of written
   tokens wait on the card and join its context in one pass before the next draft (`Dflash2::Setup::hold`), so a resting drafter costs the experts
   it displaced and little else. RTX 3070 with RTX 2070 SUPER, as above but five chats (3c3ee52a6): the story from 0.944 and 0.991 of plain to 0.984
-  and 0.992, a second story 0.996 and 0.991, code 1.371 and 1.449 (was 1.364 and 1.439), chat 1.153 and 1.198 (was 1.125 and 1.214).
+  and 0.992, a second story 0.996 and 0.991, code 1.371 and 1.449 (was 1.364 and 1.439), chat 1.153 and 1.198 (was 1.125 and 1.214); both sides
+  without the lookup.
 - **A new token's head row comes from the card.** The drafter's listed head takes in the row of every token that enters the context. Read from the
   pack, it waits for the drive where RAM is short (a prompt of 2,104 tokens: 5.8 s instead of 2.3 on a PC with 31 GB), and as a copy it waits behind
   the experts on their way. The output matrix on the card has the same row: one launch copies it.
