@@ -130,6 +130,13 @@ VRAM?
 - **Limit:** the links count with their speed at the start. Where they bring less, the share is not the best one: NemoChonk's first 601
   tokens after a start read 2.6 % slower than at 214b5977c (1,203 against 1,172 ms, RTX 3070 with an RTX 2070 SUPER, 8b0b0b82f), other prompts of
   300 to 8,000 tokens between 2.1 % faster and 0.7 % slower.
+- **Experts the tier wants,** Qwen4: an expert that is off the card and hot enough for the tier was always left to the link, since it has to
+  cross it anyway, and the layer waited for it. After a long read the places lent to its chunks (5) are empty, so on two cards, where little
+  else is off the card, the link brought 280 to 713 experts in each turn while the CPU had 34 to 600. Now the CPU is offered those experts
+  like the others, and what it computes goes into the tier after the chunk (`admit_later()`). Turns of 167 / 392 / 556 new tokens in a kept chat of
+  14,000, RTX 3070 with RTX 2070 SUPER: 406 / 368 / 439 ms before, 318 / 339 / 411 after; RTX 3070 alone 376 / 452 / 528 and 366 / 446 / 523
+  (old, new, new, old; medians of four; same texts; the 16 tokens written after a turn take as long as before). Flash-Next tried the like
+  on a split without gain (see "Tried, no gain"): its CPU is no faster than its two links.
 - **By hand:** `--prefill-cpu-share`.
 - **Output:** same bits; the CPU does the card's integer arithmetic.
 - **Beside a helper** (10): in Qwen4's runtime the CPU's part is chosen first, by what both links bring together, and the two cards divide the rest.

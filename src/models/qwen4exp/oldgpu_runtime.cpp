@@ -523,9 +523,10 @@ private:
     basalt::oldgpu::CardClock card_clock_;          // the card's products of a layer whose experts the CPU may share
     int timed_rows_ = 0;                            // that layer's chunk; 0: none
     unsigned clocked_ = 0;                          // layers that could have been timed
-    int64_t host_experts_ = 0, host_off_ = 0, host_tier_ = 0, host_layers_ = 0;   // since the last report: its experts, of those off the card, and those the link brings for the tier
+    int64_t host_experts_ = 0, host_off_ = 0, host_tier_ = 0, host_layers_ = 0;   // since the last report: its experts, of those off the card, and those of its experts the tier takes afterwards
     HostExperts::Took host_took_;
     void choose_host(int64_t li, const std::vector<std::vector<int32_t>>& by_expert, const std::vector<int32_t>& order, const std::vector<int32_t>& sent, int rows, CardItems& c);
+    void admit_later(int64_t li, const std::vector<int32_t>& bound, const CardItems& c);
     void add_host(int64_t li, const std::vector<std::vector<int32_t>>& by_expert, int top_k, CardItems& c);
 
     // A long chunk's experts as prompt products: each item's row, and for every call its experts' matrices and bounds.
@@ -1153,7 +1154,7 @@ void OldGpuQwen4Runtime::report_stages(const char* phase, int64_t tokens) {
 /// What the CPU took of the experts of the long chunks since the last report.
 void OldGpuQwen4Runtime::report_host(const char* phase) {
     if (host_layers_ > 0)
-        basalt::log::info("basalt generate", "experts on the CPU, %s: %lld of %lld off the card and %lld more for the tier in %lld layers, %.3f ms a layer for its products, %.3f for the card's steps",
+        basalt::log::info("basalt generate", "experts on the CPU, %s: %lld of %lld off the card, %lld of them for the tier afterwards, in %lld layers, %.3f ms a layer for its products, %.3f for the card's steps",
                           phase, static_cast<long long>(host_experts_), static_cast<long long>(host_off_), static_cast<long long>(host_tier_), static_cast<long long>(host_layers_),
                           host_took_.cpu_us / (1e3 * static_cast<double>(host_layers_)), host_took_.card_us / (1e3 * static_cast<double>(host_layers_)));
     host_experts_ = host_off_ = host_tier_ = host_layers_ = 0;
@@ -4202,9 +4203,10 @@ void OldGpuQwen4Runtime::choose_help(int64_t li, const std::vector<std::vector<i
         // the CPU's part by what both links bring together, and the links divide what it leaves
         std::optional<core::ExpertHeat> tier;
         if (host_share_.measured() && tier_.valid()) tier = heat_;
+        std::vector<int32_t> bound;   // the tier takes them once they are on the card
         for (const int32_t e : rest) {
-            if (tier && tier->take(li, e, {li, gm_.n_expert}) != core::ExpertHeat::kNone) ++host_tier_;
-            else c.host.push_back(e);
+            if (tier && tier->take(li, e, {li, gm_.n_expert}) != core::ExpertHeat::kNone) bound.push_back(e);
+            c.host.push_back(e);
         }
         const double both_us = 1.0 / (1.0 / here.expert + 1.0 / there.expert), other = both_us / there.expert;
         int64_t routed = 0, routed_rows = 0, off_rows = 0;
@@ -4214,6 +4216,7 @@ void OldGpuQwen4Runtime::choose_help(int64_t li, const std::vector<std::vector<i
         // of the experts off the card this one computes what its link brings
         share_host(by_expert, {expert_layers_[static_cast<size_t>(li)].blob_bytes, both_us, before * both_us, routed - static_cast<int64_t>(other * static_cast<double>(rest.size())),
                                routed_rows - static_cast<int64_t>(other * static_cast<double>(off_rows)), host_rows(), static_cast<int>(rest.size())}, rows, c);
+        admit_later(li, bound, c);
         for (const int32_t e : c.host) sent[static_cast<size_t>(e)] = 1;
         std::erase_if(rest, [&](int32_t e) { return sent[static_cast<size_t>(e)] != 0; });
         if (!c.host.empty()) h = divide();
@@ -4268,18 +4271,31 @@ void OldGpuQwen4Runtime::choose_host(int64_t li, const std::vector<std::vector<i
     for (size_t p = 0; p + 1 < c.first_upload; ++p) before += cudaEventQuery(up_done_[p]) == cudaSuccess ? 0 : kStreamBlobs;
     std::optional<core::ExpertHeat> tier;
     if (measured && tier_.valid()) tier = heat_;
+    std::vector<int32_t> bound;   // the tier takes them once they are on the card
     for (const int32_t e : order) {
         if (on_card(li, e)) continue;
-        const bool on_way = !sent.empty() && sent[static_cast<size_t>(e)] >= 0;
-        if (tier && tier->take(li, e, {li, gm_.n_expert}) != core::ExpertHeat::kNone) {
-            if (!on_way) ++before, ++host_tier_;
-        } else if (!on_way) {
-            if (in_ram(li, e)) c.host.push_back(e);
-            else ++before;
+        const bool takes = tier && tier->take(li, e, {li, gm_.n_expert}) != core::ExpertHeat::kNone;
+        if (!sent.empty() && sent[static_cast<size_t>(e)] >= 0) continue;
+        if (!in_ram(li, e)) {
+            ++before;
+            continue;
         }
+        c.host.push_back(e);
+        if (takes) bound.push_back(e);
     }
     const double link_us = share_.link_us()[static_cast<size_t>(li)];
     share_host(by_expert, {expert_layers_[static_cast<size_t>(li)].blob_bytes, link_us, before * link_us, std::ssize(order), int64_t{rows} * gm_.n_expert_used, host_rows()}, rows, c);
+    admit_later(li, bound, c);
+}
+
+/// Of the experts the tier would take, `bound`, those the CPU computes go there after the chunk: the layer does not wait
+/// for their upload.
+void OldGpuQwen4Runtime::admit_later(int64_t li, const std::vector<int32_t>& bound, const CardItems& c) {
+    for (const int32_t e : bound)
+        if (std::find(c.host.begin(), c.host.end(), e) != c.host.end()) {
+            cpu_misses_.emplace_back(static_cast<int32_t>(li), e);
+            ++host_tier_;
+        }
 }
 
 bool OldGpuQwen4Runtime::host_covers(int64_t li) const {
