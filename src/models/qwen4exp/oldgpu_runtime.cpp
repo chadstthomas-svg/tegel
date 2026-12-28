@@ -72,6 +72,7 @@
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/pooled_kv.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/core/ram_load.hpp"
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/ggml/ggml.h"
@@ -3250,6 +3251,7 @@ bool OldGpuQwen4Runtime::norm_rope(std::initializer_list<backend_ext::NormRopeSe
 }
 
 bool OldGpuQwen4Runtime::run_layer(int li, int rows, bool prompt) {
+    core::progress_beat();   // a long chunk whose experts come from slow RAM or a slow drive is no stall
     LayerRuntime& L = layers_[static_cast<size_t>(li)];
     const auto stream = backend::Stream::from_native(reinterpret_cast<void*>(stream_));
     const backend::Scratch scratch{d_scratch_, scratch_bytes_};

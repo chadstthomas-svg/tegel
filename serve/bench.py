@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import itertools
 import json
 import os
 import re
@@ -277,9 +278,15 @@ def ask(question: str) -> bool:
     return bool(answer) and answer.strip().lower() in ("", "y", "yes")
 
 
+def new_result(folder: Path) -> Path:
+    """A name of the date and time that no result in `folder` has: two short runs can start within one second."""
+    stem = time.strftime("tegel-bench-%Y%m%d-%H%M%S")
+    return next(f for n in itertools.count(1) if not (f := folder / f"{stem}{f'-{n}' if n > 1 else ''}.json").exists())
+
+
 def bench(a, rest: list[str]) -> int:
     folder = Path(a.started_in)
-    out = folder / (a.out or time.strftime("tegel-bench-%Y%m%d-%H%M%S.json"))
+    out = folder / a.out if a.out else new_result(folder)
     base, key, words = None, "", []
     if a.endpoint:
         base, key = endpoint_of(a.endpoint, rest, folder)
