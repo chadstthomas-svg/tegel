@@ -10,10 +10,6 @@
 
 namespace mmq_dp4a {
 
-// A sum that starts here is, read as a float, kFloatZero plus its value (below 2^22 either way): no conversion is needed.
-constexpr int   kIntZero   = 0x4B400000;
-constexpr float kFloatZero = 12582912.0f;
-
 template <ggml_type type, int J, bool fallback>
 struct place {
     static_assert(ggml_cuda_mmq_get_nthreads(type, J, fallback) == 256 && ggml_cuda_mmq_get_I(type, J, fallback) == 128, "bad tile");
