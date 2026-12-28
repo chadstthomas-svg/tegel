@@ -189,11 +189,28 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 - **What:** one upload of an expert serves all rows of a chunk. Twice the rows is about half the uploads a token.
 - **When:** the uploads of a chunk take longer than its kernels. On a GTX 10 the card is often the limit, and then it brings little. Needs 5 first, or
   the buffers push experts out.
-- **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk and Qwen4 (one card) read 8,192 rows, Flash-Next 4,096, 27B and Muse 512, or
+- **How long:** the break-even length is the upload's seconds divided by the kernels' seconds a row. A chunk of so many rows hides its uploads,
+  and a longer one saves nothing more. `core::chunk_plan()` compares the sizes by the times the start takes of the cards and their links: on two
+  cards a longer chunk also leaves one of them waiting longer at each end. Qwen4 and Flash-Next use it. Tegel's own.
+- **All of a prompt in one chunk** ("the experts cross once") therefore pays for a quick card in a slow slot, and not where the kernels take
+  longer than the upload. Seconds for 12,500 new tokens, chunks of up to 8,192 rows / one chunk, **calculated, not measured**, with every
+  expert in RAM and 62,000 tokens of K/V. From measured kernel times of the RTX 3070, other cards scaled by cores and clock:
+
+  | Card and slot | Flash-Next | NemoChonk | Qwen4 IQ4_XS |
+  |---|---|---|---|
+  | RTX 3090, PCIe 4.0 x16 | 4.3 / 4.3 | 3.1 / 3.1 | 1.6 / 1.6 |
+  | RTX 3090, PCIe 3.0 x4 | 15.6 / 7.9 | 18.2 / 9.2 | 1.6 / 1.6 |
+  | RTX 3060 12 GB, PCIe 3.0 x16 | 11.9 / 11.9 | 8.7 / 8.7 | 4.6 / 4.6 |
+  | RTX 3060 12 GB, PCIe 3.0 x4 | 22.8 / 11.9 | 25.5 / 12.8 | 5.8 / 4.6 |
+
+  Measured once, on an RTX 3070 whose uploads a test build held to a quarter: Flash-Next, 12,000 new tokens, 25.1 s in chunks of up to 8,192 rows
+  and 13.5 s in the one chunk `chunk_plan()` chose, with the same bits.
+
+- **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk, Qwen4 and Flash-Next read up to 8,192 rows (on two cards from 2,048 on), 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
 - **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes. A kernel that
   computes neighbouring rows together names their number in `Conversation::block_rows()`, and chunks are multiples of it.
-- **Not done:** the sizes are constants. No flag sets them (`--prefill` has no effect here), and `tegel tune` does not try others.
+- **Not done:** the sizes are constants, but for Qwen4's and Flash-Next's. No flag sets them (`--prefill` has no effect here), and `tegel tune` does not try others.
 
 ### 7 Expert swaps and a start profile
 - **What:** `core::ExpertHeat` counts uses, and hot experts replace cold ones. A profile in `data/profiles` says which start on the card.
@@ -386,13 +403,15 @@ chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are wri
 - **Where:** `src/oldgpu/top_logits.*`; the model implements `likeliest()` and `shortlist()`.
 - **Measured:** Qwen4 on a GTX 1080, sampled: 34.5 to 39.1 tok/s, with a faster routing step in the same change (b585fd4a2). Same picks.
 - **Why the host draws:** a draw on the card would save next to nothing. The next token needs the host anyway: its embedding and n-gram rows
-  lie in RAM, and the grammar and the lookup drafts read it. RTX 3070, Qwen4's 248,320 tokens, us from the logits to the token (medians):
+  lie in RAM, and the grammar and the lookup drafts read it. Qwen4's 248,320 tokens, us from the logits to the token (medians):
 
-  | Greedy, found on the card | Sampled with top-k 20 | Of it the host's draw | Sampled from all logits |
-  |---:|---:|---:|---:|
-  | 16 | 43 | 2 | 250 |
+  | Card | Greedy, found on the card | Sampled with top-k 20 | Of it the host's draw | Sampled from all logits |
+  |---|---:|---:|---:|---:|
+  | RTX 3070 | 16 | 43 | 2 | 250 |
+  | GTX 1080 (PCIe x8) | 18 | 47 | 2 | 275 |
 
-  With a one-token window of 11 ms, all of a sampled pick is 0.4 %, so a draw on the card could save less than that. It has no setting.
+  A one-token window takes 11 ms on an RTX 3070 with an RTX 2070 SUPER, so all of a sampled pick is 0.4 % there and a draw on the card could save
+  less than that. It has no setting.
 - **Grammars and tool calls:** the server draws without the mask and checks the token. Only a refused token is drawn again, from all logits with the
   mask (1.2 ms): 38 times in 126,307 windows of our test logs. A mask on the card, or a longer list, is not worth its code.
 - **Nemotron** has it since b8df38217. On one card it alone changes little: RTX 3070 600 tokens at 98.6 to 100.0 tok/s, GTX 1080 58.2 to 58.4.

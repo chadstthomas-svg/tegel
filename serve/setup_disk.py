@@ -21,15 +21,16 @@ NVME, SATA, HARD, USB, OTHER = "nvme", "sata", "hard", "usb", "other"
 SPEED = {NVME: 3000e6, SATA: 500e6, HARD: 150e6}       # bytes read a second, of common drives
 RATED = 600                                 # what makers of common SSDs rate them for: terabytes written for each terabyte of the drive
 NO_DRIVES = {"squashfs", "iso9660", "overlay", "tmpfs"}
+OPEN = {"vfat", "exfat", "ntfs", "ntfs3", "fuseblk"}        # these know no owner on Linux: the mount says who can read
 
 
-def mounts(text: str) -> list[tuple[str, str]]:
-    """(mount point, device) of /proc/self/mounts, of drives only, the deepest first."""
+def mounts(text: str) -> list[tuple[str, str, str]]:
+    """(mount point, device, file system) of /proc/self/mounts, of drives only, the deepest first."""
     out = []
     for line in text.splitlines():
         device, point, kind, *_ = line.split(" ")
         if device.startswith("/dev/") and kind not in NO_DRIVES:
-            out.append((point.replace("\\040", " "), device))
+            out.append((point.replace("\\040", " "), device, kind))
     return sorted(out, key=lambda m: len(m[0]), reverse=True)
 
 
@@ -50,12 +51,16 @@ def kind(device: str, sys: Path = Path("/sys")) -> str:
     return HARD if rotating else NVME if block.name.startswith("nvme") else SATA if "/ata" in str(block) else OTHER
 
 
+def windows() -> bool:
+    return os.name == "nt"
+
+
 def folders(models_dir: Path) -> list[Path]:
     """A folder for the chats on each drive of this PC that the person can write to; the drive of their own cache first."""
-    if os.name == "nt":
+    if windows():
         found = [Path.home() / ".cache", *(Path(d) for d in os.listdrives())]
     else:
-        found = [Path.home() / ".cache", models_dir, *(Path(p) for p, _ in _mounted() if not p.startswith("/boot"))]
+        found = [Path.home() / ".cache", models_dir, *(Path(p) for p, *_ in _mounted() if not p.startswith("/boot"))]
     out = {}
     for folder in found:
         there = _existing(folder)
@@ -65,15 +70,17 @@ def folders(models_dir: Path) -> list[Path]:
 
 
 def drive(folder: Path) -> dict:
-    """The drive that a folder is on: {"folder", "kind", "free", "total", "writable"}."""
+    """The drive that a folder is on: {"folder", "kind", "free", "total", "writable", "own"}. `own`: only the person's account, and those that
+    administer the PC, can read what the program writes there. On Windows a new folder takes the access of the one it is in."""
     there = _existing(folder)
-    device = next((d for p, d in _mounted() if there.is_relative_to(p)), "")
+    device, files = next(((d, f) for p, d, f in _mounted() if there.is_relative_to(p)), ("", ""))
+    own = there.is_relative_to(Path.home().resolve()) if windows() else files not in OPEN
     usage = shutil.disk_usage(there)
     return {"folder": str(folder), "kind": kind(device) if device else OTHER, "free": usage.free, "total": usage.total,
-            "writable": os.access(there, os.W_OK)}
+            "writable": os.access(there, os.W_OK), "own": own}
 
 
-def _mounted() -> list[tuple[str, str]]:
+def _mounted() -> list[tuple[str, str, str]]:
     try:
         return mounts(Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace"))
     except OSError:

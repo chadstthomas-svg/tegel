@@ -235,10 +235,10 @@ public:
     int64_t max_context() const override { return o_.max_context; }
     int64_t position() const override { return position_; }
     bool reset() override;
-    int feed_rows() const override { return static_cast<int>(long_feed() ? long_rows_ : usual_rows_); }
+    int feed_rows() const override { return static_cast<int>(plan_.rows > 0 ? plan_.rows : usual_rows_); }
     int block_rows() const override { return backend_ext::cuda::kPromptBlockRows; }
     int next_rows(int64_t left) const override;
-    void reading(int64_t tokens) override { reading_ = tokens, read_from_ = -1; }
+    void reading(int64_t tokens) override { reading_ = tokens, read_from_ = -1, plan_ = plan_chunks(tokens); }
     void coming(std::span<const int32_t> tokens) override;
     bool hold(int64_t positions) override;
     bool refused() const override { return refused_; }
@@ -619,11 +619,10 @@ private:
 
     // Runtime geometry / sizing
     // Rows a layer's experts see together: one upload serves them all, so one card takes long chunks.  Of two cards one
-    // waits during the first chunk and the other during the last, which short chunks keep short.  A prompt's last chunk may
-    // have a piece more.
+    // waits during the first chunk and the other during the last, which short chunks keep short: plan_chunks() weighs the two.
+    // A prompt's last chunk may have a piece more.
     static constexpr int64_t kChunkRows = shape::kChunkRows;
     static constexpr int64_t kSplitChunkRows = shape::kSplitChunkRows;
-    static constexpr int64_t kSplitUploadRows = 4096;   // for prompts that save enough uploads by them
     static constexpr int64_t kPieceRows = shape::kPieceRows;    // rows the dense stages take at a time, which bounds their scratch
     static_assert(kPieceRows % backend_ext::cuda::kPromptBlockRows == 0, "a chunk ends where its kernels' blocks do");
     static constexpr int kCpuRows = backend_ext::kFewRows;           // feeds up to this may leave experts to the CPU
@@ -633,10 +632,13 @@ private:
     bool long_ = false;        // the chunk is of more than kCpuRows of them: prompt arithmetic, and no expert runs on the CPU
     int64_t chunk_rows_ = 1;   // the most a chunk may hold
     int64_t usual_rows_ = 1;   // what one takes of a longer prompt
-    int64_t split_rows_ = kSplitChunkRows;   // the most on two cards
-    int64_t long_rows_ = 1;    // what one takes of a prompt core::longer_chunks_pay() for
-    core::LayerCut cut_;       // the split, with a chunk's times at kSplitChunkRows
-    bool long_feed() const { return core::longer_chunks_pay(cut_, reading_, usual_rows_, long_rows_, kPieceRows); }
+    int64_t most_rows_ = kChunkRows;   // the most a prompt's plan may give one; see longest_chunk()
+    core::LayerCut cut_;       // the split, with a chunk's times at kSplitChunkRows; of one card only `here`
+    std::vector<core::CutLayer> cut_layers(double& head) const;
+    core::CutPart one_card();
+    int64_t longest_chunk(const RamRoom& ram, uint64_t experts) const;
+    core::ChunkPlan plan_;     // the chunks of what the feeds read together; no rows: chunks of usual_rows_
+    core::ChunkPlan plan_chunks(int64_t tokens) const;
     int64_t piece_rows_ = 1;        // rows the dense stages take at a time in a chunk with its own buffers
     int64_t long_piece_rows_ = 1;   // the same in a chunk with borrowed buffers, which hold the stages' buffers too
     int64_t piece_now_ = 1;         // of the buffers in use
@@ -2386,8 +2388,7 @@ bool OldGpuQwen4Runtime::ready_buffers(int rows, int64_t pos0) {
 }
 
 bool OldGpuQwen4Runtime::allocate_runtime() {
-    const bool split = lo_ > 0 || hi_ < gm_.n_layers;
-    chunk_rows_ = std::min((split ? split_rows_ : kChunkRows) + kPieceRows, std::max<int64_t>(1, o_.max_context));
+    chunk_rows_ = std::min(most_rows_ + kPieceRows, std::max<int64_t>(1, o_.max_context));
     piece_rows_ = std::min(kPieceRows, chunk_rows_);
     long_piece_rows_ = std::min(shape::kLongPieceRows, chunk_rows_);
     cap_ = std::min<int64_t>(o_.max_context, gm_.idx_top_k + gm_.idx_block - 1);
@@ -5787,8 +5788,22 @@ bool OldGpuQwen4Runtime::reset() {
     return true;
 }
 
+/// The chunks a prompt of `tokens` is read in, by the times taken at the start; none (chunks of usual_rows_) for a prompt
+/// that is a chunk or less, where longer ones save nothing, and where a card's speed is not known.
+core::ChunkPlan OldGpuQwen4Runtime::plan_chunks(int64_t tokens) const {
+    const core::CutPart &a = cut_.here, &b = cut_.there;
+    const int64_t most = std::min(most_rows_, chunk_rows_ / kPieceRows * kPieceRows);
+    if (tokens <= usual_rows_ + kPieceRows || most <= usual_rows_ || !(a.computing > 0.0) || (next_ != nullptr && !(b.computing > 0.0))) return {};
+    // a chunk computes by its rows; its experts, nearly all of them from usual_rows_ on, come once
+    const auto seconds = [](const core::CutPart& part) {
+        return [part](int64_t rows) { return 1e-6 * std::max(part.computing * static_cast<double>(rows) / static_cast<double>(kSplitChunkRows), part.uploading); };
+    };
+    return core::chunk_plan(tokens, kPieceRows, usual_rows_, most, seconds(a), seconds(b));
+}
+
 /// All that is left when it fits: a few rows in a chunk of their own would have their experts uploaded again.
 int OldGpuQwen4Runtime::next_rows(int64_t left) const {
+    if (plan_.rows > 0) return static_cast<int>(plan_.next(left));
     const int64_t rows = feed_rows();
     return static_cast<int>(left <= std::min(chunk_rows_, rows + kPieceRows) ? left : rows);
 }
@@ -5929,6 +5944,43 @@ void OldGpuQwen4Runtime::count_dense(std::vector<double>& layers, double& head) 
     if (uint64_t bytes = 0; !o_.mtp.empty() && platform::file_size(o_.mtp, bytes)) head += static_cast<double>(bytes - BlockPack::host_bytes(o_.mtp));
 }
 
+/// Every layer as a cut counts it, and in `head` the output head's bytes with the drafter's.
+std::vector<core::CutLayer> OldGpuQwen4Runtime::cut_layers(double& head) const {
+    std::vector<core::CutLayer> layers(static_cast<size_t>(gm_.n_layers));
+    std::vector<double> dense(layers.size(), 0.0);
+    count_dense(dense, head);
+    for (size_t l = 0; l < layers.size(); ++l)
+        layers[l] = {dense[l], static_cast<double>(expert_layers_[l].blob_bytes) * static_cast<double>(gm_.n_expert)};
+    return layers;
+}
+
+/// One card's times for a chunk of kSplitChunkRows rows, taken only where a prompt could have a longer chunk than the usual
+/// ones and the card does not hold every expert; else without times.
+core::CutPart OldGpuQwen4Runtime::one_card() {
+    size_t free = 0, total = 0;
+    double need = 0.0;
+    const std::vector<core::CutLayer> layers = cut_layers(need);
+    if (core::gpu_mem_info(&free, &total) != cudaSuccess) return {};
+    const double room = static_cast<double>(free) - need;   // beside the head
+    for (const core::CutLayer& l : layers) need += l.dense + l.experts;
+    if (o_.max_context <= kChunkRows + kPieceRows || static_cast<double>(free) >= need) return {};
+    const double speed = layer_speed(product_speed(), head_speed()) / static_cast<double>(kSplitChunkRows), link = link_speed();
+    if (!(speed > 0.0) || !(link > 0.0)) return {};
+    return core::cut_part(layers, 0, static_cast<int>(layers.size()), {room, speed, link});
+}
+
+/// The most rows a chunk may have: from as many on as a card computes while the experts it lacks arrive, longer chunks save
+/// nothing.  Beyond kChunkRows only with RAM to spare, since a row's tables are page-locked.
+int64_t OldGpuQwen4Runtime::longest_chunk(const RamRoom& ram, uint64_t experts) const {
+    double rows = 0.0;
+    for (const core::CutPart& part : {cut_.here, cut_.there})
+        if (part.computing > 0.0) rows = std::max(rows, static_cast<double>(kSplitChunkRows) * part.uploading / part.computing);
+    const int64_t hidden = std::min(static_cast<int64_t>(std::ceil(rows / static_cast<double>(kPieceRows))) * kPieceRows, o_.max_context);
+    if (hidden <= kChunkRows || !ram.known || ram.room < experts) return kChunkRows;
+    const uint64_t row = host_row_bytes(gm_.n_embd, gm_.n_expert, gm_.n_expert_used, has_ple_);
+    return std::min<int64_t>(hidden, kChunkRows + static_cast<int64_t>((ram.room - experts) / row) / kPieceRows * kPieceRows);
+}
+
 /// Where a split cuts the layers: gpu-share's part of them, or where core::layer_cut() puts it.
 core::LayerCut OldGpuQwen4Runtime::split_layer(core::CutCard here, core::CutCard there) const {
     int64_t from = gm_.ple_layer + 1, to = gm_.n_layers;   // the n-gram rows are gathered on the first card
@@ -5937,12 +5989,8 @@ core::LayerCut OldGpuQwen4Runtime::split_layer(core::CutCard here, core::CutCard
         const int64_t cut = g.diag_cut > 0 ? g.diag_cut : std::llround(g.given.front() * static_cast<double>(gm_.n_layers));
         from = std::clamp<int64_t>(cut, from, to - 1), to = from + 1;
     }
-    std::vector<core::CutLayer> layers(static_cast<size_t>(gm_.n_layers));
-    std::vector<double> dense(layers.size(), 0.0);
     double head = 0.0, head_here = 0.0;
-    count_dense(dense, head);
-    for (size_t l = 0; l < layers.size(); ++l)
-        layers[l] = {dense[l], static_cast<double>(expert_layers_[l].blob_bytes) * static_cast<double>(gm_.n_expert)};
+    std::vector<core::CutLayer> layers = cut_layers(head);
     // the K/V of the whole context, unless --kv-resident keeps it in RAM: it takes experts' places as a chat grows
     const QsaKvMode kv = o_.kv == "int8" ? QsaKvMode::INT8 : QsaKvMode::F16;
     for (int64_t l = gm_.qsa_interval - 1; o_.kv_resident <= 0 && l < gm_.n_layers; l += gm_.qsa_interval)
@@ -5992,14 +6040,14 @@ int OldGpuQwen4Runtime::run(std::unique_ptr<OldGpuQwen4Runtime> next, int64_t vr
         cut_ = split_layer({first.room, first.speed / kRows, first.link}, {second.room, second.speed / kRows, second.link});
         hi_ = next->lo_ = cut_.first;
         two_cards_ = "split:" + std::to_string(cut_.first) + "/" + std::to_string(gm_.n_layers);
-        // the cut, which also says where each expert lies while decoding, does not go by the longer chunks
-        if (core::longer_chunks_pay(cut_, o_.max_context, kSplitChunkRows, kSplitUploadRows, kPieceRows)) split_rows_ = next->split_rows_ = kSplitUploadRows;
         basalt::log::info("basalt generate", "layers below %lld on CUDA%d, the others on CUDA%d (a layer and prompt token takes %.1f and %.1f us, links %.2f and %.2f GB/s)", static_cast<long long>(hi_), dev_index_, next->dev_index_,
                           1.0 / first.speed, 1.0 / second.speed, 1e-3 * first.link, 1e-3 * second.link);
         if (cut_.other > 0)
             basalt::log::info("basalt generate", "the cut below layer %d takes %.1f ms and the one below %d %.1f ms, with %.0f and %.0f MiB free", cut_.first, 1e-3 * cut_.pace, cut_.other, 1e-3 * cut_.other_pace,
                               first.room / 1048576.0, second.room / 1048576.0);
         if (head_rows > 0) basalt::log::info("basalt generate", "output head: tokens below %lld on CUDA%d, the others on CUDA%d", static_cast<long long>(head_rows), dev_index_, next->dev_index_);
+    } else {
+        cut_.here = one_card();
     }
     if (!place_history(next.get(), vram_context)) return fail(2, err_);
     // a K/V in RAM is locked by now, so what is free from here on is the experts' and the conversations'
@@ -6011,30 +6059,30 @@ int OldGpuQwen4Runtime::run(std::unique_ptr<OldGpuQwen4Runtime> next, int64_t vr
         basalt::log::info("basalt generate", "RAM has room for %.2f GiB of the %.2f GiB of experts%s: %s", static_cast<double>(ram.room) / 1073741824.0,
                           static_cast<double>(all) / 1073741824.0, ram.experts < ram.room && !ram.mapped ? ", --resident-budget-gib allows less" : "",
                           ram_whole_ ? "all are held there" : ram.mapped ? "--mmap-experts leaves them in the file" : "those that no card has come first");
+    most_rows_ = longest_chunk(ram, all);
     if (next != nullptr) {
-        next->ram_whole_ = ram_whole_, next->ram_held_ = ram_held_;
+        next->ram_whole_ = ram_whole_, next->ram_held_ = ram_held_, next->most_rows_ = most_rows_;
         if (ram_held_ && gm_.n_expert >= kHelpedExperts && half_cores_) open_help(*next), next->open_help(*this);   // a helper copies from RAM alone
         const core::OnDevice on(next->dev_index_);
         if (!next->load_plans()) return fail(1, next->err_);
     }
     if (!load_plans()) return fail(1, err_);
-    usual_rows_ = long_rows_ = std::min(kChunkRows, chunk_rows_);
+    usual_rows_ = std::min(kChunkRows, chunk_rows_);
     if (next != nullptr) {
         chunk_rows_ = next->chunk_rows_ = std::min(chunk_rows_, next->chunk_rows_);
         usual_rows_ = std::min(kSplitChunkRows, chunk_rows_);
-        // longer_chunks_pay() counts on the rows that may join the last chunk: a tier too small for them keeps the usual size
-        long_rows_ = chunk_rows_ >= split_rows_ + kPieceRows ? split_rows_ : usual_rows_;
         if (!next->allocate_host_tables()) return fail(1, next->err_);
     }
     if (!allocate_host_tables() || !hold_rest(next.get())) return fail(1, err_);
-    std::string longer;   // which of the two sizes a prompt gets goes by its length
-    for (int64_t tokens = usual_rows_ + kPieceRows + 1; long_rows_ > usual_rows_ && longer.empty() && tokens <= o_.max_context; tokens += usual_rows_)
-        if (core::longer_chunks_pay(cut_, tokens, usual_rows_, long_rows_, kPieceRows)) {
-            char text[200];
-            std::snprintf(text, sizeof text, ", of %lld rows in prompts of %lld tokens or more (a chunk of %lld takes the layers %.2f s and its experts %.2f s to arrive)", static_cast<long long>(long_rows_),
-                          static_cast<long long>(tokens), static_cast<long long>(kSplitChunkRows), 1e-6 * cut_.computing, 1e-6 * cut_.uploading);
-            longer = text;
-        }
+    std::string longer;
+    if (const int64_t most = std::min(most_rows_, chunk_rows_ / kPieceRows * kPieceRows); cut_.here.computing > 0.0 && most > usual_rows_) {
+        char text[200];
+        std::snprintf(text, sizeof text, ", up to %lld where longer ones are sooner done (%lld rows take CUDA%d %.2f s, its experts %.2f s to arrive", static_cast<long long>(most),
+                      static_cast<long long>(kSplitChunkRows), dev_index_, 1e-6 * cut_.here.computing, 1e-6 * cut_.here.uploading);
+        longer = text;
+        if (next != nullptr) std::snprintf(text, sizeof text, "; CUDA%d %.2f and %.2f s", next->dev_index_, 1e-6 * cut_.there.computing, 1e-6 * cut_.there.uploading), longer += text;
+        longer += ")";
+    }
     basalt::log::info("basalt generate", "prompt chunks of %lld rows%s", static_cast<long long>(usual_rows_), longer.c_str());
     if (next != nullptr && gm_.n_expert >= kHelpedExperts) settle_help(*next);
     next_ = std::move(next);

@@ -127,8 +127,8 @@ that changes nothing on this PC, is not run again.
 - **N-gram table:** each start first reads about 30,000 tokens of other text, so that the system's page cache holds what earlier chats leave
   there. The result says how much RAM the table keeps.
 
-A setting changes only if both of its runs were faster than both of the other's, by at least 3 % and by more than the runs of one choice
-differ. Otherwise the present one stays. The time of the whole turn decides; the result shows reading and writing apart. Neither the model nor
+A setting changes only if both of its runs were faster than both of the other's, by at least 3 % and by more than twice what the runs
+of one choice differ. Otherwise the present one stays. The time of the whole turn decides; the result shows reading and writing apart. Neither the model nor
 its precision changes. With other cards an answer can still get other words, since not every kind of card rounds alike.
 
 An example: Qwen4-35B-A3B UD-IQ4_XS with its drafter on a GTX 1080, `max-context` 131072, K/V in fp16. The turn is the one for coding, 4,000 new
@@ -157,8 +157,9 @@ b9f7a174d). Each value is one run, those of the cards' order and of the first li
 Nothing was changed: two were slower and the others too close to decide. 21 layers and the n-gram table in RAM were not reached.
 
 After the first start tune says for which settings 5 minutes are enough on this PC. If a start is so slow that they would not decide even
-one, it takes the time for the first. The cards must be free: stop Tegel, and close games. Ctrl+C stops it and changes nothing. The old
-settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with date, version and model, are
+one, it takes the time for the first. The cards must be free: if another program holds 0.5 GB or more of a card that
+would be measured, tune names it, leaves it alone and measures nothing. A choice whose server does not start, or fails in a question, loses. Ctrl+C
+stops it and changes nothing. The old settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with date, version and model, are
 in `basalt_config.tune.json`. They are for this PC only. `--undo` does nothing if the settings were changed after the tune.
 
 ## Chats on disk
@@ -171,7 +172,8 @@ It is off unless you turn it on, and setup says first what it costs:
 - for every drive with enough free room: its kind (NVMe SSD, SATA SSD, hard disk, USB drive), how long a chat of 100,000 tokens takes to
   come back at the usual speed of such a drive, and how many years of such writing an SSD of this size is rated for. Makers of common
   ones rate them for 600 TB for each TB; your drive's own figure is on its data sheet
-- the files hold the chats, not encrypted. Only your account can read them
+- the files hold the chats, not encrypted. On Linux only your account can read them, on Windows only below your user folder. For another
+  folder there, and for a drive with a Windows file system on Linux, setup says that other accounts of the PC may be able to
 
 If RAM is often short, more RAM is the best answer: a chat in RAM writes nothing. After that comes a hard disk that is already there, then a
 second SSD. The terminal takes any folder; for another one than the page shows, set `conversation-cache-dir` in the settings file.
@@ -184,7 +186,7 @@ To turn it off again, take `conversation-cache-disk-mib` out of the settings fil
 The last choice takes a link to a repository with GGUF files, a link to one of its files, or `owner/repository`. It works only for the model
 families in [the README's tables](../README.md#models-on-old-cards), also for other versions and sizes of them.
 
-- After you pick a size, setup reads only the beginning of the files, up to 20 MB each, and the converter judges by it whether Tegel can use
+- After you pick a size, setup reads only the beginning of the files, up to 40 MB each, and the converter judges by it whether Tegel can use
   them on your card. If not, it says why, and nothing large is downloaded.
 - If it can, setup shows how large Tegel's own file gets, what the size takes and whether it fits, and asks before it downloads. Until then
   the need is estimated from the file sizes alone, so a size with a calculated need is recommended before the others.

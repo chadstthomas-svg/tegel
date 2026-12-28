@@ -14,7 +14,6 @@ from serve import ROOT
 
 PATH = ROOT / "data" / "setup-models.toml"
 GIB, MIB = 1 << 30, 1 << 20
-FAMILIES = {"6.0", "6.1", "7.5", "8.0", "8.6"}      # doctor's `arch` of the cards Tegel has kernels for
 # How a size fits this PC. `slow` runs, with a part of it outside the memory it should lie in; `poor` runs only with shorter chats than
 # CONTEXT or very slowly, and is offered with advice against it.
 GOOD, SLOW, POOR, NO = "good", "slow", "poor", "no"
@@ -96,7 +95,7 @@ def short_name(card: dict) -> str:
 def usable_cards(report: dict) -> list[dict]:
     """The cards this program runs on, the one with the most memory first (of equal ones the newest): it becomes the main card."""
     usable = report.get("usable_gpus") or []
-    cards = [c for c in report.get("gpus") or [] if c.get("index") in usable and c.get("arch") in FAMILIES]
+    cards = [c for c in report.get("gpus") or [] if c.get("index") in usable]
     return sorted(cards, key=lambda c: (-round((c.get("vram_mib") or 0) / 1024), -float(c["arch"]), c["index"]))
 
 
@@ -261,6 +260,14 @@ def gains(model: dict, cards: list[dict]) -> dict:
     known = model["drafter"]["measured"]
     alike = [m for m in known if m["cards"] == len(cards) and cards[0]["arch"] in m.get("arch", [cards[0]["arch"]])]
     return (alike or known)[0]
+
+
+def refused(model: dict, report: dict, settings: dict) -> dict | None:
+    """fits() of a person's own settings, where it says no by more than the part that it may be wrong by."""
+    some = {**report, "usable_gpus": [int(i) for i in settings["gpu"].split(",")]}
+    f = fits(model, some, 0, None, settings["max-context"], 0)
+    over = {"vram": (f["vram"], f["vram_free"]), "ram": (f.get("ram", 0), f["ram_free"])}.get(f["verdict"])
+    return f if over and over[0] > (1 + NEAR) * over[1] else None
 
 
 def details(model: dict, cards: list[dict], settings: dict) -> list[dict]:
