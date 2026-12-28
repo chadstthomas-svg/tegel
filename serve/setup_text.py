@@ -161,19 +161,19 @@ def chats(model: str, port: int, writes: dict, drives: list[dict]) -> dict:
         back = f"A chat of {many} tokens comes back in about {math.ceil(writes['chat'] / speed)} s. " if speed else ""
         years = disk.years(d["total"], writes["heavy"])
         wear = "It does not wear from writes as an SSD does." if d["kind"] == disk.HARD else (
-            f"With agents at work all day an SSD of this size reaches the writes that makers of common ones rate them for "
-            f"({disk.RATED} TB for each TB) after about {years:.{0 if years >= 3 else 1}f} years.")
+            f"Common SSDs of this size are rated for {disk.RATED * d['total'] / 1e12:,.0f} TB of writes: about {years:.{0 if years >= 3 else 1}f} years "
+            "with agents all day.")
         return {"id": str(i), "title": f"{DRIVES[d['kind']]}, {gb(d['free'])} free", "text": f"{d['folder']}. {back}{wear}",
                 "sizes": [{"id": str(n), "title": f"{n} GB", "text": f"about {int((n << 30) // writes['chat'])} chats of {many} tokens"} for n in d["sizes"]]}
     return {"title": "Also keep chats on disk", "folder": "Another folder",
             "page_folder": "For another folder, set conversation-cache-dir in the settings file afterwards.",
-            "text": ["Tegel keeps chats in RAM. They are there again at once, and nothing is written, until it ends or RAM is short. If RAM is often short, "
-                     "more RAM is the best answer, then a hard disk that is already there, then a second SSD. On a drive the chats also outlive a restart.",
-                     f"An SSD wears from writes, and this can write a lot. For {model} it is about {gb(writes['light'])} a day with two chats of {many} tokens, "
-                     f"and about {gb(writes['heavy'])} with agents at work all day, calculated from two days of one user's log. A smaller limit does not write "
-                     "less, it only keeps fewer chats. The numbers for the drives are calculated too.",
-                     "The files hold what was said, not encrypted. Only your account on this PC can read them. To delete them, delete the folder while Tegel "
-                     f"is not running, or run: curl -X POST http://127.0.0.1:{port}/v1/cache/clear"],
+            "text": ["Tegel keeps chats in RAM until it ends or RAM runs short. On disk they are still there after a restart.",
+                     f"Writing wears an SSD. {model} writes about {gb(writes['light'])} a day with two chats of {many} tokens, and about {gb(writes['heavy'])} "
+                     "with agents all day (from two days of one user's log). A smaller limit keeps fewer chats but writes as much. All of this is calculated.",
+                     "If RAM often runs short, more RAM is the better answer: chats in RAM write nothing. Next best is a hard disk you already have, then a "
+                     "second SSD.",
+                     "The files are not encrypted. Only your account can read them. To delete them, delete the folder while Tegel is not running, or run: "
+                     f"curl -X POST http://127.0.0.1:{port}/v1/cache/clear"],
             "drives": [row(i, d) for i, d in enumerate(drives)]}
 
 

@@ -120,8 +120,8 @@ It is off unless you turn it on, and setup says first what it costs:
 - what is written on a day for this model: with two chats of 100,000 tokens, and with agents at work all day. Both are calculated, the
   second one from two days of one user's log
 - for every drive with enough free room: its kind (NVMe SSD, SATA SSD, hard disk, USB drive), how long a chat of 100,000 tokens takes to
-  come back at the usual speed of such a drive, and after how many years an SSD of this size reaches the writes that makers of common ones
-  rate them for, 600 TB for each TB. Your drive's own figure is on its data sheet
+  come back at the usual speed of such a drive, and how many years of such writing an SSD of this size is rated for. Makers of common
+  ones rate them for 600 TB for each TB; your drive's own figure is on its data sheet
 - the files hold the chats, not encrypted. Only your account can read them
 
 If RAM is often short, more RAM is the best answer: a chat in RAM writes nothing. After that comes a hard disk that is already there, then a
