@@ -77,6 +77,7 @@ private:
     int64_t pos_ = 0;
     int last_rows_ = 0;
     bool long_read_ = false;   ///< the prompt read under way has the prompt arithmetic, for all its rows
+    Kv kv_ = Kv::Fp16;         ///< how the caches hold keys and values (--kv)
     int64_t read_to_ = 0;      ///< where that read ends: its room is asked for once, before its first chunk
     int64_t written_ = 0;      ///< tokens decoded since the last prompt
     bool refused_ = false;     ///< the last hold_kv() lacked only room

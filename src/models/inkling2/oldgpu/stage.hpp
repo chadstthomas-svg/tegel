@@ -40,6 +40,7 @@ public:
         int part = 0;                      ///< 0, or 1 for the stage behind a cut
         int other = -1;                    ///< the card of the other stage
         int64_t context = 0;
+        Kv kv = Kv::Fp16;                  ///< every cache's, the windows' rings included
         int chunk = 0;                     ///< rows a prompt chunk has at most
         uint64_t keep_free = 0;
         double cpu_share = -1.0;           ///< RoutedExperts::Setup's
@@ -103,13 +104,13 @@ public:
     /// The convolutions' inputs and the windows' rings, layer by layer and pass by pass: a saved chat's bytes do not depend on
     /// where the cards divide the layers.
     void running_state(std::vector<core::DeviceRegion>& r) const;
-    /// The caches outside it, one row of FP16 values a position, and the bytes of a row: the full layers' keys and values.
+    /// The caches outside it, a cell a position, and the bytes of a cell: the full layers' keys and values.
     struct Cells {
         int slot = 0;                      ///< the visit's
-        uint16_t *k = nullptr, *v = nullptr;
+        uint8_t *k = nullptr, *v = nullptr;
     };
     std::vector<Cells> full_cells() const;
-    size_t cell_bytes() const { return static_cast<size_t>(g_.n_head_kv) * static_cast<size_t>(g_.head_dim) * sizeof(uint16_t); }
+    size_t cell_bytes() const { return kv_cell_bytes(s_.kv, g_.n_head_kv); }
     cudaStream_t stream() const { return stream_; }
     int device() const { return s_.device; }
     int layers() const { return s_.last - s_.first; }
@@ -133,7 +134,7 @@ private:
         const float *messages = nullptr, *down[kStreams] = {}, *gain[kStreams] = {}, *forget[kStreams] = {};
     };
     struct Slot {                                              ///< one application's state
-        uint16_t *k = nullptr, *v = nullptr;
+        uint8_t *k = nullptr, *v = nullptr;
         int ring = 0;
         float *k_conv = nullptr, *v_conv = nullptr, *out_conv = nullptr, *ffn_conv = nullptr;
     };

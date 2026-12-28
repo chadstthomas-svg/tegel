@@ -190,9 +190,10 @@ bool Stage::buffers(std::string& err) {
         if (i > 0 && mine(g_.visits[i - 1])) runs_.back().second = static_cast<int>(i) + 1;
         else runs_.emplace_back(static_cast<int>(i), static_cast<int>(i) + 1);
     }
-    state_bytes_ = (full + window) * conv * 4 + window * ring * kv * 4;
+    const size_t rings = 2 * ring * cell_bytes();   // a window's keys and values
+    state_bytes_ = (full + window) * conv * 4 + window * rings;
     if (!take(state_, state_bytes_, "the conversation's state", err)) return false;
-    rings_bytes_ = window * ring * kv * 4;
+    rings_bytes_ = window * rings;
     kv_positions_ = s_.context + basalt::oldgpu::kKvPast;
     slots_.resize(g_.visits.size());
     uint8_t* state = state_;
@@ -203,12 +204,12 @@ bool Stage::buffers(std::string& err) {
         state += conv * 4;
         const bool swa = g_.swa[static_cast<size_t>(v.layer)];
         if (!swa) {
-            for (uint16_t** c : {&s.k, &s.v})
-                if ((*c = static_cast<uint16_t*>(kv_.add(kv * sizeof(uint16_t), kv_positions_, err))) == nullptr) return false;
+            for (uint8_t** c : {&s.k, &s.v})
+                if ((*c = static_cast<uint8_t*>(kv_.add(cell_bytes(), kv_positions_, err))) == nullptr) return false;
             return true;
         }
-        s.k = reinterpret_cast<uint16_t*>(state), s.v = s.k + ring * kv, s.ring = static_cast<int>(ring);
-        state += 2 * ring * kv * sizeof(uint16_t);
+        s.k = state, s.v = s.k + ring * cell_bytes(), s.ring = static_cast<int>(ring);
+        state += rings;
         return true;
     };
     for (int l = s_.first; l < s_.last; ++l)   // by layer, a core layer's passes together: see running_state()
@@ -502,7 +503,7 @@ bool Stage::attention(const Layer& w, const Visit& v, float* to, int rows, int64
     const float alpha = w.full ? g_.log_alpha : 0.0f, floor = w.full ? g_.log_floor : 0.0f;
     const Clip clips[2] = {{p.q, w.q_clip, g_.head_dim, heads, g_.qk_clip, alpha, floor}, {p.rel, w.rel_clip, g_.rel, heads, g_.rel_clip, alpha, floor}};
     Attend a;
-    a.k = slot.k, a.v = slot.v, a.n_head = heads, a.kv_heads = kv, a.window = w.full ? 0 : g_.window, a.ring = slot.ring;
+    a.k = slot.k, a.v = slot.v, a.kv = s_.kv, a.n_head = heads, a.kv_heads = kv, a.window = w.full ? 0 : g_.window, a.ring = slot.ring;
     KvStore s;
     s.k = p.k, s.v = p.v, s.k_conv = w.k_conv, s.v_conv = w.v_conv, s.k_state = slot.k_conv, s.v_state = slot.v_conv;
     if (w.full) s.k_taps = p.k_taps, s.v_taps = p.v_taps;

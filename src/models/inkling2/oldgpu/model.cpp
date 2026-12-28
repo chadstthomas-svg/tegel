@@ -29,6 +29,8 @@ constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 // the layout before this one had no number (and all convolution inputs before all rings), so its size differs.
 constexpr uint64_t kStateLayout = 2;
 
+const char* kv_name(Kv kv) { return kv == Kv::Int8 ? "int8" : "fp16"; }
+
 /// Every (layer, expert), the profile's order first, then the core's: its layers run several times a token.
 bool rank_experts(const std::string& profile, const Geometry& g, std::vector<std::pair<int32_t, int32_t>>& ranked, std::string& err) {
     std::vector<std::pair<int32_t, int32_t>> listed;
@@ -49,9 +51,9 @@ bool rank_experts(const std::string& profile, const Geometry& g, std::vector<std
 }
 
 /// A split's layers for core::layer_cut(): what each keeps on its card (its weights and a conversation's state, with a
-/// context of `context` positions), its experts, how often a token passes it, and the weights a row meets in a pass, which
+/// context of `context` positions in the format `form`), its experts, how often a token passes it, and the weights a row meets in a pass, which
 /// is its work at a card's product rate.
-std::vector<core::CutLayer> cut_layers(const Pack& p, int64_t context, int chunk) {
+std::vector<core::CutLayer> cut_layers(const Pack& p, int64_t context, Kv form, int chunk) {
     const Geometry& g = p.geo;
     const double E = g.n_embd, kv = static_cast<double>(g.n_head_kv) * g.head_dim, qd = static_cast<double>(g.n_head) * g.head_dim;
     const double ring = static_cast<double>(std::min<int64_t>(g.window + std::min(chunk, Stage::kPiece), context));
@@ -63,7 +65,7 @@ std::vector<core::CutLayer> cut_layers(const Pack& p, int64_t context, int chunk
         core::CutLayer& c = layers[static_cast<size_t>(l)];
         const bool full = !g.swa[static_cast<size_t>(l)];
         c.passes = g.looped(l) ? g.loop_passes : 1;
-        c.dense += c.passes * (2.0 * (kv + E) * (kTaps - 1) + (full ? static_cast<double>(context) : ring) * kv) * 4.0;
+        c.dense += c.passes * 2.0 * ((kv + E) * (kTaps - 1) * 4.0 + (full ? static_cast<double>(context) : ring) * static_cast<double>(kv_cell_bytes(form, g.n_head_kv)));
         c.experts = static_cast<double>(p.experts[static_cast<size_t>(l)].blob_bytes) * g.n_expert;
         c.work = E * (2.0 * qd + g.n_head * (g.rel + 1.0) + 2.0 * kv + (full ? 2.0 * kTaps * g.n_head_kv : 0.0)) + qd * E + E * g.n_expert +
                  3.0 * g.n_used * E * g.n_ff_exp;
@@ -116,6 +118,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
     s.device = cards.empty() ? 0 : cards.front().device;
     s.last = g.n_layers;
     s.context = context_;
+    s.kv = kv_ = req.kv == "int8" ? Kv::Int8 : Kv::Fp16;
     s.chunk = chunk_ = static_cast<int>(std::min<int64_t>(kChunk, context_));
     s.cpu_share = req.prefill_cpu_share;
     s.keep_free = static_cast<uint64_t>(std::max(0, req.vram_reserve_given ? req.vram_reserve_mib : kReserveMib)) << 20;
@@ -147,7 +150,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
         // beside its layers a stage keeps the buffers of a piece's rows; the head is the last card's
         const double beside = 32.0 * Stage::kPiece * g.n_embd * sizeof(float) + static_cast<double>(s.keep_free), head_bytes = head != nullptr ? static_cast<double>(head->bytes) : 0.0;
         const auto room = [&](const model::GpuCards::Card& c, double more) { return std::max(0.0, static_cast<double>(c.free) - beside - more); };
-        const std::vector<core::CutLayer> layers = cut_layers(pack_, context_, chunk_);
+        const std::vector<core::CutLayer> layers = cut_layers(pack_, context_, kv_, chunk_);
         // a chunk of more than a piece has its rows in the last places of each card, whose experts are uploaded with the others
         const double lent = chunk_ > Stage::kPiece ? static_cast<double>(Stage::chunk_bytes(g, chunk_)) : 0.0;
         const core::LayerCut c = core::layer_cut(layers, {room(cards[0], 0.0), here.product / rows, here.link, lent, false},
@@ -202,9 +205,9 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
     for (const Stage* t : stages_) {
         const auto& experts = t->experts();
         const std::string layers = split ? std::to_string(t->layers()) + " layers, " : std::string();
-        basalt::log::info("basalt inkling2", "card %d: %sexperts: %lld of %lld in VRAM (%.2f GiB), %.2f GiB held in RAM, context %lld, fp16 KV %.2f GiB", t->device(), layers.c_str(),
+        basalt::log::info("basalt inkling2", "card %d: %sexperts: %lld of %lld in VRAM (%.2f GiB), %.2f GiB held in RAM, context %lld, %s KV %.2f GiB", t->device(), layers.c_str(),
                           static_cast<long long>(experts.slots()), static_cast<long long>(experts.total()), static_cast<double>(experts.bytes()) / kGiB,
-                          static_cast<double>(experts.held_bytes()) / kGiB, static_cast<long long>(context_), static_cast<double>(t->kv_bytes()) / kGiB);
+                          static_cast<double>(experts.held_bytes()) / kGiB, static_cast<long long>(context_), kv_name(kv_), static_cast<double>(t->kv_bytes()) / kGiB);
         if (t->most_kv_bytes() > t->kv_bytes())
             basalt::log::info("basalt inkling2", "card %d: the K/V grows with the chat, %.2f GiB at %lld tokens, where %lld experts stay", t->device(),
                               static_cast<double>(t->most_kv_bytes()) / kGiB, static_cast<long long>(context_), static_cast<long long>(experts.steady()));
@@ -221,7 +224,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
 
 model::Result Model::attach(const model::LoadRequest&, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     if (stages_.empty()) return {model::Status::Error, "inkling2: the model is not planned"};
-    sessions.push_back(model::make_conversation_session(*this, "fp16"));
+    sessions.push_back(model::make_conversation_session(*this, kv_name(kv_)));
     return {};
 }
 
