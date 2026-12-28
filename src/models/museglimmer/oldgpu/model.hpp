@@ -31,7 +31,7 @@ private:
     bool reset() override;
     int feed_rows() const override { return chunk_; }
     int checkpoint_rows() const override { return kLongChunk; }
-    void reading(int64_t tokens) override { long_ = tokens > Stage::kFewRows; }
+    void reading(int64_t, bool rounded) override { long_ = rounded; }
     /// On two cards one thread queues the work of both, and would hold one up while it waits for the other's layers: a read
     /// ends at its short chunks there.
     void stop_when(std::function<bool()> stop) override {

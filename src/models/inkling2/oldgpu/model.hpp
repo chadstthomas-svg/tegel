@@ -33,7 +33,7 @@ private:
     int64_t position() const override { return pos_; }
     bool reset() override;
     int feed_rows() const override { return chunk_; }
-    void reading(int64_t tokens) override { long_read_ = tokens > Stage::kFewRows, read_to_ = pos_ + tokens; }
+    void reading(int64_t tokens, bool rounded) override { long_read_ = rounded, read_to_ = pos_ + tokens; }
     void stop_when(std::function<bool()> stop) override {
         for (Stage* s : stages_) s->stop_when(stop);
     }

@@ -69,9 +69,12 @@ public:
     /// Where a prompt may be divided without a change of its bits: at multiples of so many tokens. More than 1 for a runtime with
     /// kernels that compute neighbouring rows together; it takes the number from those kernels.
     virtual int block_rows() const { return 1; }
+    /// A piece of a prompt of at most so many tokens has the bits of single rows; a longer one may round its sums.
+    static constexpr int kExactRows = 64;
     /// The next feed()s read `tokens` prompt tokens together: what a runtime chooses by a prompt's length goes by this, so
-    /// that the output does not depend on feed_rows().
-    virtual void reading(int64_t tokens) { (void) tokens; }
+    /// that the output does not depend on feed_rows(). `rounded`: they belong to a piece of more than kExactRows tokens and take
+    /// its arithmetic, all of them, also where few are left of it.
+    virtual void reading(int64_t tokens, bool rounded) { (void) tokens; (void) rounded; }
     /// Those tokens, for a runtime that fetches what a feed() needs before it comes. They stay where they are until the next
     /// call, which names none when the read has ended, also early.
     virtual void coming(std::span<const int32_t> tokens) { (void) tokens; }

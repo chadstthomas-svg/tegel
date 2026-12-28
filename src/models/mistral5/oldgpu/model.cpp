@@ -19,6 +19,16 @@
 #include <cstdio>
 #include <utility>
 
+namespace basalt::models::mistral5 {
+
+// --draft-vocab, as Basalt's model.cpp has it: that file is left out here (cmake/oldgpu_kept.cmake), and nothing reads the list yet
+std::string& draft_vocab_file() {
+    static std::string path;
+    return path;
+}
+
+}  // namespace basalt::models::mistral5
+
 namespace basalt::models::mistral5::oldgpu {
 
 namespace {
@@ -346,7 +356,7 @@ bool Model::advance(const int32_t* tokens, int n, bool prompt) {
     if (n < 1 || n > chunk_ || pos_ + n > context_) return err_ = "a feed outside the chunk or the context", false;
     if (!prompt && n > window_) return err_ = "this runtime decodes up to " + std::to_string(window_) + " tokens at a time", false;
     Stage& s = *first_;
-    const bool cores = prompt && std::max<int64_t>(n, reading_) > Stage::kFewRows;
+    const bool cores = prompt && (rounded_ || n > Stage::kFewRows);
     const int aside = prompt ? std::exchange(aside_next_, -1) : -1;
     if (!s.embed(tokens, n, err_) || !s.forward(n, pos_, prompt, cores, err_) || (aside >= 0 && !s.set_aside(aside, err_))) return false;
     if (second_) {

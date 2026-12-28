@@ -1,6 +1,7 @@
 // src/program/serve/request_base.hpp - one request's state and the phases every model shares.
 #pragma once
 
+#include "prompt_parts.hpp"
 #include "state.hpp"
 
 namespace basalt::program::serve {
@@ -160,6 +161,7 @@ protected:
     /// not continue the conversation it found token for token (it resumed from a checkpoint, or read from the start).
     bool turn_anchor{};
     int64_t root_at{};
+    PromptPieces pieces{};
     int64_t media_at{};
     int64_t media_prefix_at{};
     /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, the turn.
@@ -222,6 +224,8 @@ protected:
     virtual bool turn_checkpoint_at_last_token() const { return false; }
     /// ModelSession::prompt_block_rows of the request's session.
     virtual int64_t prompt_block_rows() const { return 1; }
+    /// ModelSession::prompt_exact_tokens of it.
+    virtual int64_t prompt_exact_tokens() const { return 0; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
     virtual bool cvec_wanted() const { return req_cvec != 0; }
