@@ -1,4 +1,4 @@
-"""The line for a one-slot model's turn: who goes next, a session's order, the age limit, leaving, and one client."""
+"""The line for a one-slot model's turn: who goes next, a session's order, how often a request is passed, leaving, and one client."""
 import threading
 import unittest
 from pathlib import Path
@@ -18,14 +18,6 @@ B = turn_line.TOKEN_BLOCK
 def chat(seed: int, blocks: float, start=()) -> list[int]:
     """A prompt of `blocks` blocks of tokens that only prompts of the same `seed` share, after `start`."""
     return list(start) + [seed * 1000003 + i for i in range(int(blocks * B))]
-
-
-class Clock:
-    def __init__(self):
-        self.now = 0.0
-
-    def __call__(self):
-        return self.now
 
 
 def order_of(line, keys):
@@ -82,8 +74,7 @@ class Book(unittest.TestCase):
 
 class Line(unittest.TestCase):
     def setUp(self):
-        self.clock = Clock()
-        self.line = TurnLine(clock=self.clock)
+        self.line = TurnLine()
 
     def busy_with(self, prompt):
         """A request with `prompt` has the turn."""
@@ -140,32 +131,42 @@ class Line(unittest.TestCase):
         self.line.done()
         self.assertEqual(order_of(self.line, [1, 2]), ["short", "long"])
 
-    def test_a_request_that_waited_past_the_age_limit_goes_first(self):
+    def test_a_request_passed_often_enough_is_next(self):
         self.busy_with(chat(1, 1))
         self.line.join("long", chat(2, 30))
-        self.clock.now = turn_line.AGE_S - 1
-        self.line.join("short", chat(3, 1))
-        with self.line.cv:
-            self.assertEqual(self.line.next_key(), "short")
-        self.clock.now = turn_line.AGE_S
+        for n in range(turn_line.PASSES):
+            self.line.join(n, chat(3 + n, 1))
+            with self.line.cv:
+                self.assertEqual(self.line.next_key(), n)
+            self.line.done()
+            self.assertTrue(self.line.take(n, 0))
+        self.line.join("short", chat(9, 1))
         with self.line.cv:
             self.assertEqual(self.line.next_key(), "long")
 
-    def test_the_age_limit_is_the_lines_own(self):
-        line = TurnLine(age_s=5.0, clock=self.clock)
+    def test_only_the_requests_that_came_before_are_passed(self):
+        line = TurnLine(passes=1)
         line.join("running", chat(1, 1))
         self.assertTrue(line.take("running", 0))
-        line.join("long", chat(2, 30))
-        self.clock.now = 4.0
-        line.join("short", chat(3, 1))
-        with line.cv:
-            self.assertEqual(line.next_key(), "short")
-        self.clock.now = 5.0
-        with line.cv:
-            self.assertEqual(line.next_key(), "long")
+        for key, prompt in (("long", chat(2, 30)), ("short", chat(3, 1)), ("longer", chat(4, 40)), ("shorter", chat(5, 0.5))):
+            line.join(key, prompt)
+        line.done()                                 # "shorter" passes all three, then the oldest of them is next
+        self.assertEqual(order_of(line, range(4)), ["shorter", "long", "short", "longer"])
 
-    def test_an_age_limit_of_zero_is_arrival_order(self):
-        line = TurnLine(age_s=0.0, clock=self.clock)
+    def test_a_request_behind_its_sessions_own_is_passed_too(self):
+        line = TurnLine(passes=1)
+        line.join("running", chat(1, 1))
+        self.assertTrue(line.take("running", 0))
+        line.join("a1", chat(2, 30), session="a")
+        line.join("a2", chat(3, 30), session="a")
+        line.join("short", chat(4, 1))
+        line.done()
+        self.assertEqual(order_of(line, range(2)), ["short", "a1"])
+        line.join("late", chat(5, 1))
+        self.assertEqual(order_of(line, range(2)), ["a2", "late"])
+
+    def test_no_passes_is_arrival_order(self):
+        line = TurnLine(passes=0)
         line.join("running", chat(1, 1))
         self.assertTrue(line.take("running", 0))
         for key, prompt in (("long", chat(2, 30)), ("short", chat(3, 1)), ("same", chat(1, 2))):
@@ -173,7 +174,7 @@ class Line(unittest.TestCase):
         line.done()
         self.assertEqual(order_of(line, ["long", "short", "same"]), ["long", "short", "same"])
         with self.assertRaises(ValueError):
-            TurnLine(age_s=-1.0)
+            TurnLine(passes=-1)
 
     def test_a_request_that_left_gives_its_place_up(self):
         self.busy_with(chat(1, 1))
@@ -185,7 +186,7 @@ class Line(unittest.TestCase):
         self.assertTrue(self.line.take("long", 0))
 
     def test_first_come_keeps_arrival_order(self):
-        line = TurnLine("first-come", clock=self.clock)
+        line = TurnLine("first-come")
         line.join("running", chat(1, 10))
         self.assertTrue(line.take("running", 0))
         line.join("long", chat(2, 30))

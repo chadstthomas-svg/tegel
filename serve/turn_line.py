@@ -2,8 +2,8 @@
 
 With several clients on one slot, first come first served makes a short turn wait behind every long read before it.
 The line lets the chat the engine served last go on first (its cache is on the card), then the request with the least
-to read, and nobody waits past the age limit for it. A client session's requests keep their order, and a request that is alone
-in the line goes at once, so one client sees no difference. The line holds no engine state: what a request has to read
+to read, and a request that later ones have passed `PASSES` times is next, whatever it has to read. A client session's
+requests keep their order, and a request that is alone in the line goes at once, so one client sees no difference. The line holds no engine state: what a request has to read
 is estimated from the prompts served before it (`ChatBook`). Pure bookkeeping, so it is tested without an engine.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ import threading
 import time
 
 ORDERS = ("short-first", "first-come")
-AGE_S = 30.0                # --turn-age: a request that has waited this long goes before any younger one; 0: arrival order
+PASSES = 2                  # --turn-passes: later requests that may go before a waiting one, then it is next; 0: arrival order
 BOOK_CHATS = 16             # the chats remembered: the engine's slot and its parked conversations
 TOKEN_BLOCK = 1024          # a prompt of token ids is compared in blocks of so many tokens
 TEXT_BLOCK = 4096           # a prompt of text in blocks of so many characters, about as many tokens
@@ -87,12 +87,12 @@ class ChatBook:
 class TurnLine:
     """Who waits for the turn, and who takes it when it is free. `take` blocks; the caller ends its turn with `done`."""
 
-    def __init__(self, order: str = ORDERS[0], age_s: float = AGE_S, clock=time.monotonic):
+    def __init__(self, order: str = ORDERS[0], passes: int = PASSES):
         if order not in ORDERS:
             raise ValueError(f"the turn order is one of {', '.join(ORDERS)}, not {order!r}")
-        if not age_s >= 0:
-            raise ValueError(f"the turn's age limit is 0 seconds or more, not {age_s!r}")
-        self.order, self.age_s, self.clock = order, age_s, clock
+        if not passes >= 0:
+            raise ValueError(f"a waiting request is passed 0 times or more, not {passes!r}")
+        self.order, self.passes = order, passes
         self.cv = threading.Condition()
         self.book = ChatBook()
         self._waiting: dict[object, dict] = {}      # in arrival order
@@ -102,7 +102,7 @@ class TurnLine:
         """`key`'s request waits from now on. `session` names its client session, None when it gave none."""
         marks, block, length = prompt_marks(prompt) if self.order == "short-first" else ((), 1, 0)
         with self.cv:
-            self._waiting[key] = {"session": session, "marks": marks, "block": block, "length": length, "at": self.clock()}
+            self._waiting[key] = {"session": session, "marks": marks, "block": block, "length": length, "passed": 0}
             self.cv.notify_all()
 
     def leave(self, key) -> None:
@@ -123,9 +123,8 @@ class TurnLine:
                 first.append(key)
             if w["session"] is not None:
                 seen.add(w["session"])
-        now = self.clock()
-        for key in first:                           # in arrival order: the oldest of the aged
-            if now - self._waiting[key]["at"] >= self.age_s:
+        for key in first:                           # in arrival order: the oldest that was passed often enough
+            if self._waiting[key]["passed"] >= self.passes:
                 return key
         best, best_cost = None, None
         for key in first:
@@ -138,13 +137,17 @@ class TurnLine:
 
     def take(self, key, timeout: float) -> bool:
         """Wait up to `timeout` seconds for `key`'s turn; True once it has it (it left the line and holds the turn)."""
-        end = time.monotonic() + timeout             # the wait is real time; `clock` only ages the requests
+        end = time.monotonic() + timeout
         with self.cv:
             while self._busy or self.next_key() is not key:
                 left = end - time.monotonic()
                 if left <= 0 or key not in self._waiting:
                     return False
                 self.cv.wait(timeout=left)
+            for other, w in self._waiting.items():  # in arrival order: those before `key` are passed once more
+                if other is key:
+                    break
+                w["passed"] += 1
             self.book.served(self._waiting.pop(key)["marks"])
             self._busy = True
             return True

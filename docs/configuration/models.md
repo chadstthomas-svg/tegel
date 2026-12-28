@@ -127,16 +127,16 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
 A model that runs one request at a time (`max-running` 1) serves the requests that wait for it in this order, so that
 several agents on one server do not make a short turn wait behind every long read:
 
-1. a request that has waited 30 seconds (`turn-age`), the oldest first;
+1. a request that two later ones have passed (`turn-passes`), the oldest first;
 2. the chat the model served last, when its next request already waits (its cache is still on the card);
 3. the request with the least to read: its prompt less the start it shares with a chat served before.
 
 A client session's requests keep their order among themselves (the session headers of [running](../running.md)), a request
 that left gives its place up, and a request that waits alone goes at once: with one client nothing changes. What a request
 has to read is an estimate from the prompts the server handed to the model before, in blocks of about a thousand tokens;
-the model itself decides what it reuses. `turn-order first-come` keeps arrival order, and so does `turn-age 0`; a larger `turn-age` lets short turns pass a long
-read for longer. The order moves waiting from short
-turns to long ones; it does not make the model faster. With `max-queue` or `queue-timeout` set, requests wait in the
+the model itself decides what it reuses. `turn-order first-come` keeps arrival order, and so does `turn-passes 0`; a larger `turn-passes` lets more short turns
+go before a long read. The limit counts turns and not seconds, so it means the same on a slow card and a fast one. The
+order moves waiting from short turns to long ones; it does not make the model faster. With `max-queue` or `queue-timeout` set, requests wait in the
 router's queue, which stays first come first served.
 
 ## Queue limits
