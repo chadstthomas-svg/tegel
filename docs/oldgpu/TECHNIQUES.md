@@ -392,8 +392,15 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 
 ### 21 Park chats in RAM
 - **What:** another chat comes, and the first one's K/V and state wait in RAM. Its next turn reads only the new text.
-- **Where:** the model implements `cells()` and `copy_cells()`; the server does the rest. Same bits as a chat that stayed.
-- **Gap, 27B and Muse:** neither has the two calls. A second chat then costs a full new read of the first.
+- **Where:** the model implements `cells()`, `copy_cells()` and `move_cells()`; the server does the rest. Same bits as a chat that stayed.
+- **The copy** (`src/oldgpu/cell_copies.*`, Tegel's own): most of the time goes into pages the kernel gives out and clears one by one on
+  one thread, not into the link. Four threads fill the RAM from page-locked pieces of 4 MiB while the card sends the next ones, every card at once.
+- **Checkpoints are handed over, not copied:** a parked chat takes the page-locked blocks its checkpoints already lie in (upstream 1b190d5af and
+  2c3e59a12, slow4cyl; here with the disk tier on too).
+- **What comes back stays:** the RAM copy of a chat that returned is kept while there is room, and its next park copies only its new tokens.
+- **How many:** eight chats share half of the RAM that is left after the load. In two logged days of agents at work 717 of 752 requests went to
+  another chat than the one before; the last chat alone in RAM would have served 45 % of them, three 86 %, five 96 % (counted from a log).
+- **Gap:** chats of one client begin with the same system prompt and tools, and each parked chat has its own copy of them.
 
 ## Drafting
 

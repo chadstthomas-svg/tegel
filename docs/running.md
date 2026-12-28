@@ -64,7 +64,8 @@ On cards before Blackwell the conversation cache in RAM is on without the flag, 
 (`--conversation-cache-slots`) share half of the RAM that is left after the load, and at least the room for one chat of the whole
 context where that much is free. The start line `conversations in RAM` names the size. Each chat that leaves the card for RAM still
 leaves `--conversation-cache-min-free-mib` free, and when other programs need RAM, parked chats leave it, the longest unused first,
-until that much is free again. A chat that finds no room is read again from its start at its next turn; the log then says
+until that much is free again. At most half of the RAM that can be spared is page-locked for them; the system may swap out the rest of a
+parked chat before the server acts, and that chat then comes back more slowly. A chat that finds no room is read again from its start at its next turn; the log then says
 `parking refused` or names the evicted ones. NemoChonk's and Flash-Next's experts take most of a 64 GB PC, so few chats fit there.
 
 A park the RAM tier has no room for sheds parked conversations first, the ones the eviction policy picks, until its own physical-RAM
@@ -265,7 +266,8 @@ more; what stops hurting is the switch.
 Off at 0. With a budget, conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder: a loaded one
 after five minutes without a request, any when it has to leave RAM, when the model goes to sleep and at exit. A crash costs one read of the
 turns since the last save. [SSD wear](oldgpu/SSD_WEAR.md) says how much that writes. All checkpoints in each saved conversation stay on disk until eviction. Files are bound to the model and settings
-they were made with, and checked by hash; a bad file is deleted. The folder is capped by the budget (least recently used first), and a
+they were made with, and checked by hash; a bad file is deleted. They hold the text of your chats, readable by your own user only
+(0600); [where they lie and how to delete them](oldgpu/SSD_WEAR.md#where-they-lie-and-who-can-read-them). The folder is capped by the budget (least recently used first), and a
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 A chat restored this way can go on with other words than one that was never restarted: what is taken up ends at the last prompt, so the
 last reply is read as part of the next prompt, and its rows are computed a little differently from when they were written.
