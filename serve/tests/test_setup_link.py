@@ -338,6 +338,11 @@ def test_a_pack_of_a_link_is_there_the_next_time(link_pc, site, tiny, tmp_path, 
     assert size["installed"] and not size["estimate"]
     again.begin(size["id"])
     arrive(again, "settings")
+    (tmp_path / "models/a--Tiny-Q8_0.basalt").rename(tmp_path / "models/Tiny-Q8_0.basalt")      # a pack whose name the table had once
+    row = guided.Setup(link_pc.engine_bin, link_pc.models_dir, link_pc.config)
+    row.check()
+    first = arrive(row, "choose")["models"][0]
+    assert (first["installed"], first["title"], first["about"], first["verdict"]) == (True, "Q8_0", "Tiny-Q8_0.basalt", "Fits")
 
 
 @posix
