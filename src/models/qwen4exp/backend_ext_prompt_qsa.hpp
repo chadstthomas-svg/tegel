@@ -8,7 +8,8 @@
 namespace basalt::models::qwen4exp::backend_ext::cuda {
 
 
-/// Whether prompt_qsa serves this shape.
+/// Whether prompt_qsa serves this shape: any with 256-wide heads, so every model this runtime runs (Qwen4-35B-A3B and
+/// Flash-Next).  A change of its arithmetic changes the long-prompt bits of each of them and is checked on each.
 bool prompt_qsa_covers(const QsaShape& s);
 uint64_t prompt_qsa_scratch_bytes(int64_t rows, int64_t cap);
 
