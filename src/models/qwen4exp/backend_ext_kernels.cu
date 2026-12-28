@@ -885,7 +885,10 @@ __global__ void route_rows_kernel(RouteRowsArgs a) {
     for (int i = 0; i < REG; ++i) close += static_cast<int>(v[i] >= near);
 #pragma unroll
     for (int m = 16; m > 0; m >>= 1) close += __shfl_xor_sync(0xffffffffu, close, m);
-    host = host || close > k || warp_from(p, k - 1) < 1e-30f;
+    // by every lane: `host` differs between the lanes here (a lane's own rounding check), and a shuffle that some of them skip
+    // behind || is never answered: the kernel then stands still on cards from sm_70 on
+    const float last = warp_from(p, k - 1);
+    host = host || close > k || last < 1e-30f;
     host = __any_sync(0xffffffffu, static_cast<int>(host)) != 0;
 
     // in the order of p, the lower expert first among equals
