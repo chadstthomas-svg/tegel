@@ -343,7 +343,8 @@ attention to 2e-5 at four products a key. Basalt's rounds them once, and the ker
 (`QsaAttnPlan::one_rounding`); no model takes it. Qwen4 did for one release: against the exact arithmetic it passed at
 16,000 and 32,000 tokens (KLD at most +0.0005 and +0.0006, 995 rows spread over each of nine texts) and failed at
 60,000 (+0.0016, at most +0.0030 against a limit of +0.002; best token at least -0.38 points against -0.3; eight texts,
-the two that are many chats in a row carry most of it). What was measured before that, none of it beyond 32,000 tokens
+the two that are many chats in a row carry most of it). One rounding only for rows before position 32,768 was tried
+on the same eight texts and failed too: KLD at most +0.0019, best token at least -0.51 points. What was measured before that, none of it beyond 32,000 tokens
 against the exact arithmetic: with
 one rounding the output is within 5e-3 of its rms (2.5e-3 for queries a half holds exactly, where only the weights are
 rounded), and attention takes 0.044 ms a token of an 8,192-token read on an RTX 3070 where it took 0.055. Checked
