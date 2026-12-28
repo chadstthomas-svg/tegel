@@ -204,10 +204,16 @@ repo = "unsloth/Qwen3.8-27B-GGUF"
 revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
 licence = "apache-2.0"
 takes = { context-kib = 68, card-mib = 1100, lent-mib = 0 }
-drafter = { on = {}, off = { spec = 0 } }
 convert = ["--preserve-dense-quants", "--compat-bf16"]
 two-cards = "split"
 context = 262144
+
+[models.drafter]
+on = {}
+off = { spec = 0 }
+measured = [
+    { on = "an RTX 3070 with an RTX 2070 SUPER", cards = 2, code = [35, 38], chat = [18, 23], stories = [10, 21] },
+]
 
 [[models.sizes]]
 quant = "UD-IQ3_XXS"
