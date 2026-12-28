@@ -926,7 +926,7 @@ private:
     bool run_chunk(const std::vector<int32_t>& seq, int rows, int64_t pos0, bool prompt);
     bool run_layer(int li, int rows, bool prompt);
     bool run_qsa_layer(LayerRuntime& L, int64_t r0, int rows, int64_t chunk, bool prompt);
-    bool append_index(LayerRuntime& L, const float* raw, int64_t r0, int rows);
+    bool append_index(LayerRuntime& L, const float* raw, int64_t r0, int rows, bool chunk);
     bool route_left(int rows, std::vector<int32_t>& ids, std::vector<float>& weights);
     bool run_moe_layer(LayerRuntime& L, int rows, bool prompt);
 
@@ -3337,8 +3337,8 @@ bool OldGpuQwen4Runtime::run_layer(int li, int rows, bool prompt) {
     return read_next || hc_write(d_hc_inject2_, 0, rows, "hc_write ffn");
 }
 
-/// The indexer keys of `rows` rows of the chunk from r0 on.
-bool OldGpuQwen4Runtime::append_index(LayerRuntime& L, const float* raw, int64_t r0, int rows) {
+/// The indexer keys of `rows` rows from r0 on; `chunk`: they are a prompt chunk's, whose cells the host table holds.
+bool OldGpuQwen4Runtime::append_index(LayerRuntime& L, const float* raw, int64_t r0, int rows, bool chunk) {
     backend_ext::QsaIndexArgs ia;
     ia.raw_k = raw;
     ia.pos_dev = d_pos_input_ + r0;
@@ -3347,6 +3347,9 @@ bool OldGpuQwen4Runtime::append_index(LayerRuntime& L, const float* raw, int64_t
     ia.sin_tab = d_sin_;
     ia.buffers = L.qsa_ib;
     ia.rows = rows;
+    bool in_order = chunk;
+    for (int i = 1; in_order && i < rows; ++i) in_order = h_pos_input_[r0 + i] == h_pos_input_[r0] + i;
+    if (in_order) ia.first_cell = h_pos_input_[r0];
     ia.stream = backend::Stream::from_native(reinterpret_cast<void*>(stream_));
     return check_result(ext_.qsa_index_append(device_, L.qsa_idx_plan, ia), "qsa index append");
 }
@@ -3397,7 +3400,7 @@ bool OldGpuQwen4Runtime::run_qsa_layer(LayerRuntime& L, int64_t r0, int rows, in
         return false;
 
     // indexer key append/pooling
-    if (!append_index(L, idx_raw, r0, rows)) return false;
+    if (!append_index(L, idx_raw, r0, rows, prompt)) return false;
     // block selection
     for (int64_t from = 0; from < rows; from += select_rows_) {
         backend_ext::QsaSelectArgs sa;
@@ -5536,7 +5539,7 @@ bool OldGpuQwen4Runtime::keep_rows(int kept) {
         const int64_t keys = L.qsa_slot * gm_.idx_key_dim;
         if (!copy_dev_to_dev_async(L.qsa_ib.tail, d_index_before_ + keys * gm_.idx_block,
                                    static_cast<size_t>(gm_.idx_block * gm_.idx_key_dim) * sizeof(float), "indexer state") ||
-            !append_index(L, d_index_raw_ + keys * kRowTokens, 0, kept))
+            !append_index(L, d_index_raw_ + keys * kRowTokens, 0, kept, false))
             return false;
     }
     if (has_ple_) {

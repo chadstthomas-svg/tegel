@@ -277,6 +277,11 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 FP16 attention for long feeds on RTX cards. With a GTX card in the run every card uses FP32, for equal bits. Changes the output, as 13 does.
 Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their own.
 
+Qwen4's index of block keys is appended for a whole chunk at once: one block of threads pools each block of cells that
+ends in the chunk, with the sums in the order of the appends one by one, so the bits are the same. An 8,192-token read
+on an RTX 3070 spends 0.055 ms a token in attention where it spent 0.065. The idea is Basalt's (its prompt path appends a
+chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are written new. Code: `backend_ext_qsa_select.cu`.
+
 ### 15 One read of the weights for a few rows
 - **What:** two to four rows of a draft window, or a short turn, are multiplied in one pass over the weights.
 - **Where:** `src/oldgpu/q8_window.*` for Q8_0, `row_product` for the other types. `Dense` calls both. Qwen4 has its own.

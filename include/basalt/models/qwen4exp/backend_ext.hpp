@@ -452,6 +452,9 @@ struct QsaIndexArgs {
     const float* sin_tab = nullptr;
     QsaIndexerBuffers buffers;
     int rows = 0;
+    /// >= 0: pos_dev holds first_cell, first_cell + 1, ... (the caller knows a chunk's cells).  A card then pools the
+    /// chunk's blocks side by side, with the end state of the appends in order.
+    int64_t first_cell = -1;
     backend::Stream stream;
 };
 
