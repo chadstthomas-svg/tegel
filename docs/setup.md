@@ -138,6 +138,20 @@ tokens in a chat of 16,000 and 256 written. One PC, two runs, lookup alone one r
 
 Nothing was changed: the first two are too close to decide, and the third was slower at its first run.
 
+The same turn on an RTX 3070 with an RTX 2070 SUPER, the layers on both, in the 5 minutes that tune takes by itself (28 December 2026, commit
+b9f7a174d). Each value is one run, those of the cards' order and of the first line two:
+
+| Choice | reading | writing | the turn |
+|---|---|---|---|
+| As setup wrote it: both cards, RTX 3070 first, 23 of 40 layers there, drafter and lookup | 1.47 to 1.49 s | 1.81 to 1.82 s | 3.29 to 3.30 s |
+| RTX 3070 alone | 1.57 s | 2.13 s | 3.70 s |
+| RTX 2070 SUPER first | 1.48 s | 1.79 to 1.80 s | 3.27 to 3.28 s |
+| Lookup alone | 1.45 s | 2.44 s | 3.89 s |
+| Drafter alone | 1.48 s | 1.83 s | 3.30 s |
+| 25 of 40 layers on the first card | 1.52 s | 1.80 s | 3.32 s |
+
+Nothing was changed: two were slower and the others too close to decide. 21 layers and the n-gram table in RAM were not reached.
+
 After the first start tune says for which settings 5 minutes are enough on this PC. If a start is so slow that they would not decide even
 one, it takes the time for the first. The cards must be free: stop Tegel, and close games. Ctrl+C stops it and changes nothing. The old
 settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with date, version and model, are

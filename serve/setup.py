@@ -661,8 +661,10 @@ class Setup:
         for name in dict.fromkeys(m["model"] for m in models):
             entries = sorted((m for m in models if m["model"] == name), key=table.download_bytes)
             if name == found or any(m["pack"] not in packs for m in entries):
-                source = entries[0]["source"]
-                out.append(self._row(name, entries, packs) | {"about": entries[0]["about"], "page": f"{fetching.HUB}/{source['repo']}",
+                source, row = entries[0]["source"], self._row(name, entries, packs)
+                if name != found and any(s["installed"] and s["id"] == row["size"] for s in row["sizes"]):
+                    row["verdict"] += f". {words.HERE}"
+                out.append(row | {"about": entries[0]["about"], "page": f"{fetching.HUB}/{source['repo']}",
                                                               "licence_text": words.licence(source.get("licence")), "installed": False})
         rank = (table.GOOD, table.SLOW, table.SHORT, table.NO)
         return [*sorted(here, key=lambda m: rank.index(m["fit"])), *sorted(out, key=lambda m: len(rank) if m["id"] == found else rank.index(m["fit"]))]
