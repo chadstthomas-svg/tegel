@@ -64,8 +64,9 @@ It has been tried on one RTX 2070 SUPER with a text of 219 tokens. Its speed has
   a forecast: they came out 19 to 38 % under the measured reads.
   An idle card runs slower for its first 0.2 s (its clock rises after that: an RTX 3070 by 10 %, an RTX 2070 SUPER by 19 %), so the cards
   work for 0.3 s before they are timed, both at once, and a cut whose time is within 2 % of the best one's gives way to the next higher
-  cut, so that the choice stays the same from start to start. The RTX 2070 SUPER's rate still read 8,927 once against 9,712 G weights a
-  second; the cut stayed at 15.
+  cut. That makes the choice steadier, not fixed: the RTX 2070 SUPER's rate read 8,927 once against 9,712 G weights a second and the cut
+  stayed at 15, but at a context of 16,384 two starts cut at 14 and at 15, near the 2 % border. The start prints the free memory and the
+  times of the two best cuts. To compare two programs on a split, give both the same cut with `--diag-gpu-cut N`.
 - **`--gpu-mode auto`** chooses among the three by a plain rule, with no estimate of speed: one card where it holds every expert (a second
   one then adds only its link); else the split, where a cut leaves both cards room for their layers; else the helper. If the chosen way
   does not start, it takes the next. The log says which and why (`gpu-mode auto: split: one card lacks room for the experts, and both take
@@ -99,9 +100,13 @@ The 8 visits of the full-attention layers keep every position: 32 KiB a token wi
   on two cards it grows on each. The logits do not change.
 - **The start refuses** a context whose K/V can never fit beside the weights, and names the longest that does.
 - **A prompt's chunks** are 4,096 tokens long, and shorter where the K/V of the whole context leaves too little room for their
-  rows beside it. The log says so (`a prompt is read N tokens at a time`). They read slower, with the same logits.
+  rows beside it, first with fewer parts of the experts' upload ring. The log says so (`a prompt is read N tokens at a time`, `its upload
+  ring has N parts`). Shorter chunks read slower, with the same logits.
 - **`--kv int8`** stores codes of 8 bits with an FP16 scale for every 64 values of a head, in the windows too, as the upstream runtime
-  does. It changes the output a little.
+  does. **It costs accuracy, so fp16 is the default.** Against exact arithmetic (the mean KL divergence of the last 512 rows of a text, RTX 2070
+  SUPER, b7956fb2a and later with the same kernels): 0.0078 for int8 and 0.0049 for fp16 at 8,192 tokens (three texts), 0.0080 and 0.0054
+  at 32,768 (two texts). The likeliest token stays the same in 96.7 % and 97.7 % of the rows at 8,192, and in 98.4 % and 98.5 % at 32,768.
+  A chat stored on disk with one format is read again by a server with the other.
 - **Not in RAM:** a token's attention reads the whole cache. At 131,072 tokens int8 that is 2.3 GB, about 0.18 s for each
   token over a link of 13 GB/s (calculated).
 
@@ -125,11 +130,11 @@ The model has run on these cards:
 | Cards | Longest prompt, tokens |
 |---|---|
 | One RTX 2080 Ti | 8,200 |
-| One RTX 2070 SUPER | 8,200 |
-| RTX 3070, with an RTX 2070 SUPER for experts | 8,200 |
+| One RTX 2070 SUPER | 32,000 |
+| RTX 3070, with an RTX 2070 SUPER for experts | 130,899 |
 | One RTX 3060 | 8,200 |
 | Two RTX 3060, the second for experts | 8,200 |
-| One GTX 1080 | 3,319 |
+| One GTX 1080 | 32,767 |
 | One GTX 1080 Ti | 1,984 |
 | One RTX 3070 | 300 with the generated ones |
 

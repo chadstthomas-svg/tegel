@@ -114,7 +114,10 @@ int main() {
             const basalt::core::CutCard slow{1000.0, 1.0 / 1.01, 100.0}, fast{1000.0, 1.0, 100.0};
             check(basalt::core::layer_cut(all, slow, fast, 1, 40).first, 20, "the least time");
             check(basalt::core::layer_cut(all, slow, fast, 1, 40, 0.02).first, 20, "no neighbour within 2 %");
-            check(basalt::core::layer_cut(all, slow, fast, 1, 40, 0.06).first, 21, "the neighbour within 6 % is taken, the next is not");
+            const basalt::core::LayerCut near = basalt::core::layer_cut(all, slow, fast, 1, 40, 0.06);
+            check(near.first, 21, "the neighbour within 6 % is taken, the next is not");
+            check(near.other == 20 && near.other_pace < near.pace, 1, "and the quicker cut is reported beside it");
+            check(basalt::core::layer_cut(all, slow, fast, 20, 21).other, 0, "a given cut has no other");
         }
         const basalt::core::LayerCut none = basalt::core::layer_cut(std::vector<CutLayer>(4, {30.0, 10.0}), {100.0, 1.0, 1.0}, {20.0, 1.0, 1.0}, 1, 4);
         check(none.share < 0.0, 1, "a card without room for one layer: no cut fits");

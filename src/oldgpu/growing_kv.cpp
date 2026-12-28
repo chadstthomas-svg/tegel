@@ -26,6 +26,7 @@ bool move_kv(core::PooledKv& kv, core::SharedKvPool& pool, core::ExpertCache& ti
         kv.trim(m.want, pool);
     } else {
         const int64_t keep = tier.mapped_bytes() - static_cast<int64_t>(kv.growth(m.want));
+        if (!tier.lends_to(keep, pages)) return m.refused = kv.usable(), err = "the experts' places that the K/V may take do not cover its step", false;
         const uint64_t had = pages.owned_pages() - pages.floor_pages();
         m.lend(places_in(tier, keep));
         ok = tier.shrink(keep, err, &pages);

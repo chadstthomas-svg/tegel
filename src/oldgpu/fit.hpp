@@ -31,17 +31,16 @@ struct ChunkFit {
     int rows = 0, parts = 0;   ///< rows 0: none fits
 };
 
-/// The longest chunk of `rows`, or fewer by whole `piece`s, for which `fits(rows, parts)` with the first of `rings` that has one:
-/// a shorter ring only where no chunk fits beside the longer ones. The shortest chunk lends nothing, so the card owns every
-/// part beside it and it may need more than a longer one.
+/// The longest chunk of `rows`, or fewer by whole `piece`s, for which `fits(rows, parts)` with one of `rings`, and the first of
+/// them that it fits with: every chunk uploads its experts again, so a longer one is worth more than parts of the ring. The
+/// shortest chunk lends nothing, so the card owns every part beside it and it may need more than a longer one.
 template <class Fits>
 ChunkFit chunk_to_fit(int rows, int piece, std::initializer_list<int> rings, Fits&& fits) {
-    for (const int parts : rings)
-        for (int n = rows;; n = (n - 1) / piece * piece) {
+    for (int n = rows;; n = (n - 1) / piece * piece) {
+        for (const int parts : rings)
             if (fits(n, parts)) return {n, parts};
-            if (n <= piece) break;
-        }
-    return {};
+        if (n <= piece) return {};
+    }
 }
 
 }  // namespace basalt::oldgpu

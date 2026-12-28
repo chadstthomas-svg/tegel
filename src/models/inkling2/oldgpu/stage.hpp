@@ -91,6 +91,8 @@ public:
     static int most_across(const Geometry& g, int cut);
     /// The bytes of the buffers a chunk of `rows` rows has: what a long chunk borrows from the experts' places.
     static uint64_t chunk_bytes(const Geometry& g, int rows);
+    /// What a full layer's keys, or its values, take on the card for one pass and a context of `context` positions.
+    static uint64_t kv_array_bytes(const Geometry& g, Kv kv, int64_t context);
     /// The other stage's streams for the next forward lie in `across`.
     bool take_rows(const float* across, int rows, std::string& err);
     /// The rows at positions pos0 .. through run `how.run`, moving its state past them.
