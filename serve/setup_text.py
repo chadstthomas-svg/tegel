@@ -189,6 +189,16 @@ def config_exists(config: str, another: str) -> dict:
             "beside": f"Keep it, and write {PurePath(another).name}"}
 
 
+def tune(command: list[str]) -> dict:
+    """`command`: the one that starts the server."""
+    return {"text": "Tune measures on this PC which settings are faster, in about 5 minutes. Run it there while Tegel is not running:",
+            "command": shell([command[0], "tune", *command[2:]])}
+
+
+def shell(command: list[str]) -> str:
+    return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
+
+
 def later(config: str, folder: str, command: list[str]) -> dict:
     return {"text": f"The settings are in {config}. To start Tegel later, run this in {folder}:",
-            "command": subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)}
+            "command": shell(command)}

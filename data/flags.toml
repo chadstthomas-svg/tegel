@@ -6,7 +6,7 @@
 # after an edit run `python3 tools/flags/gen.py` and commit what it writes (tools/flags/gen.py --check fails in CI
 # when a written file differs from this table).
 #
-# One section per program ([measure] is `tegel bench`, [setup] is `tegel setup`); its entries stand in the order of that program's help. An
+# One section per program ([measure] is `tegel bench`, [setup] is `tegel setup`, [tune] is `tegel tune`); its entries stand in the order of that program's help. An
 # entry is `<name>.<key>`, the name being the flag without its dashes (a short option keeps its dash: "-t").
 #
 #   flag     the facts. No `value`: a switch.
@@ -815,6 +815,18 @@ config.flag = {value = "FILE"}
 config.help = "the settings file to write (default: basalt_config.json in Tegel's own folder)"
 web.flag = {action = "switch"}
 web.help = "ask in the browser, on a page that only this PC can open, instead of in the terminal"
+engine-bin.flag = {hidden = true}
+started-in.flag = {hidden = true, default = "."}
+
+[tune]
+model.flag = {value = "MODEL"}
+model.help = "the model of the settings file to tune, by its alias or its file's name; --model can be left out (tegel tune MODEL), and with one model in the file the name too"
+config.flag = {value = "FILE"}
+config.help = "the settings file (default: basalt_config.json in Tegel's own folder)"
+for.flag = {choices = ["coding", "chat", "stories", "mix"]}
+for.help = "what you use the model for, instead of the question"
+undo.flag = {action = "switch"}
+undo.help = "put the settings from before the last tune back"
 engine-bin.flag = {hidden = true}
 started-in.flag = {hidden = true, default = "."}
 

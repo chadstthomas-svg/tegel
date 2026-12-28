@@ -25,7 +25,7 @@ FLAG_KEYS = {
                "hidden", "forward"},
 }
 FORMS = {"optional", "two", "list"}
-ARGPARSE = ("server", "measure", "setup")
+ARGPARSE = ("server", "measure", "setup", "tune")
 for _s in ARGPARSE[1:]:
     TYPES[_s], FLAG_KEYS[_s] = TYPES["server"], FLAG_KEYS["server"]
 SCOPES = {"server", "entry", "model-entry", "command-line"}

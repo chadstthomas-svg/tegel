@@ -90,11 +90,13 @@ class Setup:
         self.model: dict | None = None
         self.link = ""
         self.found: list[dict] = []             # the sizes behind the link
-        self.drafts = False                     # the person's answer: the model is used with its drafter
+        self.use: str | None = None             # the person's answers: what the model is for,
+        self.drafts = False                     # and whether it is used with its drafter
         self.verified: list[Path] = []          # the source files of the packs that this run compared with them
         self._read: dict[tuple, dict | None] = {}   # what each file in the folder is, by name, size and time
         self.progress: Progress | None = None
         self.port = PORT
+        self.tunable = False                    # `tegel tune` has something to measure for the settings
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.server: subprocess.Popen | None = None
@@ -123,11 +125,11 @@ class Setup:
             raise SetupError("the setup is not at this step")
         if use not in words.USES:
             raise SetupError("there is no such answer")
-        self.drafts = drafts
+        self.use, self.drafts = use, drafts
         self._go()
 
     def _get(self, model: dict) -> None:
-        self.drafts = False
+        self.use, self.drafts = None, False
         self._refuse(model)
         self.model, self.verified = model, []
         if model.get("estimate") and model["pack"] not in self._packs():
@@ -222,16 +224,21 @@ class Setup:
             if existing not in ("replace", "beside"):
                 raise ConfigExists(words.config_exists(str(self.config), "")["text"])
             if existing == "beside":
-                self.config = self.another_config()
-        self._write({"version": 2, "models": [{"model": self._named(self._pack()), "alias": self.model["name"].lower().replace(" ", "-"),
+                self.config = another(self.config)
+        write_config(self.config, {"version": 2, "models": [{"model": self._named(self._pack()), "alias": self.model["name"].lower().replace(" ", "-"),
                                                **{k: v for k, v in settings.items() if k != "port"}}],
-                     "server": {"port": settings["port"]}})
-        self.port = settings["port"]
+                     "server": {"port": settings["port"]}}, self.engine_bin)
+        self.port, self.tunable = settings["port"], self.tuning() is not None
         self.state = READY
 
-    def another_config(self) -> Path:
-        """A name for the settings that is not taken."""
-        return next(p for i in range(2, 10000) if not (p := self.config.with_name(f"{self.config.stem}-{i}{self.config.suffix}")).exists())
+    def tuning(self):
+        """What `tegel tune` would measure for the settings just written; None: nothing."""
+        from serve.tune import TuneError, Tuning
+        try:
+            tuning = Tuning(self.engine_bin, self.config, None, self.report)
+        except (TuneError, OSError, ValueError):
+            return None
+        return tuning if tuning.trials else None
 
     def launch_command(self) -> list[str]:
         return [self.engine_bin, "serve", "--config", str(self.config), "--python", sys.executable]
@@ -298,10 +305,11 @@ class Setup:
             out["presets"] = [{"id": p["id"], "title": p["title"], "text": words.preset(p)} for p in table.presets(self.model, self.report)]
             out["presets"].append({"id": OWN, "title": words.OWN, "text": "",
                                    "details": table.details(self.model, self._cards(), self._settings(OWN))})
-            out["config_exists"] = words.config_exists(str(self.config), str(self.another_config())) if self.config.exists() else None
+            out["config_exists"] = words.config_exists(str(self.config), str(another(self.config))) if self.config.exists() else None
         if state in (READY, START, RUNNING):
             out["url"] = f"http://127.0.0.1:{self.port}"
             out["later"] = words.later(*self._later())
+            out["tune"] = words.tune(self._later()[2]) if self.tunable else None
         return out
 
     # ---- inside
@@ -332,16 +340,7 @@ class Setup:
 
     def _check(self) -> None:
         self.progress = Progress("Checking this PC")
-        run = subprocess.run([self.engine_bin, "doctor", "--json", "--models-dir", str(self.models_dir), "--python", sys.executable],
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=DOCTOR_S)
-        try:
-            report = json.loads(run.stdout)
-            failed = [c["message"] for c in report["checks"] if c["id"] in NEEDED and c["status"] == "fail"]
-        except (ValueError, KeyError, TypeError):
-            raise SetupError(f"tegel doctor gave no report: {(run.stderr or run.stdout).strip()[-300:]}") from None
-        if failed:
-            raise SetupError("\n".join(failed))
-        self.report = report
+        self.report = doctor_report(self.engine_bin, "--models-dir", str(self.models_dir))
         self._packs()                                   # a pack's first look takes up to half a second
         self.state = CHOOSE
 
@@ -502,20 +501,6 @@ class Setup:
                 raise fetching.Stopped
         self.state = RUNNING
 
-    def _write(self, doc: dict) -> None:
-        from serve.config_check import problems
-        self.config.parent.mkdir(parents=True, exist_ok=True)
-        new = self.config.with_name(f".{self.config.name}.new")
-        try:
-            new.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-            if wrong := problems(str(new), self.engine_bin):
-                raise SetupError("Tegel refuses these settings: " + "; ".join(e["message"] for e in wrong))
-            if self.config.exists():
-                self.config.rename(self.another_config())
-            os.replace(new, self.config)
-        finally:
-            new.unlink(missing_ok=True)
-
     def _settings(self, preset: str) -> dict:
         presets = table.presets(self.model, self.report)
         found = presets[0] if preset == OWN else next((p for p in presets if p["id"] == preset), None)
@@ -650,6 +635,42 @@ class Setup:
         """What the answer to the drafter leads to; empty when all is there."""
         parts = [self.model, *([self.model["drafter"]] if drafts and "source" in self.model["drafter"] else [])]
         return words.downloads([(self._to_download(p), p["pack-bytes"]) for p in parts if not self._pack(p).exists()])
+
+
+def doctor_report(engine_bin: str, *words: str) -> dict:
+    """What `tegel doctor` says of this PC. SetupError where Tegel cannot run on it."""
+    run = subprocess.run([engine_bin, "doctor", "--json", *words, "--python", sys.executable], capture_output=True, text=True, encoding="utf-8",
+                         errors="replace", stdin=subprocess.DEVNULL, timeout=DOCTOR_S)
+    try:
+        report = json.loads(run.stdout)
+        failed = [c["message"] for c in report["checks"] if c["id"] in NEEDED and c["status"] == "fail"]
+    except (ValueError, KeyError, TypeError):
+        raise SetupError(f"tegel doctor gave no report: {(run.stderr or run.stdout).strip()[-300:]}") from None
+    if failed:
+        raise SetupError("\n".join(failed))
+    return report
+
+
+def another(config: Path) -> Path:
+    """A name for the settings that is not taken."""
+    return next(p for i in range(2, 10000) if not (p := config.with_name(f"{config.stem}-{i}{config.suffix}")).exists())
+
+
+def write_config(config: Path, doc: dict, engine_bin: str) -> Path | None:
+    """Writes the settings, checked as `tegel config check` does. A file that is there is kept under another name, which is returned."""
+    from serve.config_check import problems
+    config.parent.mkdir(parents=True, exist_ok=True)
+    new, old = config.with_name(f".{config.name}.new"), None
+    try:
+        new.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        if wrong := problems(str(new), engine_bin):
+            raise SetupError("Tegel refuses these settings: " + "; ".join(e["message"] for e in wrong))
+        if config.exists():
+            old = config.rename(another(config))
+        os.replace(new, config)
+        return old
+    finally:
+        new.unlink(missing_ok=True)
 
 
 def must_not_exist(pack: Path) -> None:

@@ -110,7 +110,8 @@
       return [gguf, list, fields, bar(button("Save the settings", () => save(null)), button("Choose another model", () => post("back"), true)), ask];
     },
     ready(v) {
-      return [...lines([v.later.text]), el("pre", { textContent: v.later.command }), bar(button("Start Tegel", () => post("start")), button("Set up another model", () => post("back"), true))];
+      return [...lines([v.later.text]), el("pre", { textContent: v.later.command }),
+        ...(v.tune ? [...lines([v.tune.text]), el("pre", { textContent: v.tune.command })] : []), bar(button("Start Tegel", () => post("start")), button("Set up another model", () => post("back"), true))];
     },
     running(v) { return [el("p", {}, el("a", { href: v.url, textContent: v.url }))]; },
     failed(v) {

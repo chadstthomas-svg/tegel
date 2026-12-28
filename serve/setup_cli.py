@@ -292,6 +292,24 @@ def choose_settings(setup, view: dict) -> None:
             changes = own_values(setup, preset)
 
 
+def offer_tune(setup) -> None:
+    from serve.bench import BenchError
+    from serve.setup import SetupError
+    from serve.tune import TuneError, ask_use
+    tuning = setup.tuning()
+    if tuning is None:
+        return
+    try:
+        say(tuning.about() + " You can also do it later, with tegel tune.\n")
+        if yes("Tune it now?", False):
+            tuning.run(setup.use or ask_use())
+    except (TuneError, SetupError, BenchError, OSError) as e:
+        say("\n", ("The tune did not work: ", "warn"), str(e))
+    except KeyboardInterrupt:
+        say("\nThe tune is stopped. The settings are as they were.")
+    print()
+
+
 def run(setup) -> int:
     say("\n", ("Tegel setup", "accent"))
     setup.check()
@@ -309,6 +327,7 @@ def run(setup) -> int:
     head(view["heading"], "ok")
     say(view["later"]["text"] + "\n")
     print("  " + paint(view["later"]["command"], "label") + "\n", flush=True)
+    offer_tune(setup)
     if not yes("Start it now?", True):
         return 0
     say(f"\nWhen the model is loaded, the page opens: {view['url']}. Ctrl+C here ends Tegel.\n")

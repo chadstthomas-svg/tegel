@@ -54,7 +54,7 @@ bool read_server_args(int argc, char** argv, ServerArgs& out) {
     return true;
 }
 
-// TEGEL-BEGIN: `tegel bench` and `tegel setup` start serve/bench.py and serve/setup_cli.py the way `tegel serve` starts the server. No
+// TEGEL-BEGIN: `tegel bench`, `tegel setup` and `tegel tune` start their modules in serve/ the way `tegel serve` starts the server. No
 // checks here: the modules make them. The working directory changes, so the module is told where the command was given.
 int module_subcommand(int argc, char** argv, const char* module) {
     const std::string tag = std::string(BASALT_PROGRAM " ") + argv[1];

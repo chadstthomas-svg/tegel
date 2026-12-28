@@ -26,7 +26,8 @@ browser, as long as there is no `basalt_config.json` in Tegel's folder; with one
    each card free where it can, and unloads the model after 10 minutes without a question. By hand you can change the context, the
    cards, the memory left free and the port. The settings are written to
    `basalt_config.json`. A file that is there already is never replaced without asking, and the old one is kept beside it.
-6. **Start.** Setup shows the command to start Tegel later, and starts it now if you like.
+6. **Start.** Setup shows the command to start Tegel later, and starts it now if you like. Before that it offers to [tune](#tune), where there
+   is something to tune; Enter alone means later. The page only shows the command for it.
 
 You can stop at any time. What is downloaded stays, and the next setup goes on from there. In the browser, closing the page stops nothing;
 setup ends by itself after ten minutes without a page and without work.
@@ -64,6 +65,31 @@ changes. What setup shows was measured with the same prompts with and without it
 those that did not. For Qwen4-35B-A3B it is a file of its own, [DFlash 2 by RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
 (Apache 2.0): setup downloads 0.8 GB, makes a file of 0.4 GB from it and sets it as `mtp`. It takes about 0.2 GB of the card. Muse Glimmer
 and Qwen3.8-27B have theirs in the model's file, and `spec` turns it on or off.
+
+## Tune
+
+```sh
+bin/tegel tune                 # the model in basalt_config.json; with several, add its alias
+bin/tegel tune --for coding    # the answer to its question: coding, chat, stories or mix
+bin/tegel tune --undo          # the settings from before it
+```
+
+The engine sets most things by itself at each start. Tune measures the few that depend on what you do with the model and on which cards you have:
+
+- the drafter on or off, if the model has one and its file is there,
+- one card or both, and which of two different cards comes first.
+
+If none of that applies, it says so and stops. Otherwise it starts the model on a free port with each choice, twice, in the order A B B A, and
+times whole turns: a follow-up question in a chat of about 8,000 tokens for coding and a mix, a new chat of about 2,000 tokens for chat and
+stories, and up to 256 tokens written. The text is of the kind you name. For a mix it is one turn each of code, chat and story.
+
+A setting changes only if both of its runs were faster than both of the other's, by at least 3 % and by more than the runs of one choice
+differ. Otherwise the present one stays, and tune says that it was too close to decide. The time of the whole turn decides; the result shows
+reading and writing apart. The answers stay the same, since neither the model nor its precision changes.
+
+It takes about 5 minutes at most. A choice that would take longer than what is left is not measured. The cards must be free: stop Tegel, and
+close games. Ctrl+C stops it and changes nothing. The old settings file stays beside the new one under another name; comments in it
+are not in the new one. The numbers, with date, version and model, are in `basalt_config.tune.json`. They are for this PC only.
 
 ## Another model from Hugging Face
 

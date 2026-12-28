@@ -113,7 +113,7 @@ def test_what_it_is_for_is_asked_before_the_yes(drafts, tmp_path, monkeypatch, c
     """The one yes to the download comes after the answer, since the drafter belongs to it."""
     said = []
 
-    def answer(question, answers=iter(["", "3", "", "n", "", "1", "", "", "", "", "n"])):
+    def answer(question, answers=iter(["", "3", "", "n", "", "1", "", "", "", "", "", "n"])):
         said.append(question)
         return next(answers)
     monkeypatch.setattr(setup_cli, "ask", answer)
@@ -122,5 +122,6 @@ def test_what_it_is_for_is_asked_before_the_yes(drafts, tmp_path, monkeypatch, c
     shown = " ".join(capsys.readouterr().out.split())
     asked = [q.removesuffix(" ") for q in said if q.startswith(("For", "Use the", "Start the"))]
     assert asked == ["For [4]", "Use the drafter? [y/N]", "Start the download? [Y/n]", "For [4]", "Use the drafter? [Y/n]", "Start the download? [Y/n]"]
+    assert said[-2:] == ["Tune it now? [y/N]", "Start it now? [Y/n]"] and "the drafter on or off" in shown
     assert "So it is off for stories" in shown and "Downloads 3 MB and makes files of" in shown
     assert json.loads((tmp_path / "basalt_config.json").read_text())["models"][0]["mtp"] == "models/d.basalt"
