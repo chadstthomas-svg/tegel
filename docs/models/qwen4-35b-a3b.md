@@ -231,13 +231,13 @@ slower on the one card and 6 % slower on the two in its first turn, 1 % in its s
 half to two thirds of its drafts are kept, which nearly pays. On the RTX 2070 SUPER the drafter takes the place of 166 of the 2,846
 experts the card holds.
 
-Since commit 6472725f3 the drafter rests where it does not gain 3 % over plain rounds, and it is tried again as the chat
+Since commit 3c3ee52a6 the drafter rests where it does not gain 3 % over plain rounds, and it is tried again as the chat
 goes on. The same runs on the two cards with five chats (the three above, a second story of 2,088 tokens and a question of
-2,077 with a short answer), drafter against plain, first and second turn: advice 1.127 and 1.193, code 1.371 and 1.450, the
-short answer 1.146 and 1.216, the story 0.974 and 0.993, the second story 0.996 and 0.983. All 30 texts are those of plain
+2,077 with a short answer), drafter against plain, first and second turn: advice 1.153 and 1.198, code 1.371 and 1.449, the
+short answer 1.141 and 1.171, the story 0.984 and 0.992, the second story 0.996 and 0.991. All 30 texts are those of plain
 decode. A resting drafter still costs the experts whose place it took (147 of 3,657 on the second card) and the drafts
-that test the text again, up to 3 % in these runs. Two more runs of the same kind had an earlier state of this policy (a
-reply's first rounds were watched, a probe ended sooner). With lookup on, as a server has it by default, lookup with the
+that test the text again, up to 2 % in these runs. Two more runs of the same kind had an earlier state of this policy,
+which judged a drafting phase by its last rounds and so kept drafting on a story more often. With lookup on, as a server has it by default, lookup with the
 drafter against lookup alone: advice 1.048 and 1.152, code 1.358 and 1.453, the story 0.984 and 0.998, the second story
 0.996 and 0.993. On the RTX 3070 alone, against plain: advice 1.193 and 1.241, code 1.461 and 1.505, the story 0.994 and
 1.071, the second story 1.042 and 0.974. On a GTX 1080, by the command
