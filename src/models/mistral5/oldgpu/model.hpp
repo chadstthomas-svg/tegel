@@ -66,7 +66,8 @@ private:
     int64_t position() const override { return pos_; }
     bool reset() override;
     int feed_rows() const override { return chunk_; }
-    void reading(int64_t tokens) override { reading_ = tokens; }
+    static_assert(Stage::kFewRows == model::Conversation::kExactRows, "exact and rounded part where the kernels do");
+    void reading(int64_t tokens, bool rounded) override { reading_ = tokens, rounded_ = rounded; }
     void stop_when(std::function<bool()> stop) override {
         for (Stage* s : stages_) s->stop_when(stop);
     }
@@ -109,6 +110,7 @@ private:
     int chunk_ = kChunk;
     int window_ = 1;                   ///< rows a decoded feed may hold (--spec)
     int64_t reading_ = 0;              ///< tokens the feeds read together
+    bool rounded_ = false;             ///< in a long prompt's arithmetic
     std::unique_ptr<Stage> first_;
     std::unique_ptr<SecondStage> second_;
     std::unique_ptr<HeadPart> head_rest_;   ///< on the card that does not run the last block; it reads and writes the last stage's host memory

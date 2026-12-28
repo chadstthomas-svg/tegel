@@ -39,9 +39,6 @@ class Stage {
 public:
     /// Rows of a chunk that go through a layer's products at once.
     static constexpr int kPiece = Dense::kPiece;
-    /// A prompt read of more tokens than this takes the prompt arithmetic, in all its forwards; every other row has the bits
-    /// it has alone.
-    static constexpr int kFewRows = 64;
     /// Called when layer l has ended: its residual rows on the stage's card and stream.
     using Tap = std::function<bool(int l, const float* x, int rows, std::string& err)>;
 

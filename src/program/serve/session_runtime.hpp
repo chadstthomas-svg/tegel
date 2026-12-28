@@ -398,6 +398,7 @@ private:
     Flow prompt_end() override;
     bool turn_checkpoint_at_last_token() const override { return true; }
     int64_t prompt_block_rows() const override { return std::max<int64_t>(1, rt_.session().prompt_block_rows()); }
+    int64_t prompt_exact_tokens() const override { return rt_.session().prompt_exact_tokens(); }
     DoneCounts done_counts() override;
     void report_request(const DoneCounts& dc) override { report_expert_counts(dc); }
     void progress_line(const char* tag, int64_t at_pos);

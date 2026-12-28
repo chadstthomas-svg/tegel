@@ -402,6 +402,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.n_tokens = (int) (end - at);
             pr.pos = at;
             pr.total_tokens = (int) (n - 1 - at);
+            if (runtime_.req_imgs.empty()) pr.piece_tokens = (int) pieces.tokens(at);
             pr.rows_after = to - end;
             pr.more = end < n - 1;
             if (gs.next_n > 0) {
