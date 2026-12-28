@@ -328,6 +328,22 @@ ends in the chunk, with the sums in the order of the appends one by one, so the 
 on an RTX 3070 spends 0.055 ms a token in attention where it spent 0.065. The idea is Basalt's (its prompt path appends a
 chunk in three launches, `native_qsa_indexer_append_batch`); the kernels are written new. Code: `backend_ext_qsa_select.cu`.
 
+Qwen4's long-chunk attention rounds queries and softmax weights to FP16 once, as Basalt's does. For four days each was
+the sum of two FP16 halves, which matched the FP32 attention to 2e-5 at four products a key where one suffices. With
+one rounding the output is within 5e-3 of its rms (2.5e-3 for queries a half holds exactly, where only the weights are
+rounded), and attention takes 0.044 ms a token of an 8,192-token read on an RTX 3070 where it took 0.055. Checked
+against a fixed exact arm (the released build fed in parts of 64 tokens) on 136 conversations, 17,408 rows: KLD
+difference -0.00026, one-sided 95 % bound +0.00077 (limit +0.002), top-1 +0.07 points. At depth, the last 200 rows of
+nine texts against the same code with FP32 attention, one rounding minus two halves: -0.0054 +- 0.0036 at 16,000
+tokens, -0.0023 +- 0.0012 at 32,000, -0.0019 +- 0.0027 at 60,000; two codes hidden at 25 % and 75 % of 32,000 and
+60,000 tokens are found by both. Two things about the depth figures: their level (0.06 at 16,000) comes from one text
+that is many chats in a row, so only the paired difference says something; and the FP32 reference has the new code's
+order of the softmax stages, which may be why one rounding is nearer to it than two halves were. The kernel serves
+every model of this runtime with 256-wide heads, and the runtime says which form a model takes
+(`shape::attention_rounds_once`): the figures here are Qwen4's, which rounds once. Flash-Next keeps the two halves: with
+one rounding its KLD held (upper bound +0.0004 over eight reads) but its best token did not at 32,000 tokens (-0.67
+points, lower bound -1.11 over 597 rows, against a limit of -0.3).
+
 ### 15 One read of the weights for a few rows
 - **What:** two to four rows of a draft window, or a short turn, are multiplied in one pass over the weights.
 - **Where:** `src/oldgpu/q8_window.*` for Q8_0, `row_product` for the other types. `Dense` calls both. Qwen4 has its own.

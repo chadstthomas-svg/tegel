@@ -535,6 +535,9 @@ struct QsaAttnPlan {
     bool gated_output = true;
     float eps = 0.0f;
     bool fp32 = false;   ///< the prompt attention without tensor cores, whose bits are the same on every card
+    /// On tensor cores the prompt attention rounds queries and softmax weights to FP16 once; else each is two FP16 halves,
+    /// within 2e-5 of FP32 at twice the products.
+    bool one_rounding = false;
 };
 
 /// QSA attention call.  The model produces q/q_full (normed + rotated), new_k/new_v (normed + rotated), indexer
@@ -709,8 +712,9 @@ struct PromptProductsArgs {
     int64_t cols = 0;    ///< the most columns of a matrix
     std::vector<std::pair<backend::QuantFormat, int64_t>> matrices;   ///< the dense matrices' formats and rows
     std::vector<RoutedExpertsPlan> experts;                           ///< the layers' experts
-    QsaKvMode kv_mode = QsaKvMode::F16;                               ///< QsaAttnPlan's, as is fp32
+    QsaKvMode kv_mode = QsaKvMode::F16;                               ///< QsaAttnPlan's, as are fp32 and one_rounding
     bool fp32 = false;
+    bool one_rounding = false;
     bool dense8 = false;   ///< dense products take their rows in 8-bit codes, not 16-bit ones
     bool gdn_chunks = false;   ///< the GDN recurrence takes 16 rows at once on FP16 tensor cores, where every card has them
     bool hc_cores = false;     ///< the hyper-connections' products take FP16 rows on those cores, not integer codes
