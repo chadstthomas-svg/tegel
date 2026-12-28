@@ -52,6 +52,7 @@
 #include "basalt/spec/draft_policy.hpp"
 #include "program/cli/tokens.hpp"
 #include "oldgpu/file_stream.hpp"
+#include "oldgpu/growing_kv.hpp"
 #include "oldgpu/ram_experts.hpp"
 #include "basalt/program/conv_cache.hpp"
 #include "models/qwen4exp/meta.hpp"
@@ -134,8 +135,6 @@ const char* cuda_text(cudaError_t e) {
 }
 
 constexpr int64_t kQsaPageSize = 4;
-constexpr int64_t kCellsStep = 2048;            ///< the K/V grows by whole steps: a layer's keys of one take one allocation granule
-constexpr int64_t kCellsPast = 64;              ///< backed past the last position: the open index block and what a launch reads beyond
 constexpr int64_t kLongAnswer = 64;             ///< tokens; a shorter one beside a long chat does not pay for the experts' room: 73 us each way for 2 MiB
 
 // --decode-timing: wall time per stage.  Each mark waits for the stream, so the total is slower than an untimed run.
@@ -680,12 +679,8 @@ private:
     int64_t written_ = 0;    // tokens generated since the last prompt
     int64_t places_ = 0;     // the tier's places that the K/V has not taken
     bool refused_ = false;   // the last growth failed with the pages back under the experts and the cells as they were
-    bool created_said_ = false;
     bool ready_cells(int64_t positions, bool give_back);
-    /// The places in the first `mapped` bytes of the tier, with room for what a kernel reads past the last.
-    int64_t places_in(int64_t mapped) const {
-        return tier_.segmented() ? tier_.slots_within(mapped - static_cast<int64_t>(core::ExpertCache::kReadPast)) : tier_.slots();
-    }
+    int64_t places_in(int64_t mapped) const { return basalt::oldgpu::places_in(tier_, mapped); }
     bool drain();
     uint8_t* d_own_ = nullptr;
     int lent_rows_ = 0;   // rows the borrowed buffers are laid out for, 0: a chunk's own are in use
@@ -2176,11 +2171,11 @@ bool OldGpuQwen4Runtime::allocate_layer_states() {
     }
     if (!kv_.empty()) {
         kv_pool_.pool.set_budget(UINT64_MAX);
-        kv_cells_ = o_.max_context + kCellsPast;
+        kv_cells_ = o_.max_context + basalt::oldgpu::kKvPast;
         std::string none;
         bool refused = false;
         (void) kv_pool_.open_reservoir(none);   // without virtual memory the arrays are whole from the start
-        if (!kv_.back(history_.on() ? kv_cells_ : std::min(kCellsStep, kv_cells_), kv_pool_, stream_, refused, err_)) return false;
+        if (!kv_.back(history_.on() ? kv_cells_ : std::min(basalt::oldgpu::kKvStep, kv_cells_), kv_pool_, stream_, refused, err_)) return false;
     }
     if (!sync_stream("layer states memset")) return false;
     return true;
@@ -2299,38 +2294,18 @@ bool OldGpuQwen4Runtime::end_loan() {
 /// Room in the K/V for the first `positions` positions.  The tier's last places give way for it; `give_back`: they return
 /// where a conversation before was far longer.
 bool OldGpuQwen4Runtime::ready_cells(int64_t positions, bool give_back) {
-    const int64_t want = std::min((positions + kCellsPast + kCellsStep - 1) / kCellsStep * kCellsStep, kv_cells_);
-    const bool less = give_back && tier_.segmented() && kv_.backed() - want >= 2 * kCellsStep;
+    basalt::oldgpu::KvMove m;
+    m.want = basalt::oldgpu::kv_step(positions, kv_cells_);
     refused_ = false;
-    if (want <= kv_.backed() && !less) return true;
+    if (!basalt::oldgpu::kv_moves(kv_, tier_, m.want, give_back)) return true;
     if (!end_loan() || !drain() || (tier_.valid() && !uploads_.collect(true, err_))) return false;
-    core::KvReservoir& pages = kv_pool_.reservoir;
-    bool ok = true, lacking = false;
-    if (less) {
-        kv_.trim(want, kv_pool_);
-    } else {
-        const int64_t keep = tier_.mapped_bytes() - static_cast<int64_t>(kv_.growth(want));
-        heat_.lend(places_in(keep));
-        bool refused = false;
-        ok = tier_.shrink(keep, err_, &pages);
-        // --diag-kv-fail N: the Nth growth of the run fails here, once, where a card that cannot map the pages would
-        if (ok && o_.diag_kv_fail > 0 && --o_.diag_kv_fail == 0) err_ = "--diag-kv-fail made this growth fail", ok = false, lacking = true;
-        if (ok) lacking = !(ok = kv_.back(want, kv_pool_, stream_, refused, err_));
-        if (ok && !created_said_ && pages.owned_pages() > pages.floor_pages()) {
-            created_said_ = true;
-            basalt::log::warn("basalt generate", "CUDA%d: the K/V took %.0f MiB of new memory from the card at %lld positions: the experts' places did not cover its step",
-                              dev_index_, static_cast<double>((pages.owned_pages() - pages.floor_pages()) * pages.granule()) / 1048576.0, static_cast<long long>(want));
-        }
-    }
-    if (less || !ok) {   // the pages the K/V does not have go to the experts; an expert brings its zero tail
-        std::string why;
-        if (!tier_.grow(tier_.mapped_bytes() + static_cast<int64_t>(pages.free_bytes()), why, &pages)) {
-            lacking = false;
-            if (ok) err_ = why, ok = false;
-        }
-    }
-    // only the room was lacking: the cells are as they were and the pages are the experts' again, so the request can be refused
-    if ((refused_ = lacking && kv_.usable()))
+    m.lend = [&](int64_t places) { heat_.lend(places); };
+    m.stream = stream_, m.log = "basalt generate";
+    // --diag-kv-fail N: the Nth growth of the run fails here, once, where a card that cannot map the pages would
+    m.fail = m.want > kv_.backed() && o_.diag_kv_fail > 0 && --o_.diag_kv_fail == 0;
+    const bool ok = basalt::oldgpu::move_kv(kv_, kv_pool_, tier_, m, err_);
+    // the cells are as they were and the pages are the experts' again, so the request can be refused
+    if ((refused_ = m.refused))
         err_ = "the K/V could not grow to " + std::to_string(positions) + " tokens on CUDA" + std::to_string(dev_index_) + ": " + err_;
     places_ = places_in(tier_.mapped_bytes());
     heat_.reclaim(0, places_);
