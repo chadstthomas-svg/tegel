@@ -1,6 +1,7 @@
 // src/models/inkling2/oldgpu/model.cpp - see model.hpp.
 #include "models/inkling2/oldgpu/model.hpp"
 
+#include "backend/common/cpu_expert_run.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/layer_cut.hpp"
@@ -118,6 +119,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
     s.context = context_;
     s.chunk = chunk_ = static_cast<int>(std::min<int64_t>(kChunk, context_));
     s.cpu_share = req.prefill_cpu_share;
+    backend::common::set_cpu_threads(req.pool_workers);
     s.keep_free = static_cast<uint64_t>(std::max(0, req.vram_reserve_given ? req.vram_reserve_mib : kReserveMib)) << 20;
     s.keep_free += core::pin_mapping_bytes(pack_.experts_range.bytes);   // the tables of the experts held in page-locked RAM
     if (!rank_experts(req.expert_profile, g, s.ranked, err_)) return fail(err_);

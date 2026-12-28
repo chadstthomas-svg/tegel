@@ -1,6 +1,7 @@
 // src/models/mistral5/oldgpu/model.cpp - see model.hpp.
 #include "models/mistral5/oldgpu/model.hpp"
 
+#include "backend/common/cpu_expert_run.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -223,6 +224,7 @@ model::Result Model::plan(const model::LoadRequest& req, core::LoadPlan&, std::v
     const int chunk = static_cast<int>(std::min<int64_t>(context_ > kLongChunk ? kLongChunk : kChunk, context_));
     const int reserve = req.vram_reserve_given ? req.vram_reserve_mib : models::old_gpu_reserve_mib(models::kMistral5Reserve.mib, platform::gpu_memory_pages());
     s.cpu_share = req.prefill_cpu_share;
+    backend::common::set_cpu_threads(req.pool_workers);
     s.keep_free = static_cast<uint64_t>(std::max(0, reserve)) << 20;
     s.keep_free += core::pin_mapping_bytes(pack_.experts_range.bytes);   // the tables of the experts held in page-locked RAM
     if (!rank_experts(req.expert_profile, pack_, s.ranked, err_)) return fail(err_);
