@@ -107,6 +107,8 @@ int main() {
         r.cublas_path = "C:\\cuda\\cublas64_13.dll";
         r.cublas_version = "13.0.2";
         r.ram_total_mib = 65536;
+        r.cores = 14, r.performance_cores = 6, r.expert_threads = 12;   // TEGEL
+        r.l3_cores = {14};                                              // TEGEL
         r.findings = {check_driver(13030, "610.57.04", 13), check_ram(65536, 1024)};
         r.findings[0].id = "driver";
         r.findings[1].id = "ram";
@@ -116,6 +118,7 @@ int main() {
         check(has(j, "{\"index\":1,\"name\":null,\"arch\":null,\"vram_mib\":null}"), "json: an unknown card is nulls");
         check(has(j, "\"path\":\"C:\\\\cuda\\\\cublas64_13.dll\",\"version\":\"13.0.2\""), "json: cuBLAS with an escaped path");
         check(has(j, "\"ram\":{\"total_mib\":65536,\"available_mib\":null}"), "json: RAM, unknown as null");
+        check(has(j, "\"cpu\":{\"cores\":14,\"performance_cores\":6,\"l3_cores\":[14],\"expert_threads\":12}"), "json: the CPU");   // TEGEL
         check(has(j, "{\"id\":\"driver\",\"status\":\"ok\"") && has(j, "{\"id\":\"ram\",\"status\":\"warn\""), "json: statuses");
         MachineReport none;
         none.queried = false;

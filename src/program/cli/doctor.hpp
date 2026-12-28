@@ -43,6 +43,11 @@ struct MachineReport {
     bool cublas_loaded = false;
     std::string cublas_path, cublas_version;
     unsigned long long ram_total_mib = 0, ram_available_mib = 0;
+    // TEGEL-BEGIN: the physical cores this process may use, those of them that are performance cores, those that share each L3 cache,
+    // and the threads that compute experts when --pool-workers is not given
+    int cores = 0, performance_cores = 0, expert_threads = 0;
+    std::vector<int> l3_cores;
+    // TEGEL-END
     std::vector<Finding> findings;      ///< each with its id
 };
 

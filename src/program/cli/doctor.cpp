@@ -179,7 +179,10 @@ std::string machine_json(const MachineReport& r) {
     };
     out += ",\"models\":" + list(r.models) + ",\"expert_types\":[";
     for (size_t i = 0; i < r.expert_types.size(); ++i) out += (i ? "," : "") + list(r.expert_types[i]);
-    out += "]";
+    out += "],\"cpu\":{\"cores\":" + number_or_null(r.cores) + ",\"performance_cores\":" + number_or_null(r.performance_cores) +
+           ",\"l3_cores\":[";
+    for (size_t i = 0; i < r.l3_cores.size(); ++i) out += (i ? "," : "") + std::to_string(r.l3_cores[i]);
+    out += "],\"expert_threads\":" + number_or_null(r.expert_threads) + "}";
     // TEGEL-END
     out += ",\"cuda\":{\"cublas\":";
     if (!r.queried) out += "null";

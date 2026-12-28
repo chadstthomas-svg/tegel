@@ -13,6 +13,8 @@
 #include "oldgpu/row_types.hpp"
 #endif
 // TEGEL-END
+#include "basalt/kernels/cpu/cpu_quota.hpp"   // TEGEL
+#include "basalt/platform/cpu.hpp"            // TEGEL
 #include "basalt/platform/cublas_library.hpp"
 #include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/file.hpp"
@@ -77,6 +79,20 @@ void add_ram(MachineReport& r) {
     r.findings.back().id = "ram";
 }
 
+// TEGEL-BEGIN
+void add_cpu(MachineReport& r) {
+    const basalt::platform::CpuTopology cpu = basalt::platform::detect_cpu_topology(false);
+    const std::vector<int>& cores = cpu.worker_cores;
+    r.cores = (int) cores.size();
+    r.performance_cores = cpu.is_hybrid ? cpu.p_cores : r.cores;
+    r.expert_threads = basalt::kernels::cpu::threads_in_quota(std::min(r.cores, 64));   // the pool has no more
+    for (const std::vector<int>& group : basalt::platform::cpu_l3_groups(true)) {
+        const auto here = [&](int c) { return std::find(group.begin(), group.end(), c) != group.end(); };
+        if (const int n = (int) std::count_if(cores.begin(), cores.end(), here); n > 0) r.l3_cores.push_back(n);
+    }
+}
+// TEGEL-END
+
 }  // namespace
 
 MachineReport machine_report() {
@@ -108,6 +124,7 @@ MachineReport machine_report() {
         r.cublas_version = std::to_string(lib.major) + "." + std::to_string(lib.minor) + "." + std::to_string(lib.patch);
     }
     add_ram(r);
+    add_cpu(r);   // TEGEL
     if (Finding w = check_wsl(basalt::platform::host_os_name()); !w.text.empty()) r.findings.push_back(w);
     return r;
 }
