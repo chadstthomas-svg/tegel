@@ -186,6 +186,13 @@ and most of the engine are theirs. For an RTX 50 card, use Basalt. The program i
 ## Credits
 
 - **Basalt:** [jesdga95/basalt](https://github.com/jesdga95/basalt) (MIT), which Tegel is a fork of.
+- **Basalt-Ampere:** [dunkman/Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere) (MIT), Basalt for RTX 30 cards. Its conversion
+  guards for these cards are adapted here, and its fast prompts on an RTX 3070 showed where Tegel's could be faster.
+- **basalt-sm86-port:** [2TimesMeta/basalt-sm86-port](https://github.com/2TimesMeta/basalt-sm86-port) (MIT), whose number converters and Q8 prompt
+  product for RTX 30 cards are adapted here.
+- **Basalt-Ada:** [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) (MIT), Basalt for RTX 40 cards, whose ZHA attention is ported here.
+  The idea to use ZHA ([arXiv 2610.42112](https://arxiv.org/abs/2610.42112)) came from CrownedSilverFox's index for Inkling 2 in
+  PolyStrata ([#336](https://github.com/simplexai-labs/PolyStrata/pull/336)).
 - **Code:** [Strata](https://github.com/Niko1221/Strata) (MIT), where Basalt started; [Infernix](https://github.com/Wallawalla47/Infernix)
   (Ian Ranson and contributors, Apache-2.0), whose kernels are adapted; [ggml and llama.cpp](https://github.com/ggml-org/llama.cpp)
   (MIT); and [NInfer](https://github.com/Neroued/ninfer) (Neroued and contributors, Apache-2.0), whose FP8, int8 and expert
