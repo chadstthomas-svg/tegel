@@ -125,3 +125,23 @@ def test_what_it_is_for_is_asked_before_the_yes(drafts, tmp_path, monkeypatch, c
     assert said[-2:] == ["Tune it now? [y/N]", "Start it now? [Y/n]"] and "Drafting: the drafter" in shown
     assert "So it is off for stories" in shown and "Downloads 3 MB and makes files of" in shown
     assert json.loads((tmp_path / "basalt_config.json").read_text())["models"][0]["mtp"] == "models/d.basalt"
+
+
+@posix
+def test_a_model_with_short_chats_only_is_asked_for_once(pc, monkeypatch, capsys):
+    from serve.tests.test_setup import table
+    entry = table.load()[0]
+    monkeypatch.setattr(table, "fit", lambda *a, fit=table.fit, **k: {**fit(*a, **k), **({} if k.get("context") else {
+        "fit": table.SHORT, "verdict": "short", "context": 24576, "wanted": 131072, "slower": None})})
+    said = []
+
+    def answer(question, answers=iter(["2", "", "2", "y", "", "", "", "", "n"])):
+        said.append(question)
+        return next(answers)
+    monkeypatch.setattr(setup_cli, "ask", answer)
+    setup_cli.run(pc)
+    shown = " ".join(capsys.readouterr().out.split())
+    assert shown.index("Another model from Hugging Face") < shown.index("Not recommended on this PC") < shown.index(entry["name"])
+    assert "a chat of 128K tokens does not fit, 24K does" in shown and "only with chats of up to 24K tokens" in shown
+    assert said.count("Set it up all the same? [y/N]") == 2 and pc.view()["state"] == "ready"
+    assert json.loads(pc.config.read_text())["models"][0]["max-context"] == 24576

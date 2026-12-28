@@ -14,6 +14,7 @@
 .choice label { display: grid; grid-template-columns: 18px 1fr; gap: 4px 12px; padding: 14px 16px; cursor: pointer; }
 .choice .row + .row { border-top: 1px solid var(--line-soft); }
 .choice .row:has(> label:hover), .choice .row:has(> label > :checked) { background: var(--surface); }
+.choice .head { padding: 18px 16px 8px; border-top: 1px solid var(--line); color: var(--fg-3); font-size: var(--fs-meta); font-weight: 600; }
 .choice .off label { cursor: default; }
 .choice .off .t { opacity: .5; }
 .choice .more { padding: 0 16px 16px 46px; font-size: var(--fs-body); }

@@ -17,7 +17,7 @@ STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "confirm
 OWN = "Set the values yourself"
 LINK = {"title": "Another model from Hugging Face", "text": "A link to a repository with GGUF files or to one of its files, or its name as owner/repository",
         "button": "Look at it"}
-HERE, NOT_HERE, NO = "On this PC", "Does not fit this PC", "Does not fit: "     # the packs in the folder; the models that cannot be chosen
+HERE, SHORT, NOT_HERE, NO = "On this PC", "Not recommended on this PC", "Does not fit this PC", "Does not fit: "     # the headings of the models
 USES = {"code": "Coding", "chat": "Chat", "stories": "Writing stories", "mix": "A mix"}
 GOES_ON = "What is downloaded stays: the download goes on where it was, also when Tegel or the PC was closed."
 
@@ -126,7 +126,16 @@ def basis(context: int) -> str:
     return f"VRAM and RAM are those for a chat of up to {tokens(context)} tokens."
 
 
+def short(name: str, f: dict) -> str:
+    """What to know before a model is taken that runs only with shorter chats."""
+    return (f"{name} runs on this PC only with chats of up to {tokens(f['context'])} tokens. The instructions and tools of a coding agent alone can fill "
+            f"much of that. Setup sets this limit.")
+
+
 def verdict(f: dict) -> str:
+    if f["verdict"] == "short":
+        return (f"Not recommended: a chat of {tokens(f['wanted'])} tokens does not fit, {tokens(f['context'])} does"
+                + (f". {verdict({**f, 'verdict': f['slower']})}" if f["slower"] else ""))
     over, chat = memory(f["over"]), f"for a chat of {tokens(f['context'])} tokens"
     cards = ("the card's" if len(f["cards"]) == 1 else "the cards'") + f" {sum(f['cards'])} GB"
     return {

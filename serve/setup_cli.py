@@ -18,7 +18,7 @@ from pathlib import Path
 from serve import ROOT, doctor, setup_text as words
 from serve.util.console import RESET, color_on, palette
 
-FITS = {"good": "ok", "slow": "warn", "no": "warn"}     # the colour of a verdict
+FITS = {"good": "ok", "slow": "warn", "short": "warn", "no": "warn"}     # the colour of a verdict
 BAR = 24
 
 
@@ -124,16 +124,23 @@ def item(i: int, *parts: str | tuple[str, str]) -> None:
 
 def choose_model(view: dict) -> dict | None:
     """The chosen size of a model; None: it comes from a link."""
-    can, cannot = ([m for m in view["models"] if bool(m["size"]) is runs] for runs in (True, False))
+    can, short, cannot = ([m for m in view["models"] if (m["fit"] if m["fit"] in ("short", "no") else "") == how] for how in ("", "short", "no"))
     here = sum(m["installed"] for m in can)
+
+    def model(i: int, m: dict) -> None:
+        item(i, (m["name"], "label"), ("  " + m["about"], "secondary"))
+        say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n", indent=5)
     head(view["heading"])
     say((view["basis"], "secondary"), "\n")
     for i, m in enumerate(can, 1):
         if here and i in (1, here + 1):
             say((view["names"]["here"] if i == 1 else "To download", "label"), "\n")
-        item(i, (m["name"], "label"), ("  " + m["about"], "secondary"))
-        say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n", indent=5)
+        model(i, m)
     item(len(can) + 1, (view["link"]["title"], "label"))
+    if short:
+        head(view["names"]["short"], "label")
+        for i, m in enumerate(short, len(can) + 2):
+            model(i, m)
     if cannot:
         head(view["names"]["not_here"], "label")
         for m in cannot:
@@ -141,11 +148,11 @@ def choose_model(view: dict) -> dict | None:
     for left in view["leftovers"]:
         say("\n", ("Note: ", "warn"), left)
     print()
-    found = next((i for i, m in enumerate(can) if m["id"] == view["found"]), 0)
-    chosen = number("Model", len(can) + 1, found)
-    if chosen == len(can):
+    rows = [*can, None, *short]                                 # None: the link
+    chosen = rows[number("Model", len(rows), next((i for i, m in enumerate(rows) if m and m["id"] == view["found"]), 0))]
+    if chosen is None:
         return None
-    return can[chosen]["sizes"][0] if can[chosen]["installed"] else choose_size(can[chosen])
+    return chosen["sizes"][0] if chosen["installed"] else choose_size(chosen)
 
 
 def choose_size(m: dict) -> dict:
@@ -167,6 +174,11 @@ def choose_size(m: dict) -> dict:
     if len(can) == 1:
         return can[0]
     return can[number("Size", len(can), next(i for i, s in enumerate(can) if s["id"] == m["size"]))]
+
+
+def taken(text: str) -> bool:
+    say("\n" + text)
+    return yes("Set it up all the same?", False)
 
 
 def agreed(text: str) -> bool:
@@ -226,6 +238,8 @@ def get_model(setup, view: dict) -> dict:
                     if link := ask("Link:"):
                         setup.look(link)
                         looked = True
+                elif m["ask"] and not taken(m["ask"]):
+                    pass
                 elif m["installed"] or m["estimate"] or m["drafter"] or agreed(m["download_text"]):     # else the yes is asked for later
                     print()
                     setup.begin(m["id"])

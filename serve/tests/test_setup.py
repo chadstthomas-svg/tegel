@@ -110,10 +110,23 @@ def test_what_fits_and_what_does_not():
     assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
     assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
     assert fit("inkling2/IQ4_NL", report(R3070))[2] == "Slower: a chat of this length leaves no room for experts on the card, so the CPU computes them"
-    assert [fit("inkling2/IQ4_NL", report(*c))[0] for c in ((R3070, R2070), (G1660,))] == [table.GOOD, table.NO]
-    assert fit("qwen38-27b/UD-IQ3_XXS", report(R3070))[0] == table.NO
+    assert [fit("inkling2/IQ4_NL", report(*c))[0] for c in ((R3070, R2070), (G1660,))] == [table.GOOD, table.SHORT]
     assert fit("muse/GSQ-RCO-IQ3_S", report(R3070, free=6)) == (table.NO, "", f"Does not fit: needs 15 GB RAM {chat}, 6.0 GB are free")
     assert fit("qwen4/UD-IQ4_XS", report(R3070), 70 * 10**9, 40 * 10**9) == (table.NO, "", "Does not fit: needs 70 GB of disk, 40 GB are free")
+
+
+def test_a_model_that_runs_only_with_short_chats_is_offered_and_not_recommended():
+    big, pc = by_id("qwen38-27b/UD-IQ3_XXS"), report(R3070)
+    f = table.fit(big, pc)
+    assert f["fit"] == table.SHORT and table.preselected([(big, f)]) == (big, False)
+    assert table.SHORTEST <= f["context"] < f["wanted"] == table.CONTEXT and f["context"] % table.STEP == 0
+    assert table.fit(big, pc, context=f["context"])["fit"] != table.NO == table.fit(big, pc, context=f["context"] + table.STEP)["fit"]
+    said = words.verdict(f)
+    assert said.startswith(f"Not recommended: a chat of 128K tokens does not fit, {f['context'] >> 10}K does. Slower: ") and "run from RAM" in said
+    presets = table.presets(big, pc)
+    assert [p["id"] for p in presets] == ["recommended", "roomy"] and {p["settings"]["max-context"] for p in presets} == {f["context"]}
+    assert presets[0]["title"] == "The longest chat that fits" and "vram-reserve-mib" not in presets[1]["settings"]
+    assert table.fit(by_id("qwen38-27b/UD-Q3_K_XL"), report(G1660))["fit"] == table.NO                     # not even a short one
 
 
 def test_ram_in_use_is_named():

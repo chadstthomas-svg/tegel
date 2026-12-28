@@ -114,7 +114,7 @@ The rows of 3 and 15 GiB are from c8273170e. A slower SSD makes the lower rows s
 | "RAM holds ... of the ... GiB of experts" | the line says how much more free RAM would hold all, or end the reads from the SSD |
 | "... GiB come from the SSD for every prompt or turn ..." | less RAM in use elsewhere, a smaller `--max-context`; `--ram-reserve-mib` (default 2048) sets what stays free |
 | "this file system reads the pack through the page cache only" | the pack on a local drive with a file system that allows direct reads |
-| another program needs the RAM | `--resident-budget-gib N`: at most N GiB of experts are page-locked; `--mmap-experts`: none. The page cache holds others while RAM is free |
+| another program needs the RAM | `--ram-reserve-mib N`: N MiB stay free. Qwen4-35B-A3B and Flash-Next also have `--resident-budget-gib N`: at most N GiB of experts are page-locked, and `--mmap-experts`: none. The page cache holds others while RAM is free |
 | "RAM has no room for experts beside the reserve" | close programs first: every prompt would read all experts from the SSD |
 | "page-locking more was refused" | nothing where RAM has room: the experts are read through the page cache, a little slower |
 | the desktop stutters while a model is loaded | `--vram-reserve-mib 700`: 300 MiB stay free without it, 700 on Windows and WSL2 |

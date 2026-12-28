@@ -4,6 +4,7 @@ PC, and the settings each choice stands for. Pure functions over the table and t
 An entry is one size of a model with everything it shares with the others; `model` in it is the id of the model."""
 from __future__ import annotations
 
+import bisect
 import functools
 import re
 import tomllib
@@ -14,7 +15,9 @@ from serve import ROOT
 PATH = ROOT / "data" / "setup-models.toml"
 GIB, MIB = 1 << 30, 1 << 20
 FAMILIES = {"6.0", "6.1", "7.5", "8.0", "8.6"}      # doctor's `arch` of the cards Tegel has kernels for
-GOOD, SLOW, NO = "good", "slow", "no"       # how a size fits this PC; `slow` runs, with a part of it outside the memory it should lie in
+# How a size fits this PC. `slow` runs, with a part of it outside the memory it should lie in; `short` runs only with shorter chats than
+# CONTEXT, which is offered and never recommended.
+GOOD, SLOW, SHORT, NO = "good", "slow", "short", "no"
 DRIVER = 600 * MIB                          # of each card, taken by the driver and a desktop
 PROGRAM = 4 * GIB                           # free RAM beside what a model holds: 2 GiB the program takes, 2 it leaves free (--ram-reserve-mib)
 PINNED = 1 + 1 / 36                         # the driver's list of page-locked RAM (pin_tracking_bytes)
@@ -22,6 +25,7 @@ MAPPED = 1 / 512                            # the card's table of it (pin_mappin
 BARE = 0.02                                 # a card that holds less of the experts than this holds none that matter
 CONTEXT, LONGER = 128 << 10, 256 << 10      # the tokens a chat can have: what every choice is judged by and offers, and the longer choice
 CONTEXT_MIN = 2048                          # what a person can type
+SHORTEST, STEP = 8 << 10, 4 << 10           # the shortest longest chat that is offered at all, and the steps in which it is looked for
 RESIDENT = 20480                            # tokens of a history in RAM that stay on the card (KV streaming's smallest window)
 CLASS = 4                                   # bits: no file above this class is recommended
 
@@ -58,11 +62,11 @@ def bits(quant: str) -> int:
 def preselected(sizes: list[tuple[dict, dict]]) -> tuple[dict | None, bool]:
     """The size to preselect and whether to recommend it, of (entry, what fit() says) from the smallest to the largest. Recommended is a
     4-bit file, the smallest of them, else one of the next class below that fits. Larger files write slower and are the person's own
-    choice. Where nothing can be recommended: the smallest that runs."""
+    choice. Where nothing can be recommended: the smallest that runs, with long chats if one does."""
     good = [m for m, f in sizes if f["fit"] == GOOD]
     if small := [m for m in good if bits(m["quant"]) <= CLASS]:
         return max(small, key=lambda m: bits(m["quant"])), True         # the first of the highest class
-    return next(iter(good), None) or next((m for m, f in sizes if f["fit"] == SLOW), None), False
+    return next(iter(good), None) or next((m for how in (SLOW, SHORT) for m, f in sizes if f["fit"] == how), None), False
 
 
 def runs(model: dict, report: dict) -> bool:
@@ -128,10 +132,25 @@ def placed(model: dict, cards: list[dict], context: int, spare: int = 0) -> tupl
 
 
 def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None = None, context: int = 0, keep: int = 0) -> dict:
+    """fits() of the recommended context, or of `context`. Where the recommended one does not fit, but a shorter one does: that of the longest
+    that does, as SHORT, with the `wanted` context and with what is `slower` at it (a verdict, or None)."""
+    def at(tokens):
+        return fits(model, report, disk_needed, disk_free, tokens, keep)
+    out = at(context or context_of(model))
+    if context or out["verdict"] not in ("vram", "ram"):
+        return out
+    steps = range(SHORTEST, out["context"], STEP)
+    fitting = bisect.bisect_left(steps, True, key=lambda n: at(n)["fit"] == NO)
+    if not fitting:
+        return out
+    f = at(steps[fitting - 1])
+    return {**f, "fit": SHORT, "verdict": "short", "wanted": out["context"], "slower": f["verdict"] if f["fit"] == SLOW else None}
+
+
+def fits(model: dict, report: dict, disk_needed: int, disk_free: int | None, context: int, keep: int) -> dict:
     """What the size takes on this PC with `context` tokens (else the recommended ones), in bytes, and how that fits: {"fit", "verdict",
     "vram", "ram", "over", ...}. `over` is what lies outside the memory it should lie in, `hosted` what the CPU has a part in.
     `disk_needed`: bytes still to be written, `keep`: bytes of each card to be left free. Too little RAM for the experts is never a no: the others are read from the SSD."""
-    context = context or context_of(model)
     cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
     room = sum(map(free_vram, cards)) - keep * len(cards)
     out = {"disk": disk_needed, "disk_free": disk_free, "ram_free": ram_free, "over": 0, "vram_free": room, "context": context,
@@ -169,16 +188,17 @@ def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None =
 
 def presets(model: dict, report: dict) -> list[dict]:
     """The choices of the settings step, the recommended first: {"id", "title", "settings"} and the numbers its text needs."""
-    cards, context = cards_for(model, report), context_of(model)
+    cards, first = cards_for(model, report), fit(model, report)
+    context = first["context"]
     base = {"gpu": ",".join(str(c["index"]) for c in cards)}
     if len(cards) > 1:
         base["gpu-mode"] = model["two-cards"]
     base["max-context"] = context
-    out = [{"id": "recommended", "title": "Recommended", "settings": base, "fit": fit(model, report)}]
-    if model.get("context", 0) >= LONGER and ((longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"])
+    out = [{"id": "recommended", "title": "The longest chat that fits" if first["fit"] == SHORT else "Recommended", "settings": base, "fit": first}]
+    if first["fit"] != SHORT and model.get("context", 0) >= LONGER and ((longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"])
                                                        or longer["verdict"] == "bare"):
         out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": LONGER}, "fit": longer})
-    roomy = fit(model, report, keep=GIB)
+    roomy = fit(model, report, context=context, keep=GIB)
     spare = roomy["fit"] != NO                              # else only the pause frees memory
     out.append({"id": "roomy", "title": "Leave room for other programs", "spare": spare, "fit": roomy if spare else out[0]["fit"],
                 "settings": {**base, **({"vram-reserve-mib": 1024} if spare else {}), "idle-unload": 600}})

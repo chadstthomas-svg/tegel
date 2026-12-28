@@ -34,15 +34,16 @@
   // a list to choose one from: the row's radio button, its title, what stands at the right, what stands below, and `more`,
   // shown while the row is chosen. A row with `off` cannot be chosen.
   function choice(name, rows, first) {
-    if (!rows.some(r => r.id === ticked[name] && !r.off)) ticked[name] = first || rows.find(r => !r.off).id;
+    if (!rows.some(r => r.id === ticked[name] && !r.off)) ticked[name] = first || rows.find(r => r.id && !r.off).id;
     const all = rows.map(r => {
+      if (r.head) return { head: el("div", { className: "head", textContent: r.head }) };
       const input = el("input", { type: "radio", name, value: r.id, checked: r.id === ticked[name], disabled: !!r.off, onchange: () => { ticked[name] = r.id; mark(); } });
       const more = r.more ? el("div", { className: "more" }, ...r.more) : null;
       return { r, more, row: el("div", { className: r.off ? "row off" : "row" }, el("label", {}, input, el("span", { className: "t" }, el("span", {}, el("b", { textContent: r.title }), r.tag ? el("i", { className: "tag", textContent: r.tag }) : null), r.side), el("span", { className: "s" }, ...r.below)), more) };
     });
     const mark = () => all.forEach(({ r, more }) => { if (more) more.hidden = r.id !== ticked[name]; });
     mark();
-    return el("div", { className: "choice", role: "radiogroup" }, ...all.map(x => x.row));
+    return el("div", { className: "choice", role: "radiogroup" }, ...all.map(x => x.head || x.row));
   }
   const LINK = "link";
   const need = x => el("p", {}, x.takes ? x.takes + ". " : null, el("span", { className: x.fit === "good" ? "fits" : "but", textContent: x.verdict }));
@@ -59,10 +60,21 @@
       const link = el("input", { type: "text", className: "link", value: typed, spellcheck: false, ariaLabel: v.link.text, oninput: () => { typed = link.value; } });
       const look = () => post("look", { link: link.value });
       link.onkeydown = e => { if (e.key === "Enter") look(); };
-      const rows = can.map(m => ({ id: m.id, title: m.name, tag: m.installed ? v.names.here : "", below: [...lines([m.about]), el("div", { className: "brief" }, el("b", { textContent: m.title }), need(m))],
-        more: m.installed ? [bar(button("Use this model", () => post("begin", { model: m.id })))] : [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
-          sizes(m), bar(button("Set this model up", () => post("begin", { model: ticked["size " + m.id] })))] }));
+      // the button that sets a size up; a size that runs only with short chats says so first
+      const take = (m, text, size) => {
+        const box = el("div", { className: "box", hidden: true }), begin = () => post("begin", { model: size().id });
+        return [bar(button(text, () => {
+          if (!size().ask) return begin();
+          box.replaceChildren(...lines([size().ask]), bar(button("Set it up all the same", begin), button("Choose another", () => { box.hidden = true; }, true)));
+          box.hidden = false;
+        })), box];
+      };
+      const row = m => ({ id: m.id, title: m.name, tag: m.installed ? v.names.here : "", below: [...lines([m.about]), el("div", { className: "brief" }, el("b", { textContent: m.title }), need(m))],
+        more: m.installed ? take(m, "Use this model", () => m.sizes[0]) : [el("p", {}, el("a", { href: m.page, target: "_blank", rel: "noreferrer", textContent: m.page.replace("https://", "") }), " \u00b7 " + m.licence_text),
+          sizes(m), ...take(m, "Set this model up", () => m.sizes.find(s => s.id === ticked["size " + m.id]))] });
+      const rows = can.filter(m => m.fit !== "short").map(row), short = can.filter(m => m.fit === "short").map(row);
       rows.push({ id: LINK, title: v.link.title, below: [], more: [...lines([v.link.text]), link, bar(button(v.link.button, look))] });
+      if (short.length) rows.push({ head: v.names.short }, ...short);
       return [pc(v), ...lines([v.basis]), choice("model", rows),
         cannot.length ? el("details", { open: !can.length }, el("summary", { textContent: v.names.not_here }), ...cannot.map(m => el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title + ": " + m.why))) : null,
         ...lines(v.leftovers, "note")];

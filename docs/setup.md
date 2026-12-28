@@ -39,7 +39,8 @@ next smaller class that fits. A larger file is never recommended, but it stays i
 of its experts fit in VRAM, so it writes slower.
 
 Setup recommends a smaller file before a shorter context: the instructions and tools of a coding agent alone can fill much of 32K.
-If no file of a model fits with 128K, setup says what is missing. A shorter context can then be set only [by hand](install.md#by-hand).
+If a file fits only with a shorter one, of 8K at least, it stands under "Not recommended on this PC" with the longest chat that does fit. It can be
+chosen; setup then asks once and sets that limit.
 
 ## What a size takes
 
@@ -54,6 +55,7 @@ The numbers are calculated from the sizes of the model's parts, for a chat of 12
   RTX 3070 wrote 15 tok/s with `max-context` 131,072 and 24 to 25 with 65,536 (measured: 128 tokens after a new prompt of 8,297, two starts each,
   commit 84850e978).
 - **Slower: ... run from RAM:** a model without experts does not fit in VRAM, and a part of its layers is computed from RAM.
+- **Not recommended: ... does not fit, ... does:** the file runs only with chats of up to the second length, and the numbers are for that one.
 - **Does not fit:** even that is not enough, and the size cannot be chosen. About 0.6 GB of each card count as taken by the driver and a desktop.
 
 Qwen4-35B-A3B also has an n-gram table that stays in the file: 11 GB in the two smaller sizes, 20 GB in the others. A token waits for its
