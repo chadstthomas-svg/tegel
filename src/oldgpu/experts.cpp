@@ -538,9 +538,13 @@ std::vector<std::vector<RoutedExperts::Group>> RoutedExperts::share(int layer, s
     const std::ptrdiff_t in_ram = end - missed.begin();
     std::ptrdiff_t at = 0;
     for (size_t i = 0; i < sides_.size() && at < in_ram; ++i) {
-        std::ptrdiff_t n = share_[i].to_card(layer, static_cast<int>(std::ssize(missed) - at), 0.0);
-        if (n == 0 && quick(i) && heat_.place_for(layer, missed[static_cast<size_t>(at)].expert, {layer}, sides_[i]->helper() ? core::ExpertHeat::Card::Second : core::ExpertHeat::Card::First) != core::ExpertHeat::kNone) n = 1;
+        const std::ptrdiff_t left = std::ssize(missed) - at;
+        std::ptrdiff_t n = share_[i].to_card(layer, static_cast<int>(left), 0.0);
+        const bool look = n == left && in_ram == std::ssize(missed) && share_[i].again(layer, static_cast<int>(left), 0.0);
+        if (look) --n;
+        if (n == 0 && !look && quick(i) && heat_.place_for(layer, missed[static_cast<size_t>(at)].expert, {layer}, sides_[i]->helper() ? core::ExpertHeat::Card::Second : core::ExpertHeat::Card::First) != core::ExpertHeat::kNone) n = 1;
         for (n = std::min(n, in_ram - at); n > 0; --n) of[i].push_back(std::move(missed[static_cast<size_t>(at++)]));
+        if (look) break;   // the last one is the CPU's
     }
     missed.erase(missed.begin(), missed.begin() + at);
     return of;

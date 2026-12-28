@@ -139,6 +139,15 @@ VRAM?
 ### 3 CPU and link share a token's misses
 For each layer of a written token, the CPU computes some missing experts and the link brings the others, so that both end together. It times itself.
 Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtime. Same bits.
+- **A way back:** the CPU is timed only when it computes. A layer whose misses all go to the card gives it one again after 8 windows or more
+  (`again()`, the rule of `HostShare`), so that a busy spell cannot keep it out. In the host test it has its part back within 300 windows of a spell in
+  which it was 8 times as slow; a CPU that stays so slow costs a layer under 0.6 %.
+- **Measured** (1152eab10 against 383574e71): Qwen4, RTX 3070, replies of 1,000 tokens after a prompt of 45, the CPU kept busy for 4 s at the start of
+  one: no speed gained. That reply 71.6 against 70.9 tok/s, the three after it 91.2, 91.9, 92.2 against 90.9, 91.3, 92.2; one start a side, a second pair
+  was disturbed by other work. The layers' misses vary, and one with many had the CPU timed again without this rule too. The rule is there for the
+  layer that never has many.
+- **Tried:** one slow sample counts as twice the usual at most, in place of four times (6dc77c437, two starts a side). The missed experts then leave a
+  busy CPU later: the reply with the busy spell was written 3.3 % slower, those after it as before.
 
 ### 4 Read ahead over the link
 - **What:** while a layer's attention or recurrence runs, the link already brings the experts it will most likely use.

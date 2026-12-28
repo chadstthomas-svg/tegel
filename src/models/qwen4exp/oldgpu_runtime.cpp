@@ -1144,6 +1144,9 @@ void OldGpuQwen4Runtime::report_stages(const char* phase, int64_t tokens) {
                       static_cast<long long>(tokens), line.c_str(), total / static_cast<double>(tokens));
     if (history_.on())
         basalt::log::info("basalt generate", "attention history, %s: %.1f blocks a token from RAM", phase, static_cast<double>(history_.fetched()) / static_cast<double>(tokens));
+    if (const auto [layers, windows] = share_.left_out(); layers > 0)
+        basalt::log::info("basalt generate", "experts missed, %s: the CPU gets none in %d of %lld layers, for up to %lld windows", phase, layers, static_cast<long long>(hi_ - lo_),
+                          static_cast<long long>(windows));
     report_host(phase);
 }
 
@@ -3796,7 +3799,8 @@ bool OldGpuQwen4Runtime::send_misses(int64_t li, const std::vector<int32_t>& ids
         else late.emplace_back(flights_.rest_us(*f), e);
     }
     share_.missed(li, static_cast<int>(experts.size()), m + guessed, flights_.sent_for(li), guessed);
-    const int n = std::min({share_.to_card(li, m, link_busy_us(li), held), ExpertFlights::kMost - 2 * MissShare::kMostAhead, static_cast<int>(misses.size())});
+    int n = std::min({share_.to_card(li, m, link_busy_us(li), held), ExpertFlights::kMost - 2 * MissShare::kMostAhead, static_cast<int>(misses.size())});
+    if (n == m && share_.again(li, m, link_busy_us(li), held)) --n;
     std::partial_sort(misses.begin(), misses.begin() + n, misses.end(), [&](int32_t a, int32_t b) {
         const double x = heat_.heat(li, a), y = heat_.heat(li, b);
         return x != y ? x > y : a < b;
