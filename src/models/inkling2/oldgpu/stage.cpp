@@ -11,6 +11,7 @@
 #include "oldgpu/fit.hpp"
 #include "oldgpu/growing_kv.hpp"
 #include "oldgpu/routing.hpp"
+#include "oldgpu/rows.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -250,6 +251,7 @@ Stage::ChunkRows Stage::rows_at(const Geometry& g, uint8_t* at, int rows) {
     basalt::oldgpu::ChunkBuffers part(at);
     for (float*& r : c.rows) part(r, R * E);
     part(c.ffn_in, R * E), part(c.ffn_out, R * E), part(c.logit, R * static_cast<size_t>(g.n_expert)), part(c.weights, R * k), part(c.pairs, R * k * E);
+    part(c.off, (R * k + 3) / 4 * 4);
     c.bytes = part.bytes();
     return c;
 }
@@ -262,7 +264,7 @@ uint64_t Stage::chunk_bytes(const Geometry& g, int rows) { return rows_at(g, nul
 
 void Stage::use_rows(const ChunkRows& c) {
     std::copy(std::begin(c.rows), std::end(c.rows), std::begin(rows_));
-    ffn_in_ = c.ffn_in, ffn_out_ = c.ffn_out, logit_ = c.logit, weights_ = c.weights, pairs_ = c.pairs;
+    ffn_in_ = c.ffn_in, ffn_out_ = c.ffn_out, logit_ = c.logit, weights_ = c.weights, pairs_ = c.pairs, off_ = c.off;
     chunk_rows_ = c.n;
 }
 
@@ -562,7 +564,10 @@ bool Stage::moe(const Layer& w, const Visit& v, int rows, bool prompt, bool core
     c.layer = v.layer - s_.first, c.rows = rows, c.prompt = prompt, c.rounded = cores;
     c.ids = ids_h_, c.x = ffn_in_, c.host_x = x_h_, c.out = pairs_, c.host_out = pairs_h_, c.off = off_h_;
     if (!experts_.run(c, err)) return false;
-    basalt::oldgpu::combine_pairs(pairs_, pairs_h_, off_h_, weights_, rows, g_.n_used, g_.n_embd, ffn_out_, stream_);
+    // every block of the sum asks where its row's pairs are: for many rows that is asked on the card, where no block waits for the link
+    const bool many = rows > kFewRows;
+    if (many) basalt::oldgpu::fetch(off_h_, off_, (static_cast<size_t>(rows) * g_.n_used + 3) / 4 * 4, stream_);
+    basalt::oldgpu::combine_pairs(pairs_, pairs_h_, many ? off_ : off_h_, weights_, rows, g_.n_used, g_.n_embd, ffn_out_, stream_);
     conv_rows({ffn_out_, w.ffn_conv, slots_[static_cast<size_t>(v.slot)].ffn_conv, false, cur()}, rows, g_.n_embd, stream_);
     return true;
 }
@@ -618,6 +623,7 @@ bool Stage::forward(int rows, int64_t pos0, const Rows& how, std::string& err) t
     for (int i = from; i < to_visit; ++i) {
         const Visit& v = g_.visits[static_cast<size_t>(i)];
         const Layer& w = layers_[static_cast<size_t>(v.layer)];
+        if (how.prompt && !stop_.go_on(stream_, err)) return false;
         // a layer runs a second time in this forward
         if (i > from && v.pass > g_.visits[static_cast<size_t>(i) - 1].pass && !experts_.settle(err)) return false;
         t.enter(g_, v);

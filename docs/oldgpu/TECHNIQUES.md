@@ -54,6 +54,7 @@ The last two are dense: they have no experts.
 | [27 Ask for several cache cells before the first is used](#27-ask-for-several-cache-cells-before-the-first-is-used) | yes | yes | tried | yes | yes | yes | tried (i) |
 | [28 A block keeps its weights while many rows pass](#28-a-block-keeps-its-weights-while-many-rows-pass) | (j) | (j) | (j) | (j) | yes | (j) | (j) |
 | [29 Fixed places in a RAM too small for all experts](#29-fixed-places-in-a-ram-too-small-for-all-experts) | yes | yes | (k) | (k) | (k) | - | - |
+| [35 Small tables on the card, not in host memory](#35-small-tables-on-the-card-not-in-host-memory) | yes | yes | yes | yes | yes | - | - |
 
 - (a) Not in chunks of over 2,048 rows on one card: see the limits of 2.
 - (b) Windows of up to 64 rows. From 8 or 9 rows the CPU was too slow on the two machines measured, and the window crosses the link whole.
@@ -208,7 +209,8 @@ Code: `src/oldgpu/miss_share.hpp`, used by `RoutedExperts` and by Qwen4's runtim
 
 - **Where:** `kChunk` and `kLongChunk` in each `model.hpp`. NemoChonk, Qwen4 and Flash-Next read up to 8,192 rows (on two cards from 2,048 on), 27B and Muse 512, or
   2,048 with MLPs in RAM. Nemotron and Inkling stop at 4,096.
-- **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes.
+- **Output:** same bits by rule: the arithmetic follows the feed's length, never the chunk. Test it with two chunk sizes. A kernel that
+  computes neighbouring rows together names their number in `Conversation::block_rows()`, and chunks are multiples of it.
 - **Not done:** the sizes are constants, but for Qwen4's and Flash-Next's. No flag sets them (`--prefill` has no effect here), and `tegel tune` does not try others.
 
 ### 7 Expert swaps and a start profile
@@ -337,8 +339,10 @@ tokens, -0.0023 +- 0.0012 at 32,000, -0.0019 +- 0.0027 at 60,000; two codes hidd
 60,000 tokens are found by both. Two things about the depth figures: their level (0.06 at 16,000) comes from one text
 that is many chats in a row, so only the paired difference says something; and the FP32 reference has the new code's
 order of the softmax stages, which may be why one rounding is nearer to it than two halves were. The kernel serves
-every model of this runtime with 256-wide heads, Flash-Next as well as Qwen4: the figures here are Qwen4's, and
-Flash-Next's long prompts change with it and have their own check.
+every model of this runtime with 256-wide heads, and the runtime says which form a model takes
+(`shape::attention_rounds_once`): the figures here are Qwen4's, which rounds once. Flash-Next keeps the two halves: with
+one rounding its KLD held (upper bound +0.0004 over eight reads) but its best token did not at 32,000 tokens (-0.67
+points, lower bound -1.11 over 597 rows, against a limit of -0.3).
 
 ### 15 One read of the weights for a few rows
 - **What:** two to four rows of a draft window, or a short turn, are multiplied in one pass over the weights.
@@ -479,6 +483,28 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
   at 6,000, same bits; the drafter's layers (4 query heads a key head) get slower, 0.563 to 0.623 ms, and must keep the old loop. In
   a model run there a prompt was read 2 to 3 % faster, no more than two runs can differ by: not merged (see "Tried, no gain").
 - **How to find it** on a card without counters: time the kernel alone with the reads moved, bits frozen by a hash of the old kernel's outputs.
+- **Addresses and the bias table, Inkling 2 (855325e68):** the same kernel computed every cell's address as a 64-bit product, ten instructions on
+  sm_61, which has no 32-bit multiplier, and its relative bias read 16 table values from the card's memory for every row and key, each lane of a
+  warp another row of the table. A tile's cells now lie a stride apart from its first, a key is read four values at a time, and the table's rows
+  for a tile's distances are staged in shared memory. From the SASS: about 4,600 to 2,200 instructions a thread and tile of 32 keys, of which 830
+  are the multiply-adds. Kernel alone, 512 rows, GTX 1080: a window layer 8.6-10.0 to 4.6 ms, a full layer over 8,000 keys 40.0 to 29.5 ms, over
+  32,000 keys 145 to 113 ms; RTX 3070 3.3-3.7 to 2.0, 16.8-18.9 to 13.3 and 61.4 to 50.8 ms. Same bits over FP16 and int8 cells, both frozen
+  in `inkling2_oldgpu_parity`.
+
+### 35 Small tables on the card, not in host memory
+- **What:** the tables a product's kernels index with (row numbers, bounds, expert pointers, flags) are written by the host for every launch.
+  Read where they lie, in page-locked host memory, every block that asks for an entry waits for the link. A kernel copies the launch's tables to
+  the card first, and the products read the copy. A plain copy would queue behind the experts on their way up; the kernel runs in its place in
+  the stream.
+- **When:** every launch of a long chunk's rounded expert products; Inkling's sum of a row's pairs.
+- **Where:** `oldgpu::fetch` in `src/oldgpu/rows.cu`, `tables_card_` in `src/oldgpu/row_experts.cpp` (Inkling 2, NemoChonk, Nemotron),
+  `off_` in Inkling's `Stage::moe`. Qwen4 and Flash-Next have had it as `fetch_table` in their runtime.
+- **Measured,** GTX 1080 (PCIe 3.0 x8): rounding 2,560 rows of 2,304 values by row numbers takes 0.130 ms with the numbers on the card and
+  1.36 ms with them in host memory; the sum of 4,096 rows' pairs 5.0 against 5.5 ms. On an RTX 2070 SUPER with an idle link the same rounding
+  takes 0.088 against 0.113 ms. Inkling 2 Mini with this and 27's change above: a cold prompt of 8,190 tokens 24.6 to 15.4 s on the GTX 1080,
+  same logits. Not measured by itself in a model run, and not yet timed for NemoChonk and Nemotron.
+- **How to find it:** in a kernel trace a small kernel whose time does not fit its bytes (here 873 us to round a few thousand rows, about 20 GB/s
+  on a card with 320). Time it alone with its index arrays in host memory and on the card.
 
 ### 28 A block keeps its weights while many rows pass
 - **What:** a small FP32 product that a chunk repeats for every row (Inkling's controllers: 2,304 outputs of rank 64, four of them a looped
@@ -517,8 +543,29 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 
 ### 21 Park chats in RAM
 - **What:** another chat comes, and the first one's K/V and state wait in RAM. Its next turn reads only the new text.
-- **Where:** the model implements `cells()` and `copy_cells()`; the server does the rest. Same bits as a chat that stayed.
-- **Gap, 27B and Muse:** neither has the two calls. A second chat then costs a full new read of the first.
+- **Where:** the model implements `cells()`, `copy_cells()` and `move_cells()`; the server does the rest. Same bits as a chat that stayed.
+- **The copy** (`src/oldgpu/cell_copies.*`, Tegel's own): most of the time goes into pages the kernel gives out and clears one by one on
+  one thread, not into the link. Four threads fill the RAM from page-locked pieces of 4 MiB while the card sends the next ones, every card at once.
+- **Checkpoints are handed over, not copied:** a parked chat takes the page-locked blocks its checkpoints already lie in (upstream 1b190d5af and
+  2c3e59a12, slow4cyl; here with the disk tier on too, and for models without batch slots). Inkling, GTX 1080, chats of 7K tokens with 244 MiB a
+  checkpoint, ABBA: going back to a chat takes 53 to 387 ms less, of 528 to 924. The next long prompt may take up to 0.9 % longer, because its
+  checkpoints find no page-locked block free.
+- **What comes back stays:** the RAM copy of a chat that returned is kept while there is room, and its next park copies only its new tokens.
+- **How many:** eight chats share half of the RAM that is left after the load. One log of two days, in which several agents
+  shared one slot, is the hard case: 717 of 752 requests went to another chat than the one before. The last chat alone in RAM would have served
+  45 % of them, three 86 %, five 96 %. Who stays in one chat pays nothing: a chat is copied to RAM only when another one wants the card.
+- **The start is stored once:** chats of one client begin with the same system prompt and tools. The first one parked makes a start of the cells
+  below its root checkpoint; the buffers of the others have it as their head, and nobody writes it (`ConversationStart`). The last used one stays
+  when no chat has it. A start holds a copy of the running state, so one is made only where the cells below the root take more than that: from about
+  7,400 tokens for Inkling, 3,100 for Qwen4, 1,600 for NemoChonk (fp16 K/V, calculated). Where two system prompts part early (a date, a folder), the second one's checkpoint is taken there, so the third chat gains
+  first. Replaying that log (calculated): text read again, in % of all, falls from 116 to 54 for NemoChonk with 6.6 GB for parked chats,
+  and from 93 to 38 for Qwen4 with fp16 K/V and 17 GB. Tegel's own.
+- **A start ends where the kernels' blocks do:** a chat that begins from a start must get the bits of one read from its first token.
+  Qwen4's and Flash-Next's long prompts are computed in blocks of neighbouring rows (the recurrence 16 on FP16 tensor cores, the attention 8
+  on every card), counted from where a read begins, so their prompts may be divided only at multiples of 16. The runtime says so
+  (`Conversation::block_rows()`, from the kernels' own constants), and the server ends a start there: at most 15 tokens are read again.
+  The other models' kernels give a row the same bits wherever a prompt is divided, which their kernel tests check.
+- **Gap:** a chat read back from disk has its cells to itself, and so has one that read the same words on its own.
 
 ## Drafting
 

@@ -152,6 +152,13 @@ if(_qwen4exp_cuobjdump)
     core kernels kernels_tile window_gemm fp8_tma mmq
     prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
     model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
+  set(_qwen4exp_stack_least 0)
+  # TEGEL-BEGIN: the last two hold no kernel here (oldgpu_kept.cmake); the limit stays what it was with all of Basalt's kernels
+  if(BASALT_TEGEL_OLDGPU)
+    list(REMOVE_ITEM _qwen4exp_kernel_archives model_qwen4exp_prefill model_qwen4exp_moe_fused)
+    set(_qwen4exp_stack_least 1248)
+  endif()
+  # TEGEL-END
   set(_qwen4exp_stack_inputs)
   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
     list(APPEND _qwen4exp_stack_inputs "$<TARGET_FILE:${_archive}>")
@@ -161,7 +168,7 @@ if(_qwen4exp_cuobjdump)
   set(_qwen4exp_stack_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_kernel_stack.cmake")
   add_custom_command(OUTPUT "${_qwen4exp_stack_header}"
     COMMAND "${CMAKE_COMMAND}" "-DCUOBJDUMP=${_qwen4exp_cuobjdump}"
-      "-DINPUTS=${_qwen4exp_stack_inputs}" "-DOUTPUT=${_qwen4exp_stack_header}" -P "${_qwen4exp_stack_script}"
+      "-DINPUTS=${_qwen4exp_stack_inputs}" "-DOUTPUT=${_qwen4exp_stack_header}" "-DLEAST=${_qwen4exp_stack_least}" -P "${_qwen4exp_stack_script}"
     DEPENDS ${_qwen4exp_kernel_archives} "${_qwen4exp_stack_script}" "${_qwen4exp_cuobjdump}"
     COMMENT "Measuring qwen4exp kernel stack sizes"
     VERBATIM)

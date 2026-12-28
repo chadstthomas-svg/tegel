@@ -7,6 +7,7 @@
 #include "basalt/platform/mapped_file.hpp"
 #include "model/conversation_session.hpp"
 #include "models/nemotronh/oldgpu/stage.hpp"
+#include "oldgpu/cell_copies.hpp"
 #include "oldgpu/second_stage.hpp"
 
 #include <algorithm>
@@ -42,6 +43,9 @@ private:
     bool reset() override;
     int feed_rows() const override { return chunk_; }
     void reading(int64_t tokens) override { how_ = tokens > Stage::kFewRows ? Stage::Rows::long_prompt : Stage::Rows::prompt; }
+    void stop_when(std::function<bool()> stop) override {
+        for (Stage* s : stages_) s->stop_when(stop);
+    }
     bool feed(const int32_t* tokens, int n, bool prompt) override;
     bool settle() override { return !second_ || second_->settle(err_); }
     bool logits(int row, std::vector<float>& out) override;
@@ -53,6 +57,7 @@ private:
     void restored(int64_t position) override { pos_ = position, decoded_ = 0; }
     std::vector<model::ConversationCells> cells(int64_t positions) const override;
     bool copy_cells(int device, void* to, const void* from, size_t bytes, bool to_host) override;
+    bool move_cells(std::span<const model::CellPiece> pieces, bool to_host) override { return cell_copies_.run(pieces, to_host); }
     model::ModelSession::ExpertCounts expert_counts() const override;
     std::vector<model::ModelSession::CardExperts> card_experts() const override;
     std::vector<model::ModelSession::CardKv> card_kv() const override;
@@ -76,6 +81,7 @@ private:
     int last_rows_ = 0;
     int decoded_ = 0;                    ///< rows of the last feed, if it decoded them
     Stage::Rows how_ = Stage::Rows::prompt;   ///< the rows of the prompt being read
+    basalt::oldgpu::CellCopies cell_copies_;   // conversations on their way to RAM and back
     std::string err_;
 };
 
