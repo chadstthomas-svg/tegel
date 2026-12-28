@@ -50,6 +50,7 @@ if(BASALT_TEGEL_OLDGPU)
   add_library(model_qwen4exp_oldgpu_ext STATIC src/models/qwen4exp/backend_ext_kernels.cu
     src/models/qwen4exp/backend_ext_gemm.cu
     src/models/qwen4exp/backend_ext_bf16_cores.cu
+    src/models/qwen4exp/backend_ext_wide_gemm.cu
     src/models/qwen4exp/backend_ext_gdn_chunk.cu
     src/models/qwen4exp/backend_ext_hc_chunk.cu
     src/models/qwen4exp/backend_ext_prompt.cpp
@@ -304,6 +305,13 @@ if(BUILD_TESTING)
     list(APPEND BASALT_BACKEND_EXTRA_LINK_TARGETS qwen4exp_backend_ext_gpu_test)
     basalt_gpu_test(MUST_RUN NAME qwen4exp_backend_ext_gpu_test COMMAND qwen4exp_backend_ext_gpu_test)
     set_tests_properties(qwen4exp_backend_ext_gpu_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    # the wide FP16 / BF16 product of cards from sm_80 on against CPU sums, with its card time (--time: that alone)
+    add_executable(qwen4exp_backend_ext_wide_gemm_test tests/models/qwen4exp/backend_ext_wide_gemm_test.cpp)
+    target_include_directories(qwen4exp_backend_ext_wide_gemm_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+    target_link_libraries(qwen4exp_backend_ext_wide_gemm_test PRIVATE warnings model_qwen4exp_oldgpu_ext tegel_oldgpu)
+    set_target_properties(qwen4exp_backend_ext_wide_gemm_test PROPERTIES TEGEL_KEEP_PROFILE_ARCHS TRUE CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+    basalt_gpu_test(NAME qwen4exp_backend_ext_wide_gemm_test COMMAND qwen4exp_backend_ext_wide_gemm_test)
+    set_tests_properties(qwen4exp_backend_ext_wide_gemm_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     add_executable(qwen4exp_oldgpu_expert_flights_test tests/models/qwen4exp/oldgpu_expert_flights_test.cpp)
     target_include_directories(qwen4exp_oldgpu_expert_flights_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
     target_link_libraries(qwen4exp_oldgpu_expert_flights_test PRIVATE warnings ${_gpu_runtime_target})
