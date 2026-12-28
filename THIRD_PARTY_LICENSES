@@ -723,6 +723,8 @@ from its sm_86 branch; each file names it.
 From v0.11.0-ampere.3 (commit 4aaccf2ab): the wide FP16 / BF16 product of
 src/models/qwen4exp/backend_ext_wide_gemm.cu follows the layout of the thin tensor-core product in its
 src/models/qwen4exp/prefill/gemm.cu and is written new; the file names it.
+A prompt chunk's index appends side by side (src/models/qwen4exp/backend_ext_qsa_select.cu) take the idea of its
+native_qsa_indexer_append_batch (src/models/qwen4exp/kernels/native_qsa_indexer.cu) and are written new.
 ================================================================================
 Basalt-Ada ZHA attention (https://github.com/KurrynDev13/Basalt-Ada), commit c9a6803ac
 The ZHA hierarchical attention API, host validation and CUDA kernels in
