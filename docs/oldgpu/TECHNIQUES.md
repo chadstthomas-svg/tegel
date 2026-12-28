@@ -331,6 +331,16 @@ Code: `src/oldgpu/attend_cores.*` (27B); the other models have kernels of their 
 - **What:** the card finds the highest logits. The host copies and searches these, not the whole vocabulary.
 - **Where:** `src/oldgpu/top_logits.*`; the model implements `likeliest()` and `shortlist()`.
 - **Measured:** Qwen4 on a GTX 1080, sampled: 34.5 to 39.1 tok/s, with a faster routing step in the same change (b585fd4a2). Same picks.
+- **Why the host draws:** a draw on the card would save next to nothing. The next token needs the host anyway: its embedding and n-gram rows
+  lie in RAM, and the grammar and the lookup drafts read it. RTX 3070, Qwen4's 248,320 tokens, us from the logits to the token (medians):
+
+  | Greedy, found on the card | Sampled with top-k 20 | Of it the host's draw | Sampled from all logits |
+  |---:|---:|---:|---:|
+  | 16 | 43 | 2 | 250 |
+
+  With a one-token window of 11 ms, all of a sampled pick is 0.4 %, so a draw on the card could save less than that. It has no setting.
+- **Grammars and tool calls:** the server draws without the mask and checks the token. Only a refused token is drawn again, from all logits with the
+  mask (1.2 ms): 38 times in 126,307 windows of our test logs. A mask on the card, or a longer list, is not worth its code.
 - **Nemotron** has it since b8df38217. On one card it alone changes little: RTX 3070 600 tokens at 98.6 to 100.0 tok/s, GTX 1080 58.2 to 58.4.
 
 ### 18 Routes written straight to host memory
