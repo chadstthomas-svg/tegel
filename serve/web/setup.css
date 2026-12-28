@@ -10,6 +10,7 @@
 .stages .now { color: var(--fg); font-weight: 650; }
 .pc { margin-bottom: 28px; padding-left: 14px; border-left: 1px solid var(--line); }
 .choice { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.wiz p + .choice { margin-top: 16px; }
 .choice label { display: grid; grid-template-columns: 18px 1fr; gap: 4px 12px; padding: 14px 16px; cursor: pointer; }
 .choice .row + .row { border-top: 1px solid var(--line-soft); }
 .choice .row:has(> label:hover), .choice .row:has(> label > :checked) { background: var(--surface); }

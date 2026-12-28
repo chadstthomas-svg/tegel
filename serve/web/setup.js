@@ -74,7 +74,8 @@
     },
     use(v) {
       const m = v.chosen, tick = el("input", { type: "checkbox" }), text = el("p");
-      const say = () => { text.textContent = v.drafter.downloads[+tick.checked]; };
+      const go = button("", () => post("answer", { use: ticked.use, drafts: tick.checked }));
+      const say = () => { text.textContent = v.drafter.downloads[+tick.checked]; go.textContent = text.textContent ? "Start the download" : "Go on"; };
       const list = choice("use", v.uses.map(u => ({ id: u.id, title: u.title, below: lines(u.text ? [u.text] : []) })), v.uses[v.uses.length - 1].id);
       const advise = () => { tick.checked = v.uses.find(u => u.id === ticked.use).drafts; say(); };
       list.addEventListener("change", advise);
@@ -82,7 +83,7 @@
       advise();
       return [el("p", {}, el("b", { textContent: m.name }), " \u00b7 " + m.title), ...lines([v.drafter.text]), list,
         el("label", { className: "tick" }, tick, el("span", { textContent: v.drafter.title })), text,
-        bar(button("Go on", () => post("answer", { use: ticked.use, drafts: tick.checked })), button("Choose another model", () => post("back"), true))];
+        bar(go, button("Choose another model", () => post("back"), true))];
     },
     settings(v) {
       const own = v.presets.find(p => p.details), inputs = {};

@@ -8,9 +8,10 @@ import subprocess
 from pathlib import PurePath
 
 GB = 1e9
-HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "confirm": "Ready to download", "download": "Getting the model", "convert": "Getting the model",
-            "verify": "Getting the model", "look": "Looking at Hugging Face", "inspect": "Getting the model", "use": "What is it for?", "settings": "How should it run?",
-            "ready": "Tegel is set up", "start": "Starting Tegel", "running": "Tegel is running", "failed": "That did not work"}
+HEADINGS = {"check": "Checking this PC", "choose": "Which model?", "look": "Looking at Hugging Face", "inspect": "Getting the model",
+            "confirm": "Ready to download", "use": "What is it for?", "download": "Getting the model", "convert": "Getting the model",
+            "verify": "Getting the model", "settings": "How should it run?", "ready": "Tegel is set up", "start": "Starting Tegel",
+            "running": "Tegel is running", "failed": "That did not work"}
 STAGES = {"This PC": ("check",), "Model": ("choose", "look", "inspect", "confirm", "use", "download", "convert", "verify"), "Settings": ("settings",),
           "Start": ("ready", "start", "running")}
 OWN = "Set the values yourself"
@@ -24,7 +25,7 @@ GOES_ON = "What is downloaded stays: the download goes on where it was, also whe
 
 
 def gb(n: float) -> str:
-    return f"{n / 1e6:.0f} MB" if n < GB else f"{n / GB:.1f} GB" if n < 10 * GB else f"{n / GB:.0f} GB"
+    return f"{n / 1e3:.0f} KB" if n < 1e6 else f"{n / 1e6:.0f} MB" if n < GB else f"{n / GB:.1f} GB" if n < 10 * GB else f"{n / GB:.0f} GB"
 
 
 def duration(s: float) -> str:
@@ -106,9 +107,9 @@ def uses(gains: dict | None) -> list[dict]:
 def preset(p: dict) -> str:
     """What a choice of settings does; `p` is one of setup_models.presets."""
     if p["id"] == "roomy":
-        return (f"Also up to {tokens(p['settings']['max-context'])} tokens. " + ("Keeps 1 GB of each card free and u" if p["spare"] else "U")
+        return (f"Also up to {tokens(p['settings']['max-context'])} tokens. " + (f"Keeps 1 GB of {'the' if len(p['fit']['cards']) == 1 else 'each'} card free and u" if p["spare"] else "U")
                 + "nloads the model after 10 minutes without a question")
-    text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'])}"
+    text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'])}" + (", with the chat in RAM" if p["fit"]["history"] else "")
     return text + ("" if p["fit"]["fit"] == "good" else f". {verdict(p['fit'])}")
 
 
@@ -117,7 +118,8 @@ def basis(context: int) -> str:
 
 
 def verdict(f: dict) -> str:
-    over, chat, cards = memory(f["over"]), f"for a chat of {tokens(f['context'])} tokens", ("the card's" if len(f["cards"]) == 1 else "the cards'") + f" {sum(f['cards'])} GB"
+    over, chat = memory(f["over"]), f"for a chat of {tokens(f['context'])} tokens"
+    cards = ("the card's" if len(f["cards"]) == 1 else "the cards'") + f" {sum(f['cards'])} GB"
     return {
         "fits": "Should fit" if "total" in f else "Fits",
         "together": f"May not fit: {memory(f.get('free', 0))} are free",
@@ -170,8 +172,8 @@ def leftover(path: str, size: int) -> str:
     return f"An earlier conversion left an unfinished file of {gb(size)}: {path}. If no conversion is running, you can delete it."
 
 
-def delete(pack: str, models_dir: str) -> str:
-    return f"{pack} is ready.\nTegel does not need the downloaded files in {models_dir} any more:"
+def delete(models_dir: str) -> str:
+    return f"The downloaded files are converted and compared. Tegel does not need them in {models_dir} any more:"
 
 
 def config_exists(config: str, another: str) -> dict:

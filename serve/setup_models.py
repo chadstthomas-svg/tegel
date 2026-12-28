@@ -151,7 +151,7 @@ def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None =
     else:
         outside = max(0, need - room)                       # a dense model's MLPs that run from RAM
     fixed = history * PINNED + held["table"] + PROGRAM
-    out |= {"vram": need, "ram": outside * PINNED + fixed}
+    out |= {"vram": need, "ram": outside * PINNED + fixed, "history": history}
     short = out["ram"] - ram_free
     if need - held["mlp"] > room:
         return answer(NO, "vram", vram=need - held["mlp"])

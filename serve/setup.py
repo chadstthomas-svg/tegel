@@ -294,7 +294,7 @@ class Setup:
             out["hint"] = words.GOES_ON
         if state == SETTINGS:
             out["can_delete"] = [f"{p.relative_to(self.models_dir).as_posix()} ({words.gb(p.stat().st_size)})" for p in self._deletable()]
-            out["delete_text"] = words.delete(self.model["pack"], str(self.models_dir))
+            out["delete_text"] = words.delete(str(self.models_dir))
             out["presets"] = [{"id": p["id"], "title": p["title"], "text": words.preset(p)} for p in table.presets(self.model, self.report)]
             out["presets"].append({"id": OWN, "title": words.OWN, "text": "",
                                    "details": table.details(self.model, self._cards(), self._settings(OWN))})
@@ -642,7 +642,8 @@ class Setup:
     def _size(self, model: dict, fit: dict, installed: bool) -> dict:
         row = {"id": model["id"], "name": model["name"], "quant": model["quant"], "title": words.size_title(model["quant"], model["source"]["repo"]),
                "fit": fit["fit"], "takes": words.takes(fit), "verdict": words.verdict(fit), "installed": installed,
-               "estimate": bool(model.get("estimate")), "drafter": "drafter" in model, "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
+               "estimate": bool(model.get("estimate")), "drafter": "drafter" in model,
+               "download_bytes": self._to_download(model), "pack_bytes": model["pack-bytes"]}
         return {**row, "size": words.size(row), "download_text": words.download(row, str(self.models_dir))}
 
     def _download_text(self, drafts: bool) -> str:

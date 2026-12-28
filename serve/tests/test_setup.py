@@ -172,7 +172,8 @@ def test_the_choices_of_the_settings():
     small = {**by_id("qwen4/UD-IQ4_XS"), "context": 32768}                                                 # the model's own limit
     assert [p["settings"]["max-context"] for p in table.presets(small, report(R3070))] == [32768, 32768]
     texts = [words.preset(p) for p in table.presets(by_id("qwen4/UD-IQ4_XS"), report(R3070))]
-    assert texts[0] == "A chat can have up to 128K tokens. 5.3 GB VRAM, 19 GB RAM" and "Keeps 1 GB of each card free" in texts[2]
+    assert texts[0] == "A chat can have up to 128K tokens. 5.3 GB VRAM, 19 GB RAM" and "Keeps 1 GB of the card free" in texts[2]
+    assert texts[1] == "A chat can have up to 256K tokens. 3.4 GB VRAM, 22 GB RAM, with the chat in RAM"
 
 
 def test_what_the_drafter_is_recommended_for():
