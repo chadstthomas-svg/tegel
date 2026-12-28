@@ -187,10 +187,10 @@ To turn it off again, take `conversation-cache-disk-mib` out of the settings fil
 Setup names each file by its version on Hugging Face and its checksum. When the list moves to a newer version, the pack you have stays as it is,
 is shown first under its own name with "On this PC", and works as before. Setup neither replaces nor deletes it. The newer one gets a name of its own.
 
-On 28 December 2026 Unsloth replaced eleven sizes of Qwen4-35B-A3B with files made by "Unsloth Dynamic v3.5". Of the four sizes that setup
-offers this changed two. UD-Q6_K is the new file, `...-UD-Q6_K-v3.5.basalt`, with the same tensor types and the same size as before. UD-IQ1_S stays
-the file from before: in 20 of the new one's 40 layers the experts' gate rows are in another type than their up rows, which Tegel does not read
-on cards before RTX 40. UD-IQ4_XS and Q8_0 are the same files as before.
+On 28 December 2026 Unsloth replaced eleven sizes of Qwen4-35B-A3B with files made by "Unsloth Dynamic v3.5". Of the five sizes that setup
+offers this changed three. UD-IQ3_XXS is the new file; setup did not offer the one before. UD-Q6_K is the new file, `...-UD-Q6_K-v3.5.basalt`, with the same tensor types and the same size as before. UD-IQ1_S stays
+the file from before: in 20 of the new one's 40 layers the experts' gate rows are in another type than their up rows. Tegel reads that now, but how
+accurate the new file is has not been measured. UD-IQ4_XS and Q8_0 are the same files as before.
 
 ## Another model from Hugging Face
 
