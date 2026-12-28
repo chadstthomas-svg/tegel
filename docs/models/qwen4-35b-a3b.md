@@ -238,11 +238,11 @@ short answer 1.141 and 1.171, the story 0.984 and 0.992, the second story 0.996 
 1.114 and 1.184, code 1.322 and 1.369, the short answer 1.110 and 1.142, the story 0.994 and 0.994, the second story 0.996
 and 0.991. All 30 texts of each are those of
 plain decode. A resting drafter still costs the experts whose place it took (147 of 3,657 on the second card) and the drafts
-that test the text again, up to 2 % in these runs. Two more runs of the same kind had an earlier state of this policy,
-which judged a drafting phase by its last rounds and so kept drafting on a story more often. With lookup on, as a server has it by default, lookup with the
-drafter against lookup alone: advice 1.048 and 1.152, code 1.358 and 1.453, the story 0.984 and 0.998, the second story
-0.996 and 0.993. On the RTX 3070 alone, against plain: advice 1.193 and 1.241, code 1.461 and 1.505, the story 0.994 and
-1.071, the second story 1.042 and 0.974. On a GTX 1080, by the command
+that test the text again, up to 2 % in these runs. With lookup on, as a server has it by default, lookup with the drafter
+against lookup alone on the two cards: advice 1.136 and 1.197, code 1.367 and 1.452, the short answer 1.128 and 1.212, the
+story 0.983 and 0.978, the second story 1.003 and 0.992, the same texts again. On the RTX 3070 alone an earlier state of this
+policy ran, which judged a drafting phase by its last rounds and so kept drafting on a story more often: advice 1.193 and
+1.241, code 1.461 and 1.505, the story 0.994 and 1.071, the second story 1.042 and 0.974. On a GTX 1080, by the command
 line with one prompt of each kind and 128 tokens, code writes 19 % faster and the story 5 % slower: a reply that short is
 mostly the policy's first drafts. So the drafter is for code and for answers that follow their sources, and it stays a flag.
 
