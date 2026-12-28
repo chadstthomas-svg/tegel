@@ -166,6 +166,7 @@ public:
 
     int max_window() const override { return c_.window_rows(); }
     int max_lookup_window() const override { return c_.lookup_rows(); }
+    bool lookup_held() const override { return c_.lookup_held(); }
     bool copy_drafts() const override { return c_.window_rows() > 1; }
 
     Result draft_begin(int32_t anchor, int64_t pos, int n) override {

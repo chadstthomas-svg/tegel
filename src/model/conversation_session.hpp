@@ -98,6 +98,8 @@ public:
     /// The same for a feed() whose tokens are copies of the conversation, which need no drafter: at least window_rows(). A runtime
     /// whose further rows cost little takes more of them, and the server weighs each window's length by the times it measures.
     virtual int lookup_rows() const { return window_rows(); }
+    /// The windows above window_rows() are read as a prompt is: the server offers them only to a copy that has held.
+    virtual bool lookup_held() const { return false; }
     /// Drops the tokens from `position` on, all of them of the last decoded feed() but not its first.
     virtual bool keep(int64_t position) { return position == this->position(); }
     /// Whether draft() has a drafter behind it.
