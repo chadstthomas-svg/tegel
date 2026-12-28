@@ -830,7 +830,7 @@ __global__ void route_rows_kernel(RouteRowsArgs a) {
     const float* const l = a.logits + static_cast<int64_t>(row) * a.n_expert;
     float v[REG];
     double e[REG];
-    bool host = false;   // the row is left to the host
+    bool host = lane == a.lone_lane;   // the row is left to the host: a lane's own word until the warp asks all of them
     float most = -INFINITY;
 #pragma unroll
     for (int i = 0; i < REG; ++i) {
@@ -911,6 +911,16 @@ __global__ void route_rows_kernel(RouteRowsArgs a) {
         s = fmax(s, 0x1p-14);
         w = static_cast<float>(static_cast<double>(w) / s);
     }
+    // `host` is the whole warp's word from here on.  The row's logits go with the routes, while there is room.
+    if (host && a.spill.count != nullptr) {
+        int slot = lane == 0 ? atomicAdd(a.spill.count, 1) : 0;
+        slot = warp_from(slot, 0);
+        if (slot < a.spill.rows) {
+            if (lane == 0) a.spill.row[slot] = row;
+#pragma unroll
+            for (int i = 0; i < REG; ++i) a.spill.logits[static_cast<int64_t>(slot) * a.n_expert + lane + i * 32] = v[i];
+        }
+    }
     if (lane >= k) return;
     a.ids[static_cast<int64_t>(row) * k + lane] = host && lane == 0 ? kRouteOnHost : id;
     a.weights[static_cast<int64_t>(row) * k + lane] = w;
@@ -920,6 +930,7 @@ Result route_rows_op(backend::Device&, const RouteRowsArgs& args) {
     if (args.rows == 0) return {};
     if (args.rows < 0 || args.n_expert <= 0 || args.top_k <= 0 || args.top_k > args.n_expert) return err("route_rows: invalid geometry");
     if (args.logits == nullptr || args.ids == nullptr || args.weights == nullptr) return err("route_rows: null argument");
+    if (args.spill.count != nullptr && (args.spill.row == nullptr || args.spill.logits == nullptr || args.spill.rows < 0)) return err("route_rows: invalid spill");
     if ((args.n_expert != 32 * 8 && args.n_expert != 32 * kRouteLane) || args.top_k > kRouteTop)
         return backend::not_implemented("qwen4exp extension: route_rows: 256 or 512 experts, others are routed on the host");
     const auto stream = static_cast<cudaStream_t>(args.stream.handle);
