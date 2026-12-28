@@ -128,6 +128,39 @@ static void windows() {
     check(s->decode_kept(nullptr, &kept, 1).ok() && c.position() == 4, "the refused proposals are dropped");
 }
 
+/// Three tokens of 40, 35 and 25 %.
+class Loaded final : public Counting {
+public:
+    int64_t vocab() const override { return 3; }
+    bool logits(int, std::vector<float>& out) override { return out = {std::log(0.40f), std::log(0.35f), std::log(0.25f)}, true; }
+};
+
+/// A pick the grammar or a bias refuses says nothing about the pick that takes its place: what is left keeps its shares.
+static void redraws() {
+    Loaded c;
+    const auto s = make_conversation_session(c, "none");
+    basalt::kernels::SamplerParams p;
+    p.top_k = 0;
+    const int32_t fed = 0;
+    int32_t pick = -1, again = -1;
+    DecodeRequest d;
+    d.tokens = &fed, d.n_tokens = 1, d.next_token = &pick, d.sampling = &p;
+    const uint32_t mask = 0b110;
+    const float ban[3] = {-INFINITY, 0.0f, 0.0f};
+    int refused = 0, second[2] = {};
+    for (p.counter = 0; p.counter < 20000; ++p.counter) {
+        s->running_restored(0, nullptr);
+        if (!s->decode_window(d).ok()) return check(false, "a row to refuse");
+        if (pick != 0) continue;
+        ++refused;
+        for (const bool masked : {true, false}) {
+            check(s->resample_row(0, masked ? &mask : nullptr, masked ? nullptr : ban, again).ok() && again > 0, "the refused token does not come again");
+            second[masked] += again == 1;
+        }
+    }
+    for (const int n : second) check(std::abs((double) n / refused - 0.35 / 0.60) < 0.03, "the tokens left keep their shares");
+}
+
 /// A setting the session cannot draw with is named before the window, and the next request draws.
 static void refusals() {
     Counting c;
@@ -595,6 +628,7 @@ int main() {
     r.stop = [&] { return fed > 0; };
     check(s->prefill_chunk(r).ok() && fed == 3 && c.coming_.empty(), "a read that is stopped has no tokens to come");
     windows();
+    redraws();
     parking();
     checkpoints();
 #if defined(__linux__)
