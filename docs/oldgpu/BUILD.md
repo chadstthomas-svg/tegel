@@ -340,8 +340,8 @@ uv sync --group test && .venv/bin/python -m pytest -q
   GDN/QSA/hyper-connection kernels and TMA attention paths refuse at runtime with a clear message. The
   models of the README's table do not use them on old cards: they run on the old-GPU runtimes.
 - Of the models with a runtime of Tegel's (Qwen4, Mistral 5, Inkling 2, Muse Glimmer) only the files of Basalt's that this runtime
-  uses are compiled, and of the shared kernels only those some program part uses (`cmake/oldgpu_kept.cmake`). Tests of nothing but
-  left-out files are not part of `all` and show as disabled in ctest.
+  uses are compiled, and of the shared kernels only those some program part uses (`cmake/oldgpu_kept.cmake`). Programs that
+  test nothing but left-out files are not defined, nor are their tests.
 - `region_copy.cu` chooses smaller launch batches rather than a device-buffer descriptor: this
   avoids adding stream-ordering / capture lifetime hazards to the checkpoint copy path; ~290
   regions still take only 2 launches.

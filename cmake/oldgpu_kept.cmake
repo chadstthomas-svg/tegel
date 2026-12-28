@@ -107,7 +107,8 @@ set(TEGEL_TEST_FILES
   "prefill_mmq_kq_test|src/models/qwen4exp/kernels/native_qsa_indexer.cu"
   "prefill_mmq_kq_test|src/models/qwen4exp/kernels/router_top10.cu")
 
-# Tests of nothing but files that are left out. A new one of Basalt's stops `all` at its link: add its name.
+# Test programs of nothing but files that are left out: not defined here, nor their tests. A new one of Basalt's stops `all` at its
+# link: add its name.
 set(TEGEL_TESTS_LEFT_OUT
   bf16_gemv_parity conversation_snapshot_test cvec_parity dec_commit_parity dec_gdn_parity dec_moe_parity
   dec_moe_peer_tile_parity decode_cluster_parity dense_tc_parity dequant_bf16_test dequant_f16_parity dm_table_put_parity
@@ -162,6 +163,46 @@ if(CMAKE_SCRIPT_MODE_FILE)   # cmake/check_kept_kernels.cmake, which reads the l
   return()
 endif()
 
+# The commands that define a program, for the names of TEGEL_TESTS_LEFT_OUT without effect; every other call goes on to CMake as
+# it is (each argument in brackets, so that a list in one stays one argument). Basalt's files need no condition around each test.
+foreach(command add_executable target_link_libraries target_include_directories target_compile_definitions target_compile_options
+        set_target_properties)
+  cmake_language(EVAL CODE "
+    function(${command} name)
+      if(name IN_LIST TEGEL_TESTS_LEFT_OUT)
+        return()
+      endif()
+      set(call \"\")
+      math(EXPR last \"\${ARGC} - 1\")
+      foreach(i RANGE \${last})
+        string(APPEND call \" [==[\${ARGV\${i}}]==]\")
+      endforeach()
+      cmake_language(EVAL CODE \"_${command}(\${call})\")
+    endfunction()")
+endforeach()
+# basalt_cpu_test and basalt_gpu_test note the tests they left out in TEGEL_NO_TESTS
+function(set_tests_properties)
+  get_property(absent GLOBAL PROPERTY TEGEL_NO_TESTS)
+  set(call "")
+  set(names TRUE)
+  set(some FALSE)
+  math(EXPR last "${ARGC} - 1")
+  foreach(i RANGE ${last})
+    if("${ARGV${i}}" STREQUAL "PROPERTIES")
+      set(names FALSE)
+    elseif(names)
+      if("${ARGV${i}}" IN_LIST absent)
+        continue()
+      endif()
+      set(some TRUE)
+    endif()
+    string(APPEND call " [==[${ARGV${i}}]==]")
+  endforeach()
+  if(some)
+    cmake_language(EVAL CODE "_set_tests_properties(${call})")
+  endif()
+endfunction()
+
 # Takes the files that are not kept out of every library of `dir`. A library that has none left gets an empty source, so that
 # what links it needs no change. Notes the kernel files that stay, by library, for the check of the program.
 function(_tegel_leave_out dir)
@@ -211,33 +252,29 @@ function(_tegel_keep_only_what_runs)
       endif()
     endif()
   endforeach()
-  foreach(program IN LISTS TEGEL_TESTS_LEFT_OUT)
-    if(TARGET ${program})
-      set_target_properties(${program} PROPERTIES EXCLUDE_FROM_ALL ON)
-      get_property(tests GLOBAL PROPERTY TEGEL_TESTS_OF_${program})
-      if(tests)
-        set_tests_properties(${tests} PROPERTIES DISABLED ON)
-      endif()
-    endif()
-  endforeach()
   get_property(left_out GLOBAL PROPERTY TEGEL_LEFT_OUT)
   list(LENGTH left_out count)
   message(STATUS "tegel: ${count} of Basalt's files left out, which no card of this build runs (cmake/oldgpu_kept.cmake)")
   get_property(kernels GLOBAL PROPERTY TEGEL_KERNEL_FILES)
   file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/kernel_files.txt" CONTENT "${kernels}" @ONLY)
 endfunction()
-cmake_language(DEFER CALL _tegel_keep_only_what_runs)
 
 # the finished program against the list, from the linker's own account of what went in (GNU ld)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  set(_map "${CMAKE_BINARY_DIR}/generated/tegel.map")
-  target_link_options(basalt PRIVATE "-Wl,-Map=${_map}")
-  set(_all_models OFF)
+function(_tegel_check_program)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    return()
+  endif()
+  set(map "${CMAKE_BINARY_DIR}/generated/tegel.map")
+  target_link_options(basalt PRIVATE "-Wl,-Map=${map}")
+  set(all_models OFF)
   if("${BASALT_MODELS}" STREQUAL "${BASALT_BUILTIN_MODELS}")
-    set(_all_models ON)
+    set(all_models ON)
   endif()
   add_custom_command(TARGET basalt POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -DBASALT_TEGEL_OLDGPU=ON "-DMAP=${_map}" "-DLIBRARIES=${CMAKE_BINARY_DIR}/generated/kernel_files.txt"
-            -DALL_MODELS=${_all_models} -P ${CMAKE_CURRENT_LIST_DIR}/check_kept_kernels.cmake
+    COMMAND ${CMAKE_COMMAND} -DBASALT_TEGEL_OLDGPU=ON "-DMAP=${map}" "-DLIBRARIES=${CMAKE_BINARY_DIR}/generated/kernel_files.txt"
+            -DALL_MODELS=${all_models} -P ${CMAKE_SOURCE_DIR}/cmake/check_kept_kernels.cmake
     VERBATIM)
-endif()
+endfunction()
+# at the end of CMakeLists.txt, when every target is there
+cmake_language(DEFER CALL _tegel_keep_only_what_runs)
+cmake_language(DEFER CALL _tegel_check_program)
