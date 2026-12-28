@@ -6124,7 +6124,7 @@ int OldGpuQwen4Runtime::generate() {
         }
         return true;
     };
-    reading(n_prompt);
+    reading(n_prompt, n_prompt > kExactRows);
     coming({prompt.data(), static_cast<size_t>(n_prompt)});
     for (int64_t p0 = 0; p0 < n_prompt;) {
         const int rows = next_rows(n_prompt - p0);
