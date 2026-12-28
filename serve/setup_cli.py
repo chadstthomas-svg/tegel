@@ -129,7 +129,7 @@ def choose_model(view: dict) -> dict | None:
 
     def model(i: int, m: dict) -> None:
         item(i, (m["name"], "label"), ("  " + m["about"], "secondary"))
-        say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n", indent=5)
+        say(f"{m['title']}: {m['takes']}. ", (m["verdict"], FITS[m["fit"]]), "\n" if m not in short[-1:] else "", indent=5)
     head(view["heading"])
     say((view["basis"], "secondary"), "\n")
     for i, m in enumerate(can, 1):
