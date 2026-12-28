@@ -13,6 +13,7 @@ struct CutLayer {
     double experts = 0.0;   ///< bytes it holds as far as there is room; a prompt's chunk has the rest uploaded
     double work = 1.0;      ///< what one pass of the layer costs a card, in the unit of CutCard::speed
     double passes = 1.0;    ///< how often a chunk passes the layer: it computes and uploads that often
+    double grows = 0.0;     ///< bytes that come to lie on its card in the experts' places as a conversation grows: the K/V of the longest one
 };
 struct CutCard {
     double room = 0.0;      ///< bytes for its layers
@@ -20,6 +21,7 @@ struct CutCard {
     double link = 0.0;      ///< bytes a second from the host; 0 where it is not known or nothing is uploaded
     double lent = 0.0;      ///< bytes of its experts' places that a chunk's buffers take: those experts are uploaded like the ones without a place
     bool ahead = true;      ///< its uploads run beside its kernels, the slower of the two sets its time; false: its kernels wait for them, the times add
+    double keeps = 0.0;     ///< bytes it needs beside its layers when all that grows has grown: buffers and the reserve
 };
 
 struct LayerCut {
@@ -87,6 +89,8 @@ inline constexpr double kCutNear = 0.02;
 /// cards room for nearly the share of their experts the most even cut gives them.  Without both speeds it is that one.
 /// `near`: the next cuts up whose time is within this part of the least count as equal to it, and the highest of them is
 /// taken, so that rates which differ a little from start to start give the same cut (the first card keeps the larger part).
+/// Where layers grow (CutLayer::grows), a cut that leaves both cards the room for it goes before one that does not: a card
+/// without that room has to set it aside at the start, and then holds no expert at all.
 inline LayerCut layer_cut(const std::vector<CutLayer>& layers, const CutCard& first, const CutCard& second, int from, int to, double near = 0.0) {
     using Part = CutPart;
     const int n = static_cast<int>(layers.size());
@@ -99,6 +103,19 @@ inline LayerCut layer_cut(const std::vector<CutLayer>& layers, const CutCard& fi
         const Part a = part(0, cut, first), b = part(cut, n, second);
         return Both{std::min(a.share, b.share), std::max(a.computing, b.computing), std::max(a.uploading, b.uploading), std::max(a.time(), b.time())};
     };
+    const auto grown = [&](int a, int b, const CutCard& card) {
+        double room = card.room - card.keeps;
+        for (int l = a; l < b; ++l) room -= layers[static_cast<size_t>(l)].dense + layers[static_cast<size_t>(l)].grows;
+        return room >= 0.0;
+    };
+    // the room on the first card falls with the cut and that on the second grows: the cuts that leave both enough are neighbours
+    if (std::any_of(layers.begin(), layers.end(), [](const CutLayer& l) { return l.grows > 0.0; })) {
+        const auto fits = [&](int cut) { return grown(0, cut, first) && grown(cut, n, second); };
+        int a = from, b = to;
+        while (a < b && !fits(a)) ++a;
+        while (b > a && !fits(b - 1)) --b;
+        if (a < b) from = a, to = b;
+    }
     int best = from;
     for (int cut = from + 1; cut < to; ++cut)
         if (both(cut).share > both(best).share) best = cut;

@@ -304,6 +304,16 @@ if(BUILD_TESTING)
     list(APPEND BASALT_BACKEND_EXTRA_LINK_TARGETS qwen4exp_backend_ext_gpu_test)
     basalt_gpu_test(MUST_RUN NAME qwen4exp_backend_ext_gpu_test COMMAND qwen4exp_backend_ext_gpu_test)
     set_tests_properties(qwen4exp_backend_ext_gpu_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    # a prompt chunk's index appends side by side against the appends in order, bit for bit
+    add_executable(qwen4exp_backend_ext_index_chunk_test tests/models/qwen4exp/backend_ext_index_chunk_test.cpp
+      src/models/qwen4exp/backend_ext_host.cpp src/models/qwen4exp/backend_ext_qsa_host.cpp src/models/qwen4exp/backend_ext.cpp)
+    target_include_directories(qwen4exp_backend_ext_index_chunk_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+    target_link_libraries(qwen4exp_backend_ext_index_chunk_test PRIVATE basalt_backend_common warnings model_qwen4exp_oldgpu_ext tegel_oldgpu)
+    set_target_properties(qwen4exp_backend_ext_index_chunk_test PROPERTIES TEGEL_KEEP_PROFILE_ARCHS TRUE CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+    list(APPEND BASALT_BACKEND_EXTRA_LINK_TARGETS qwen4exp_backend_ext_index_chunk_test)
+    basalt_gpu_test(NAME qwen4exp_backend_ext_index_chunk_test COMMAND qwen4exp_backend_ext_index_chunk_test)
+    set_tests_properties(qwen4exp_backend_ext_index_chunk_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     add_executable(qwen4exp_oldgpu_expert_flights_test tests/models/qwen4exp/oldgpu_expert_flights_test.cpp)
     target_include_directories(qwen4exp_oldgpu_expert_flights_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
     target_link_libraries(qwen4exp_oldgpu_expert_flights_test PRIVATE warnings ${_gpu_runtime_target})
