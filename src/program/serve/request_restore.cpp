@@ -243,8 +243,9 @@ Flow Request::restore() {
     if (!from_disk && parked.tokens > std::max(resume, slot_tokens)) {
         incoming_lent = runtime_.conversations->shares_start_only(parked);
         runtime_.conversations->note_hit(parked.index);
-        incoming.emplace(runtime_.conversations->take(parked.index));
+        incoming.emplace(runtime_.conversations->take(parked));
     }
+    parked.start.reset();   // a request holds a start through its image only
     // RAM below the guard's floor (another program's peak): shed (after the conversation this request
     // continues is taken out of the cache), then let it come back before the request starts; a STOP ends the
     // wait, and the request then ends as cancelled.  A request that only continues the live conversation by a
@@ -376,7 +377,7 @@ Flow Request::restore() {
             if (again.tokens > std::max(resume, slot_tokens)) {
                 incoming_lent = runtime_.conversations->shares_start_only(again);
                 runtime_.conversations->note_hit(again.index);
-                incoming.emplace(runtime_.conversations->take(again.index));
+                incoming.emplace(runtime_.conversations->take(again));
                 in_tokens = again.tokens;
                 in_live = again.live;
             }

@@ -238,8 +238,8 @@ public:
     }
     bool shares_starts() const override { return true; }
     Result save_sharing_cells(std::vector<core::ConversationKv>& kv, int64_t positions, core::ConversationKvReuse& reuse, size_t* reused_bytes,
-                              const std::vector<int32_t>& ids, std::shared_ptr<const core::ConversationStart>& start) override {
-        return save(kv, positions, nullptr, &reuse, reused_bytes, &ids, &start);
+                              const core::ConversationCheckpoint* root, std::shared_ptr<const core::ConversationStart>& start) override {
+        return save(kv, positions, nullptr, &reuse, reused_bytes, root, &start);
     }
     Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override {
         std::vector<ConversationCells> layers;
@@ -359,7 +359,7 @@ private:
     /// The cells below `positions` into `kv`: its buffers from `pool` where that has them, or those of `reuse`, of which only
     /// what was written since the restore is copied. `start`: see save_sharing_cells.
     Result save(std::vector<core::ConversationKv>& kv, int64_t positions, core::ConversationSegmentPool* pool, core::ConversationKvReuse* reuse,
-                size_t* reused_bytes, const std::vector<int32_t>* start_ids, std::shared_ptr<const core::ConversationStart>* start) {
+                size_t* reused_bytes, const core::ConversationCheckpoint* root, std::shared_ptr<const core::ConversationStart>* start) {
         if (reused_bytes != nullptr) *reused_bytes = 0;
         std::vector<ConversationCells> layers;
         if (Result r = settled_cells(positions, layers); !r.ok()) return r;
@@ -370,8 +370,8 @@ private:
         const bool given = start != nullptr && *start;
         if (given && (again || !continues(**start, layers, positions))) {
             if (!again || !begins_with(held, **start)) start->reset();
-        } else if (start != nullptr && !*start && !again && !start_ids->empty() && static_cast<int64_t>(start_ids->size()) <= positions) {
-            *start = new_start(*start_ids, layers, pieces);
+        } else if (start != nullptr && !*start && !again && root != nullptr && static_cast<int64_t>(root->ids.size()) <= positions) {
+            *start = new_start(*root, layers, pieces);
         }
         for (size_t i = 0; i < layers.size(); ++i) {
             core::ConversationKv& to = kv.emplace_back(std::move(layers[i].shape));
@@ -395,17 +395,30 @@ private:
         return c_.move_cells(pieces, true) ? Result{} : no_copy();
     }
 
-    /// A start of the first `ids`: its buffers, of whole rows, and the pieces that fill them.
-    std::shared_ptr<const core::ConversationStart> new_start(const std::vector<int32_t>& ids, const std::vector<ConversationCells>& layers,
+    /// The start that ends at `root`, with the pieces that fill its buffers.
+    std::shared_ptr<const core::ConversationStart> new_start(const core::ConversationCheckpoint& root, const std::vector<ConversationCells>& layers,
                                                              std::vector<CellPiece>& pieces) const {
         const auto s = std::make_shared<core::ConversationStart>();
-        s->ids = ids;
+        s->root = root;
         s->kv.reserve(layers.size());
         for (const ConversationCells& l : layers) {
             const auto buffers = parts_of(s->kv.emplace_back(l.shape));
             for (size_t j = 0; j < buffers.size(); ++j) {
                 buffers[j]->resize_for_overwrite(unchanged_bytes(l, j, s->tokens()));
                 add_pieces(pieces, l, j, *buffers[j], 0);
+            }
+        }
+        const std::vector<ConversationCells> ends = c_.cells(s->tokens());
+        s->tail.reserve(ends.size());
+        for (size_t i = 0; i < ends.size(); ++i) {
+            const auto buffers = parts_of(s->tail.emplace_back(ends[i].shape));
+            for (size_t j = 0; j < buffers.size(); ++j) {
+                const size_t from = parts_of(s->kv[i])[j]->size();
+                buffers[j]->resize_for_overwrite(ends[i].parts[j].bytes - from);
+                (void) buffers[j]->visit(0, buffers[j]->size(), [&](uint8_t* p, size_t n, size_t at) {
+                    pieces.push_back({ends[i].device, ends[i].parts[j].at + from + at, p, n});
+                    return true;
+                });
             }
         }
         return s;

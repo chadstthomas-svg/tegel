@@ -326,11 +326,13 @@ struct ConversationKv {
 
 /// What several conversations begin with alike, a system prompt with its tools, stored once: the cells below the root
 /// checkpoint of the conversation it was made from, in whole rows. The K/V buffers of those that continue it have its buffers
-/// as their heads (ConversationBuffer). Nobody writes it, and it goes with its last holder.
+/// as their heads (ConversationBuffer). Nobody writes it, and it goes with its last holder; the cache holds the last used one
+/// itself, so that a new conversation finds it when no other is left.
 struct ConversationStart {
-    std::vector<int32_t> ids;
-    std::vector<ConversationKv> kv;
-    int64_t tokens() const { return (int64_t) ids.size(); }
+    ConversationCheckpoint root;
+    std::vector<ConversationKv> kv;     // whole rows below the root
+    std::vector<ConversationKv> tail;   // the rows the root ends in, which those that go on from it write
+    int64_t tokens() const { return (int64_t) root.ids.size(); }
     /// What a conversation that shares it need not store.
     size_t cell_bytes() const {
         size_t n = 0;
@@ -338,8 +340,9 @@ struct ConversationStart {
         return n;
     }
     size_t bytes() const {
-        size_t n = ids.capacity() * sizeof(int32_t) + kv.capacity() * sizeof(ConversationKv);
+        size_t n = root.bytes() + (kv.capacity() + tail.capacity()) * sizeof(ConversationKv);
         for (const auto& layer : kv) n += layer.bytes();
+        for (const auto& layer : tail) n += layer.bytes();
         return n;
     }
 };
@@ -445,6 +448,29 @@ struct SavedConversation {
     }
 };
 
+/// A conversation that is `start` and nothing more, as if it had been parked at its root.
+inline SavedConversation conversation_of(const std::shared_ptr<const ConversationStart>& start) {
+    SavedConversation c;
+    c.live = start->root;
+    c.checkpoints.push_back(start->root);
+    c.start = start;
+    const auto join = [&](const ConversationBuffer& head, const ConversationBuffer& tail) {
+        ConversationBuffer b(std::shared_ptr<const ConversationBuffer>(start, &head));
+        b.resize_for_overwrite(head.size() + tail.size());
+        (void) b.visit(head.size(), tail.size(), [&](uint8_t* p, size_t n, size_t at) { return tail.read(p, at - head.size(), n); });
+        return b;
+    };
+    for (size_t i = 0; i < start->kv.size(); ++i) {
+        const ConversationKv &a = start->kv[i], &z = start->tail[i];
+        ConversationKv& to = c.kv.emplace_back();
+        to.format = z.format, to.cells = z.cells, to.heads = z.heads, to.head_dim = z.head_dim, to.page_size = z.page_size;
+        to.pooled_rows = z.pooled_rows, to.idx_dim = z.idx_dim, to.held_from = z.held_from;
+        to.k = join(a.k, z.k), to.v = join(a.v, z.v), to.k_scale = join(a.k_scale, z.k_scale);
+        to.v_scale = join(a.v_scale, z.v_scale), to.pooled = join(a.pooled, z.pooled);
+    }
+    return c;
+}
+
 template<class Token>
 int64_t conversation_prefix(const ConversationCheckpoint& c, const std::vector<Token>& prompt,
                             const std::vector<ConversationImageKey>& images) {
@@ -485,6 +511,7 @@ public:
         size_t index = 0;
         int64_t tokens = 0;
         bool live = false;
+        std::shared_ptr<const ConversationStart> start{};   ///< not an entry's: a start's own root
     };
 
     ConversationCache(size_t budget, size_t slots, bool value_eviction = false)
@@ -522,10 +549,12 @@ public:
     /// The start whose cells the session holds as they were stored: the conversation in it shares that start when it parks.
     const std::shared_ptr<const ConversationStart>& origin() const { return origin_; }
     void set_origin(std::shared_ptr<const ConversationStart> start) {
-        if (start) add_start(start);
+        if (start) add_start(start), last_start_ = start;
         origin_ = std::move(start);
         prune_starts();
     }
+    /// The start kept for the next new conversation goes, unless another one has it.
+    void drop_last_start() { last_start_.reset(); prune_starts(); }
     size_t starts() const { return starts_.size(); }
     size_t starts_bytes() const {
         size_t n = 0;
@@ -652,11 +681,13 @@ public:
             if (e.cvec != cvec) continue;
             auto consider = [&](const ConversationCheckpoint& c, bool live) {
                 const int64_t n = conversation_prefix(c, prompt, images);
-                if (n > best.tokens) best = {i, n, live};
+                if (n > best.tokens) best = {i, n, live, nullptr};
             };
             consider(e.live, true);
             for (const auto& c : e.checkpoints) consider(c, false);
         }
+        for (const auto& s : starts_)
+            if (const int64_t n = cvec ? conversation_prefix(s->root, prompt, images) : 0; n > best.tokens) best = {entries_.size(), n, false, s};
         return best;
     }
 
@@ -719,6 +750,8 @@ public:
         return false;
     }
 
+    /// The conversation best() found; a start stays where it is.
+    SavedConversation take(const Match& m) { return m.start ? conversation_of(m.start) : take(m.index); }
     SavedConversation take(size_t index) {
         SavedConversation out = std::move(entries_.at(index));
         entries_.erase(entries_.begin() + (std::ptrdiff_t) index);
@@ -765,6 +798,7 @@ public:
             if (evict_oldest(true)) continue;
             break;
         }
+        if (accounted_bytes() > budget_ - held - incoming) drop_last_start();
         return accounted_bytes() <= budget_ - held - incoming;   // the start of the conversation in the session may be left
     }
 
@@ -896,6 +930,7 @@ public:
     size_t clear() {
         const size_t freed = bytes();
         origin_.reset();
+        last_start_.reset();
         for (const auto& e : entries_) lock_image(e, false);   // a spilled one lives on in spilled_, unlocked
         if (spill_) for (auto& e : entries_) spilled_.push_back(std::move(e));
         else freed_ += bytes_;
@@ -1059,7 +1094,7 @@ private:
     ConversationSegmentPool segment_pool_;
     ConversationKvReuse reuse_;
     std::vector<std::shared_ptr<const ConversationStart>> starts_;   // those anybody holds, each counted once
-    std::shared_ptr<const ConversationStart> origin_;
+    std::shared_ptr<const ConversationStart> origin_, last_start_;
     const void* reuse_owner_ = nullptr;
 };
 

@@ -39,6 +39,7 @@ namespace basalt::core {
 struct ConversationKv;
 struct ConversationKvReuse;
 struct ConversationStart;
+struct ConversationCheckpoint;
 class ConversationSegmentPool;
 struct ConversationKvSource;
 class ConversationKvRead;
@@ -460,11 +461,11 @@ public:
     virtual bool shares_starts() const { return false; }
     /// save_reusing_cells for a conversation whose first cells are stored once for all that begin with them. `start` given: the
     /// session holds its cells unchanged, and only those after it are copied, with it as the head of each buffer. Null: one is
-    /// made of the first `ids`, unless retained buffers hold them already. Null after the call: `kv` shares nothing.
+    /// made of the cells below `root` (null: none), unless retained buffers hold them already. Null after the call: `kv` shares nothing.
     virtual Result save_sharing_cells(std::vector<core::ConversationKv>& kv, int64_t positions, core::ConversationKvReuse& reuse,
-                                      size_t* reused_bytes, const std::vector<int32_t>& ids,
+                                      size_t* reused_bytes, const core::ConversationCheckpoint* root,
                                       std::shared_ptr<const core::ConversationStart>& start) {
-        (void) ids;
+        (void) root;
         start.reset();
         return save_reusing_cells(kv, positions, reuse, reused_bytes);
     }

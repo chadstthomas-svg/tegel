@@ -354,7 +354,7 @@ void Runtime::shed_if_low() {
                         disk.put(std::move(sc), disk_queue_cap()))
                         ++to_disk;
             });
-        if (conversations->size() == 0) conversations->set_origin(nullptr);
+        if (conversations->size() == 0) conversations->set_origin(nullptr), conversations->drop_last_start();
         const size_t freed = held - std::min(held, conversations->bytes());
         if (freed > 0)
             basalt::log::info("basalt serve", "RAM guard: %zu parked conversations (%zu MiB) leave RAM, %zu of them "

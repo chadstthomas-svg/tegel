@@ -25,11 +25,16 @@ std::vector<SessionRuntime::CardFacts> SessionRuntime::card_facts() {
     return out;
 }
 
-/// The tokens before a conversation's root checkpoint, which others may begin with; empty: none, or one with pictures.
-static std::vector<int32_t> start_ids(const std::vector<ConvCheckpoint>& checks) {
+/// A conversation's root checkpoint, which others may begin with; null: none, or one with pictures.
+static const ConvCheckpoint* root_of(const std::vector<ConvCheckpoint>& checks) {
     for (const ConvCheckpoint& c : checks)
-        if (c.source == ConvCheckpoint::kRoot && c.imgs.empty()) return c.ids;
-    return {};
+        if (c.source == ConvCheckpoint::kRoot && c.imgs.empty() && !c.state_a.empty()) return &c;
+    return nullptr;
+}
+
+/// Whether a conversation that parks may share its start: one slot, so that the cells in the session are those of the last one.
+bool SessionRuntime::shares_starts() {
+    return bs.size() == 1 && cvec_cached && conversations->enabled() && session().shares_starts();
 }
 
 /// The session's conversation as an image: its running state and its positional state by layer.
@@ -65,10 +70,10 @@ bool SessionRuntime::capture_image(basalt::core::SavedConversation& image, const
         auto reuse = conversations->take_reuse(&session());
         if (!reuse_restored) reuse = {};
         size_t reused = 0;
-        const bool shares = !pool && reuse_restored && bs.size() == 1 && conversations->enabled() && session().shares_starts();
+        const bool shares = !pool && reuse_restored && shares_starts();
         if (shares) image.start = conversations->origin();
         r = pool ? session().save_park_cells(image.kv, positions, pool)
-                 : shares ? session().save_sharing_cells(image.kv, positions, reuse, &reused, start_ids(checks), image.start)
+                 : shares ? session().save_sharing_cells(image.kv, positions, reuse, &reused, root_of(checks), image.start)
                  : reuse_restored ? session().save_reusing_cells(image.kv, positions, reuse, &reused)
                                   : session().save_cells(image.kv, positions);
         if (r.ok() && shares) conversations->set_origin(image.start);   // the cells in the session are the stored ones
@@ -274,6 +279,8 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     }
     if (const auto& start = conversations->origin(); start && !conversations->peek_reuse(&session()))
         cell_peak -= std::min(cell_peak, start->cell_bytes());
+    else if (const ConvCheckpoint* root = !start && !conversations->peek_reuse(&session()) && shares_starts() ? root_of(checks) : nullptr)
+        cell_peak += root->bytes();   // the start made of this conversation has a copy
     const size_t base = session().running_bytes() + cell_peak +
                         live.size() * sizeof(int32_t) + live_imgs.size() * sizeof(ImgKey);
     const auto chain = park_checkpoint_bytes(checks, handoff);
