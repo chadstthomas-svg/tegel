@@ -321,6 +321,15 @@ int run_draft_policy_test() {
             turned += now;
         }
         check(turned < 30, "a reply whose drafts fail after one whose drafts paid: its first rounds end the drafting");
+        DraftPolicy patchy(5, 0.03, true, 1.0, 0.03);   // drafts kept in patches, 1 % behind plain in all: 4 rounds of 3 tokens, 12 of one
+        int in_patches = 0;
+        bool before = false;
+        for (int i = 0; i < 4000; ++i) {
+            const bool now = patchy.draft_next(), lucky = i % 16 < 4;
+            patchy.observe_round(before, now, now ? 2 : 1, now && lucky ? 3 : 1, now ? (lucky ? 24.0 : 16.5) : 12.2);
+            in_patches += now, before = now;
+        }
+        check(in_patches < 800, "drafts kept in patches that do not pay in all: a lucky patch does not keep the drafting on");
     }
     {
         DraftPolicy full(DraftPolicy::kMaxT);

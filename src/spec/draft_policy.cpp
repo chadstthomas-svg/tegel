@@ -348,8 +348,9 @@ bool DraftPolicy::draft_next() {
     ++regime_round_;
     const double pl = plain_rate();
     // with a gain asked for: a probe ends early when it is far behind plain rounds (half a probe's rate is rough), and
-    // a reply's first rounds end drafting when they are behind at all
-    const bool behind = probe_ && probe_n_ >= probe_at_ && probe_tok_ < (probe_n_ < kProbeRounds ? kFarBehind : 1.0) * pl * probe_ms_;
+    // a reply's first rounds or two probes' length of a stretch end drafting when they are behind at all
+    const bool behind = gain_ > 0.0 && drafting_ && probe_n_ >= (probe_ ? probe_at_ : 2 * kProbeRounds) &&
+                        probe_tok_ < (probe_n_ < kProbeRounds ? kFarBehind : 1.0) * pl * probe_ms_;
     if (probe_ && drafting_ && probe_at_ == kProbeRounds && probe_n_ >= probe_at_ && !behind) probe_ = false;   // a reply began well
     if (left_ > 0 && !behind) {
         --left_;
@@ -357,7 +358,9 @@ bool DraftPolicy::draft_next() {
     }
     // a phase ended: judge it
     const bool d_known = d_n_ >= kProbeRounds / 2, p_known = p_n_ >= kProbeRounds / 2;
-    const double d = drafting_rate();
+    // With a gain asked for, a drafting phase is judged by all its rounds: the last few, which the running rate is made
+    // of, say on a text whose drafts nearly pay that it gains about every other time.
+    const double d = gain_ > 0.0 && drafting_ && probe_n_ >= kProbeRounds / 2 ? probe_tok_ / probe_ms_ : drafting_rate();
     const bool rested = !drafting_ && !probing_plain_, was = drafting_;
     if (rested) {   // a plain stretch ended: draft a probe to measure drafting again
         drafting_ = true;
@@ -383,7 +386,7 @@ bool DraftPolicy::draft_next() {
     } else if (d >= (1.0 + gain_) * pl) {
         drafting_ = true;
         probing_plain_ = false;
-        pause_ = 0;
+        if (!probe_) pause_ = 0;   // a probe that passed is not yet a stretch that paid: the next pause stays as long
         left_ = kDraftStretch;
     } else {
         drafting_ = false;
@@ -406,7 +409,7 @@ void DraftPolicy::observe_round(bool verified, bool drafted, int t, int tokens, 
         ema(d_tok_, d_n_, (double) tokens);
         ema(d_ms_, d_n_, round_ms);
         ++d_n_;
-        if (probe_) probe_tok_ += tokens, probe_ms_ += round_ms, ++probe_n_;
+        if (gain_ > 0.0) probe_tok_ += tokens, probe_ms_ += round_ms, ++probe_n_;
     } else if (!verified && !drafted && t == 1) {
         ema(p_ms_, p_n_, round_ms);
         ++p_n_;
