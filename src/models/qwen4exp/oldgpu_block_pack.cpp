@@ -1,5 +1,6 @@
 // src/models/qwen4exp/oldgpu_block_pack.cpp - see oldgpu_block_pack.hpp.
 #include "models/qwen4exp/oldgpu_block_pack.hpp"
+#include "oldgpu/gqa.hpp"
 
 #include "basalt/backend/types.hpp"
 
@@ -72,12 +73,16 @@ bool BlockPack::open(const core::Json& meta, const uint8_t* section, uint64_t by
     s.rope_base = static_cast<float>(theta->num()), s.eps = static_cast<float>(eps->num()), s.causal = causal->b;
     s.width = static_cast<int>(n_embd), s.vocab = static_cast<int>(n_vocab), s.taps = static_cast<int>(targets->items.size());
     if (s.block < 2 || s.block > 16 || s.layers < 1 || s.n_kv < 1 || s.n_head % s.n_kv != 0 || s.conv_group < 1 || n_embd % s.conv_group != 0 || s.top_k < 1 ||
-        s.window < 1 || s.taps < 1 || s.mask_id >= n_vocab)
+        s.window < 1 || s.taps < 1 || s.taps > 32 || s.mask_id >= n_vocab)
         return err = "a drafter of a shape this runtime does not run", false;
+    const int group = s.n_head / s.n_kv;
+    if (s.hd != basalt::oldgpu::gqa::kDim || (group != 4 && group != 8 && group != 16))   // the attention kernels are written for these
+        return err = "a drafter with heads of " + std::to_string(s.hd) + " values, " + std::to_string(group) + " to a key head: this runtime has 128 values and 4, 8 or 16", false;
     layers_.clear();
     for (const core::Json& t : targets->items) {
         int layer = 0;
         if (!whole(&t, layer) || layer + 1 >= n_layers) return err = "a target layer outside the model", false;
+        if (!layers_.empty() && layer < layers_.back()) return err = "the drafter's target layers are not in rising order", false;
         layers_.push_back(layer + 1);   // the layer after a target reads the rows it left
     }
     records_.clear();

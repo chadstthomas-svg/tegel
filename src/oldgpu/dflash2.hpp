@@ -42,7 +42,7 @@ public:
         Tensors pack;                     ///< the drafter's tensors by the names of its GGUF: fc.weight, blk.0.attn_q.weight, ..
         int64_t context = 0;
         int chunk = 0;                    ///< rows a forward gives the context at most
-        int piece = 0;                    ///< and one call of tap() (0: chunk)
+        int piece = 0;                    ///< rows projected at once (0: chunk); tap() takes any number up to chunk
         int hold = 0;                     ///< rows of forwards no longer than a block that wait for the next draft (0: none waits)
         bool half_cores = false;          ///< every card of the run has FP16 tensor cores
         int device = 0;
