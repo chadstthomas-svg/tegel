@@ -641,10 +641,28 @@ The router's kernel writes its choice into page-locked memory, and no copy waits
 - **A chat keeps its drafter's context.** A block drafter reads the last 2,048 positions from keys and values of its own. They were not a part of
   the state a chat is parked, stored or taken back with, so a chat that came back was drafted from its newest rows alone. Counted on a GTX 1080
   with fixed window prices and without lookup, the second turn of seven written chats, 200 tokens each: 492 windows when the chat stayed on the
-  card, 576 when another chat came between (2ba38d989). With the context in the state 496 (c21531a27); in windows that start at the same token every stated chance is then the
-  same, and the four windows are the policy's, which had learned from the other chat. A checkpoint copied inside a long prompt holds no context: the next
-  chunk's rows take its cells. The ring is 256 cells longer than the window, not a chunk longer, so a state grows by 11 MiB and the card
-  holds 9 MiB less (calculated). A chat on disk belongs to the drafter it was written with (`Conversation::state_form()`).
+  card, 576 when another chat came between (2ba38d989), 496 with the context in the state (c21531a27). In windows that start at the same token every
+  stated chance is then the same; the four windows are the policy's, which had learned from the other chat. A checkpoint copied inside a long
+  prompt holds no context: the next chunk's rows take its cells. The ring is 256 cells longer than the window, not a chunk longer: the pair's
+  second card holds 13 more experts for it. A state grows by 11 MiB, and a chat on disk belongs to the drafter it was written with
+  (`Conversation::state_form()`).
+- **A copy that did not get its window counts too.** The chance that copied tokens hold (22) was learned from the lookup's own windows. One copy
+  that broke off can put it below 0.90, and then the drafter runs before every window; in a copy its drafts are as good, the lookup wins no
+  window, and the chance stands still over replies. The proposal that lost is now compared with the tokens the window committed
+  (`DraftPolicy::observe_unused()`, ours, not upstream's). Short code after a switch: 68 windows before, 51 after (GTX 1080).
+- **Both together,** lookup and drafter on, the first 200 tokens after another chat, nine written texts, two runs a side in the order A B B A,
+  the same texts (d9bc2f088 against 6a5ee62a9), tok/s:
+
+  | | RTX 3070 + RTX 2070 SUPER | GTX 1080 (PCIe x8) |
+  |---|---|---|
+  | code / a file edited | 178.5 to 186.1 / 178.9 to 181.1 | 72.0 to 71.8 / 71.9 to 72.0 |
+  | chat / a report | 116.5 to 122.4 / 112.5 to 115.4 | 48.7 to 49.1 / 49.5 to 49.0 |
+  | a story / an essay | 97.2 to 97.2 / 109.8 to 106.2 | 47.1 to 47.7 / 49.1 to 49.4 |
+  | short code / chat / explanation | 151.1 to 154.3 / 128.2 to 129.8 / 135.1 to 135.7 | 72.4 to 71.4 / 46.9 to 51.7 / 50.1 to 59.2 |
+  | all nine | +1.5 % | +3.0 % |
+
+  The larger state makes the read of such a turn 3 to 17 ms longer (about 165 to 175 ms on the pair, 350 to 365 on the GTX 1080). Without the second
+  change the first one made code and edits 6 % slower on the pair.
 - **A new token's head row comes from the card.** The drafter's listed head takes in the row of every token that enters the context. Read from the
   pack, it waits for the drive where RAM is short (a prompt of 2,104 tokens: 5.8 s instead of 2.3 on a PC with 31 GB), and as a copy it waits behind
   the experts on their way. The output matrix on the card has the same row: one launch copies it.
@@ -722,6 +740,7 @@ it. The CPU's experts in 3 use AVX2 at most.
 | Flash-Next's hyper-connections in INT8 | reading 8 to 10.5 % faster, not merged | mean KL rose by 0.0016, over the limit of 0.0008 |
 | A long prompt leaves the expert tier alone | first 25 tokens 3 to 22 % slower | likely: the answer needs the prompt's experts |
 | First card runs the next window ahead (Qwen4 split) | code +4.6 %, chat +0.4 %, prose -1.0 to -1.5 % | a wrong guess is lost work |
+| Each reply's plain rounds after a failed drafter probe start at 16 again, not at the length the replies before it reached (up to 256) | nine texts after a chat switch, 200 tokens, two runs each: GTX 1080 +0.1 % (chat +11 %, story, essay and short chat -3 to -4 %), RTX 3070 with RTX 2070 SUPER +0.7 % (f8db32965 against 6a5ee62a9, not merged) | texts that draft badly pay for the probes |
 | A trial of three ways for each length of Muse's draft windows | 128 tokens took 26 to 29 % longer, RTX 3070 | 16 lengths, each timed by trial walks (1f94cf8b6); the rule in 8 needs none |
 | Muse's FP32 attention asks for four cache cells at a time (27) | GTX 1080: 7,999 tokens read 2.9 % faster, 1,999 tokens 2.0 %, writing equal; two runs each, which differ by up to 3.4 % | its attention is a small part of a prompt there; the drafter's layers were slower with it (5b691cdbf, not merged) |
 | NemoChonk's split cut by the cards' measured rates (11) | 27 of 44 blocks on the RTX 3070: cold 60,000 tokens read 19 % sooner, a turn of 285 new tokens 3.5 to 6.6 % later (83de5c715) | the card with more layers holds a smaller part of their experts, and writing misses more |
