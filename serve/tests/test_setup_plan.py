@@ -3,7 +3,7 @@ import pytest
 
 from serve import setup_models as table, setup_plan
 from serve.setup import SetupError
-from serve.tests.test_setup import R3070, arrive, by_id, hub, pc, posix, report  # noqa: F401 - fixtures
+from serve.tests.test_setup import R3070, arrive, by_id, hub, pc, posix, report, table_as_shipped  # noqa: F401 - fixtures
 
 PLANS = '''
 def answer(asked):
@@ -55,6 +55,18 @@ def test_memory_that_other_programs_hold_is_no_refusal(pc, tmp_path):  # noqa: F
 def test_a_model_that_does_not_fit_at_all_says_why(pc, tmp_path):  # noqa: F811
     view = settled(pc, tmp_path, 4096)
     assert view["state"] == "failed" and "does not fit this PC: layers 0 to 51 take 9 GiB" in view["error"]
+
+
+@posix
+def test_own_values_that_no_dry_run_judges_are_held_against_setups_sum(pc, tmp_path):  # noqa: F811
+    pc.check()
+    pc.wait()
+    pc.begin("qwen4/UD-IQ4_XS")
+    arrive(pc, "settings")
+    pc.model = {**next(m for m in table_as_shipped() if m["id"] == "muse/GSQ-RCO-IQ3_S"), "pack": pc.model["pack"]}
+    with pytest.raises(SetupError, match="Does not fit: needs .* VRAM for a chat of 1024K tokens"):
+        pc.save("own", {"max-context": 1048576})
+    pc.save("own", {"max-context": 65536})
 
 
 def test_no_answer_leaves_setups_own_sum():

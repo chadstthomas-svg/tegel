@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,7 +21,7 @@ def offered(pc, tmp_path, monkeypatch):  # noqa: F811
 
     def drive(folder):
         kind, free = kinds[folder.name]
-        return {"folder": str(folder), "kind": kind, "free": free, "total": 1 << 40, "writable": True}
+        return {"folder": str(folder), "kind": kind, "free": free, "total": 1 << 40, "writable": True, "own": folder.name != "c"}
     monkeypatch.setattr(disk, "drive", drive)
     pc.check()
     pc.wait()
@@ -31,7 +32,7 @@ def offered(pc, tmp_path, monkeypatch):  # noqa: F811
 
 def test_the_drive_of_a_folder(tmp_path):
     text = "/dev/sda2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/loop3 /snap/x squashfs ro 0 0\n/dev/nvme0n1p1 /mnt/my\\040disk xfs rw 0 0\n"
-    assert disk.mounts(text) == [("/mnt/my disk", "/dev/nvme0n1p1"), ("/", "/dev/sda2")]
+    assert disk.mounts(text) == [("/mnt/my disk", "/dev/nvme0n1p1", "xfs"), ("/", "/dev/sda2", "ext4")]
     here = disk.drive(tmp_path / "not" / "yet")
     assert here["free"] > 0 and here["writable"] and here["kind"] in (disk.NVME, disk.SATA, disk.HARD, disk.USB, disk.OTHER)
 
@@ -100,3 +101,28 @@ def test_the_terminal_asks_for_the_drive(offered, tmp_path, monkeypatch, capsys)
     for said in ([""], ["y", "1", "1", ""]):                                # Enter alone never turns it on
         answers = iter(said)
         assert setup_cli.choose_chats(offered, offered.view()["chats"]) is None
+
+
+@pytest.mark.parametrize("system, folder, files, own", [("posix", "/home/a/.cache/tegel-chats", "ext4", True), ("posix", "/mnt/usb/tegel-chats", "exfat", False)])
+def test_who_can_read_the_files_there(monkeypatch, system, folder, files, own):
+    monkeypatch.setattr(disk, "_existing", lambda f: Path(f))
+    monkeypatch.setattr(disk, "_mounted", lambda: [("/", "/dev/x", files)])
+    monkeypatch.setattr(disk.shutil, "disk_usage", lambda _p: SimpleNamespace(free=1, total=2))
+    if os.name == system:
+        assert disk.drive(Path(folder))["own"] == own
+
+
+def test_on_windows_only_the_users_folder_is_their_own(monkeypatch, tmp_path):
+    monkeypatch.setattr(disk.Path, "home", lambda: tmp_path / "me")
+    (tmp_path / "me").mkdir()
+    folders = [tmp_path / "me/.cache/tegel-chats", tmp_path / "tegel-chats"]
+    monkeypatch.setattr(disk, "windows", lambda: True)
+    assert [disk.drive(f)["own"] for f in folders] == [True, False]
+
+
+def test_the_promise_of_privacy_stands_only_where_it_holds(offered, tmp_path):
+    one = offered.view()["chats"]
+    assert "Only your account can read them" in one["text"][3] and "Other accounts" not in one["drives"][0]["text"]
+    offered.add_folder(str(tmp_path / "c"))
+    two = offered.view()["chats"]
+    assert "Only your account" not in two["text"][3] and ["Other accounts" in d["text"] for d in two["drives"]] == [False, True]

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -223,8 +224,11 @@ class Setup:
         if self.state not in (SETTINGS, READY):
             raise SetupError("the setup is not at this step")
         settings = self.changed(preset, changes or {})
-        if changes and (answer := self._ask(settings)) and not answer["fits"]:
-            raise SetupError(words.refused(answer))
+        if changes:
+            if (answer := self._ask(settings)) and not answer["fits"]:
+                raise SetupError(words.refused(answer))
+            if answer is None and (no := table.refused(self.model, self.report, settings)):
+                raise SetupError(words.verdict(no))
         settings |= self._chats_kept(chats)
         if self.config.exists():
             if existing not in ("replace", "beside"):
@@ -262,7 +266,7 @@ class Setup:
         if chats is None:
             return {}
         offered = {(d["id"], s["id"]) for d in (self._chats() or {"drives": []})["drives"] for s in d["sizes"]}
-        if (chats.get("drive"), chats.get("gib")) not in offered:
+        if not all(isinstance(chats.get(k), str) for k in ("drive", "gib")) or (chats["drive"], chats["gib"]) not in offered:
             raise SetupError("there is no such drive or size for the chats")
         return disk.settings(Path(self._chat_drives[int(chats["drive"])]["folder"]), int(chats["gib"]))
 
@@ -725,7 +729,7 @@ def write_config(config: Path, doc: dict, engine_bin: str) -> Path | None:
         if wrong := problems(str(new), engine_bin):
             raise SetupError("Tegel refuses these settings: " + "; ".join(e["message"] for e in wrong))
         if config.exists():
-            old = config.rename(another(config))
+            old = Path(shutil.copy2(config, another(config)))              # a copy, so that there is a settings file at every moment
         os.replace(new, config)
         return old
     finally:

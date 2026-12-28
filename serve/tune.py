@@ -29,6 +29,7 @@ from serve.config_check import problems
 from serve.setup import SetupError, another, doctor_report, write_config
 from serve.setup_cli import head, item, number, say, yes
 from serve.setup_text import USES, memory
+from serve.util import vram
 from serve.util.config_json import load_config_json
 
 LIMIT_S = 300                               # no start of the model begins that would end after it
@@ -36,6 +37,7 @@ ANSWER_S = 1200                             # a question that takes longer has f
 DIE = 6                                     # cores that share a cache: fewer do not use up the RAM's speed, so one die alone cannot be faster
 CUT_STEP = 2                                # layers (of Nemotron and NemoChonk those with experts) that a cut is moved by
 OTHER = 30000                               # tokens of other text read before a turn is timed for the n-gram table
+HELD, DESKTOP = 512 << 20, 2 << 30          # card memory that another program may hold, and that a desktop with its programs may
 LEAST = 0.03                                # a setting changes only for a turn that is shorter by this part
 WRITE, WRITE_MIN, WRITE_S = 256, 64, 20     # tokens written after each question: fewer where a start would write for longer than WRITE_S
 WRITE_FULL = 480                            # and with --full
@@ -326,8 +328,8 @@ class Tune:
             forget_table(self.config.parent / entry["model"])
         try:
             run = self.measure(entry, title)
-        except bench.BenchError:
-            print(": does not start", flush=True)
+        except (bench.BenchError, TuneError) as e:
+            print(f": {failure(e)}", flush=True)
             raise
         self.longest = max(self.longest, time.monotonic() - began)
         print(f": reading {run['read']:.2f} s, writing {run['write']:.2f} s", flush=True)
@@ -347,27 +349,31 @@ class Tune:
 
     def compare(self, title: str, now: tuple, other: tuple) -> dict:
         """Two choices of a setting, in the order A B B A: what was measured, with what decide() says. It ends as soon as the other one
-        cannot win any more. One that this PC cannot run loses."""
+        cannot win any more. One that this PC cannot run, or whose server fails in a question, loses."""
         out = {"title": title, "arms": (now, other), "runs": ([], [])}
         a, b = out["runs"]
-        if (first := self.present(title, *now, 3)) is None:
-            return {**out, **decide(out["runs"])}
-        a.append(first)
         try:
+            if (first := self.present(title, *now, 3)) is None:
+                return {**out, **decide(out["runs"])}
+            a.append(first)
             b.append(self.timed(title, *other))
             if title in TOLD and b[0]["state"] == first["state"]:
                 return {**out, "pick": 0, "decided": True, "gain": None, "failed": "changes nothing here"}
             if turn(b[0]) < turn(first):
                 b.append(self.timed(title, *other))
                 a.append(self.timed(title, *now))
-        except bench.BenchError:
-            if len(b) == 2:                                 # then it was the present choice
-                raise
-            return {**out, "pick": 0, "decided": True, "gain": None, "failed": "does not start"}
+        except (bench.BenchError, TuneError) as e:
+            other = len(a) == 1 and len(b) < 2              # else it was the present choice, which worked before
+            why = failure(e) if other else f"not decided, since the present choice did not work again: {failure(e)}"
+            return {**out, "pick": 0, "decided": other, "gain": None, "failed": why}
         out |= decide(out["runs"])
         if title != "N-gram table":
             self.last = out["arms"][out["pick"]][1], out["runs"][out["pick"]][-1]
         return out
+
+
+def failure(e: Exception) -> str:
+    return "its server failed in a question" if isinstance(e, TuneError) else "does not start"
 
 
 def quiet(_text: str) -> None:
@@ -398,7 +404,7 @@ def forget_table(pack: Path) -> None:
 
 def decide(runs: tuple[list[dict], list[dict]]) -> dict:
     """The choice to keep: the other one than the present only if both of its runs are shorter than both of the present one, by more than
-    the runs of one choice differ and by LEAST. `gain`: the part of the time that it saves."""
+    twice what the runs of one choice differ and by LEAST. `gain`: the part of the time that it saves."""
     a, b = ([turn(r) for r in arm] for arm in runs)
     if a and b and b[0] >= a[0] and len(b) == 1:                # it cannot win any more
         gain = 1 - b[0] / a[0]
@@ -407,7 +413,7 @@ def decide(runs: tuple[list[dict], list[dict]]) -> dict:
         return {"pick": 0, "decided": False, "gain": None}
     apart = max(b) < min(a) or max(a) < min(b)
     gain, spread = 1 - sum(b) / sum(a), max(max(a) - min(a), max(b) - min(b)) / (sum(a) / 2)
-    clear = apart and abs(gain) > spread and abs(gain) >= LEAST
+    clear = apart and abs(gain) > 2 * spread and abs(gain) >= LEAST
     return {"pick": int(clear and gain > 0), "decided": clear, "gain": gain}
 
 
@@ -443,7 +449,9 @@ def note_of(config: Path) -> dict:
 
 
 def write_note(config: Path, engine_bin: str, model: str, use: str, results: list[dict], before: Path | None) -> None:
-    version = subprocess.run([engine_bin, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+    version = ""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        version = subprocess.run([engine_bin, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
     doc = {"what": "measured on this PC by tegel tune", "date": time.strftime("%Y-%m-%d %H:%M"), "version": version, "model": model, "for": use,
            "before": before.name if before else note_of(config).get("before"), "settings": digest(config), "results": [
                {"setting": r["title"], "text": result_text(r), "runs": {label: runs for (label, _), runs in zip(r["arms"], r["runs"])}} for r in results]}
@@ -485,14 +493,16 @@ def pick_model(doc: dict, wanted: str | None) -> int:
 
 
 def in_use(cards: list[dict]) -> str:
-    """What other programs hold of the cards now, from half a GB on; empty where the driver does not say."""
-    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-        run = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=30)
-        rows = [line.rsplit(", ", 1) for line in run.stdout.splitlines()]
-        names = [table.short_name(c) for c in cards]
-        return ", ".join(f"{int(used) / 1024:.1f} GB of the {short}" for name, used in rows 
-                         if int(used) >= 512 and (short := table.short_name({"name": name})) in names)
-    return ""
+    """What other programs hold of these cards; empty: nothing that disturbs a measurement, or the driver does not say. Where it does not
+    tell the memory of each program (Windows), that of the whole card counts, beyond what a desktop takes."""
+    out = []
+    for c in cards:
+        found = vram.processes(c["index"])
+        large = [(pid, n) for pid, n in found if n is not None and n >= HELD]
+        out += [f"{memory(n)} of the {table.short_name(c)} by {vram.command(pid)}" for pid, n in large]
+        if any(n is None for _, n in found) and (used := vram.used(c["index"])) >= DESKTOP:
+            out.append(f"{memory(used)} of the {table.short_name(c)}")
+    return ", ".join(out)
 
 
 class Tuning:
@@ -525,21 +535,30 @@ class Tuning:
         why = "; ".join(f"{title}: {text}" for title, text in self.left_out.items()) or "tune does not know this model family"
         return f"{self.name}: nothing is left to tune on this PC ({why})."
 
+    def free_cards(self) -> None:
+        """TuneError where another program holds memory of a card that would be measured, or a Tegel of this settings file could load its
+        model again: it is left alone, and nothing is loaded."""
+        server = self.doc.get("server") or {}
+        host, port = server.get("host", "127.0.0.1"), server.get("port", 8080)
+        host = "127.0.0.1" if host in ("0.0.0.0", "::", "localhost") else f"[{host}]" if ":" in host else host
+        if "loaded" in (bench.get(f"http://{host}:{port}", "/health") or {}):
+            raise TuneError(f"Tegel is running on port {port}: stop it, then start tune again")
+        entries = [self.entry, *(e for c in self.trials.values() for _, e in c.others)]
+        numbers = {i for e in entries for i in card_list(e)}
+        if used := in_use([c for c in self.report["gpus"] if str(c["index"]) in numbers]):
+            raise TuneError(f"The cards are in use: {used}. The numbers would be wrong, so nothing was measured. End that program, then start tune again")
+
     def show(self) -> None:
         """What a tune would do, before the question whether to."""
-        port = (self.doc.get("server") or {}).get("port", 8080)
-        if "loaded" in (bench.get(f"http://127.0.0.1:{port}", "/health") or {}):
-            raise TuneError(f"Tegel is running on port {port}: stop it, then start tune again")
+        self.free_cards()
         say(f"Tune measures on this PC what is faster for {self.name}:\n")
         for title, c in self.trials.items():
             say((title, "label"), ": " + (c.text or " or ".join([c.now, *(label for label, _ in c.others)])), indent=2, hang=4)
         for title, why in self.left_out.items():
             say((f"Not {title}: {why}", "secondary"), indent=2, hang=4)
-        used = in_use(table.usable_cards(self.report))
         say("\nIt starts the model again for each of them, "
             + ("one to four times, half a minute to some minutes each." if self.full else f"for about {LIMIT_S // 60} minutes at most.")
-            + " The cards must be free, so close games and other programs that use them" + (f" (in use now: {used})" if used else "")
-            + ". Ctrl+C stops it and changes nothing.")
+            + " The cards must stay free, so start no game and no other program that uses them. Ctrl+C stops it and changes nothing.")
 
     def plan(self, run: Tune, state: dict) -> None:
         """Says what the time is enough for, by the start that was just measured, and sets the limit: LIMIT_S, or what the first setting
@@ -563,8 +582,12 @@ class Tuning:
         """Measures, writes the settings if something is faster, and the note beside them."""
         context = fit_of(self.model, self.entry, self.report, card_list(self.entry))["context"]
         run, results = Tune(self.engine_bin, self.config, use, math.inf, self.shared, context, self.full), []
+        self.free_cards()                                   # it may be a while since show()
         print(flush=True)
-        state = run.present("Now", "as it is", self.entry, 0)["state"]
+        first = run.present("Now", "as it is", self.entry, 0)
+        state = first["state"]
+        for t in filter(None, first["turns"]):
+            say(f"  A turn reads {t['prompt'] - t['kept']:,} new tokens after {t['kept']:,} kept ones and writes {t['written']:,}.")
         if not self.full:
             self.plan(run, state)
         for title in SETTINGS:                              # all: what is kept for one decides what there is to try for the next

@@ -179,6 +179,8 @@ def test_only_cards_this_program_runs_on_are_used():
     assert table.cards_for(qwen4, report(R2070, R3070)) == [R3070, R2070]               # equal memory: the newest is the main card
     assert [c["index"] for c in table.cards_for(qwen4, report(R3070, card(3, "RTX 3060", "8.6", 12)))] == [3, 0]
     assert table.cards_for(qwen4, report(R3070, tiny)) == [R3070]
+    volta = card(0, "TITAN V", "7.0", 12)                                               # only in a program built from source
+    assert table.cards_for(qwen4, report(volta)) == [volta] and table.fit(qwen4, report(volta))["fit"] == table.GOOD
 
 
 def test_what_the_program_does_not_run_is_not_offered():
@@ -380,6 +382,8 @@ part.write_bytes(src.read_bytes() + pathlib.Path(a[a.index("--drafter") + 1]).re
 @pytest.fixture
 def pc(hub, tmp_path, monkeypatch):
     from serve.config import ENGINE_FLAGS
+    from serve.util import vram
+    monkeypatch.setattr(vram, "processes", lambda index: [])        # not those of the PC that the tests run on
     (tmp_path / "report").write_text(json.dumps(report(R3070, free=25)))
     engine = tmp_path / "tegel"
     engine.write_text(ENGINE.format(python=sys.executable, report=str(tmp_path / "report"), flags="\n".join("--" + k for k in ENGINE_FLAGS)))

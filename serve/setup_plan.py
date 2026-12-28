@@ -32,12 +32,12 @@ def ask(engine_bin: str, model: str, settings: dict, folder: Path, report: dict)
 
 
 def _plan(engine_bin: str, model: str, settings: dict, folder: Path, held: dict[int, int] | None = None) -> dict | None:
-    words = [w for k in ASKED if k in settings for w in ("--" + k, str(settings[k]))]
+    words = [w for k in ASKED if k in settings for w in ("--" + k, str(folder / settings[k] if k == "mtp" else settings[k]))]
     if held:
         words += ["--plan-reclaim-mib", ",".join(f"{card}:{n // table.MIB}" for card, n in held.items())]
     try:
-        run = subprocess.run([engine_bin, "--gpu-plan", "--model", model, *words], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             stdin=subprocess.DEVNULL, timeout=WAIT_S, cwd=folder)
+        run = subprocess.run([engine_bin, "--gpu-plan", "--model", str(folder / model), *words], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             stdin=subprocess.DEVNULL, timeout=WAIT_S)
         return json.loads(run.stdout.strip().splitlines()[-1])["memory"]
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, IndexError, TypeError):
         return None
