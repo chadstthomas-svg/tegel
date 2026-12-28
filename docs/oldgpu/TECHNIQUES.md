@@ -356,6 +356,16 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
   tokens 333 to 253, 59 to 68 tokens 513 to 405; RTX 2070 SUPER 275 to 199, 387 to 297, 610 to 464; both cards 230 to 151, 253 to 210, 365 to 324. GTX 1080, the first prompt of a process:
   18 tokens 480 to 247 ms, 37 tokens 832 to 491, 63 tokens 1,154 to 808. The idea is Basalt's, which reads a short part through its decode
   windows (Basalt-Ampere 4aaccf2ab: 38 tokens in 258 ms on the RTX 3070 with windows of 8 rows); the code is Tegel's own.
+- **Two weight rows for one read of the activations** (Qwen4 and Flash-Next, `weight_rows()` in `backend_ext_row_products.hpp`). In a window of
+  three or four tokens the activations are most of what a dense product loads, and each group of threads read all of them for one weight row. Now it
+  takes two. Not with one or two tokens, nor for short rows, nor with four tokens before sm_70: there it cost more than it saved. Same bits.
+  One product of 8,192 x 2,048 with four tokens, us old to new: RTX 3070 IQ4_XS 57.4 to 46.5, Q5_K 57.6 to 47.5, Q3_K 50.6 to 37.5; RTX 2070 SUPER
+  76 to 72, 94 to 72, 80 to 63, and the output matrix 708 to 486; GTX 1080, three tokens, IQ4_XS 130 to 98.
+  Writing with the block drafter and the lookup, UD-IQ4_XS on the RTX 3070 and RTX 2070 SUPER as a split, context 36,864, prompts of 2,104 to 2,905
+  tokens, two runs a side, on d789cbfba: with the same windows on both sides (`--reproducible`) every new run was faster than every old one in all six
+  texts, +1.5 to +2.5 % a text without the old program's first run, which was cold. With the default settings, three texts of 200 tokens: 116.6 to 119.0 tok/s, 144.6 to
+  149.0, 140.3 to 145.7. The GTX 1080 gains nothing that shows (every text within 0.5 %, three runs a side). The same in the expert kernel was tried
+  and not taken: nothing on the RTX 3070, 7 % slower on the RTX 2070 SUPER.
 
 ### 16 Recurrence beside the next products
 - **What:** a recurrence has few threads and long waits. On a second stream the next piece's products fill the card.
