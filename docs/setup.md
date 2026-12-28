@@ -128,6 +128,17 @@ A setting changes only if both of its runs were faster than both of the other's,
 differ. Otherwise the present one stays. The time of the whole turn decides; the result shows reading and writing apart. Neither the model nor
 its precision changes. With other cards an answer can still get other words, since not every kind of card rounds alike.
 
+An example: Qwen4-35B-A3B UD-IQ4_XS with its drafter on a GTX 1080, `max-context` 131072, K/V in fp16. The turn is the one for coding, 4,000 new
+tokens in a chat of 16,000 and 256 written. One PC, two runs, lookup alone one run, 28 December 2026:
+
+| Drafting | reading | writing | the turn |
+|---|---|---|---|
+| The drafter and repeats from the chat (lookup) | 5.1 s | 4.4 to 4.6 s | 9.5 to 9.7 s |
+| The drafter alone | 5.1 s | 4.4 to 4.5 s | 9.6 s |
+| Repeats from the chat alone | 5.0 s | 5.5 s | 10.6 s |
+
+Nothing was changed: the first two are too close to decide, and the third was slower at its first run.
+
 After the first start tune says for which settings 5 minutes are enough on this PC. If a start is so slow that they would not decide even
 one, it takes the time for the first. The cards must be free: stop Tegel, and close games. Ctrl+C stops it and changes nothing. The old
 settings file stays beside the new one under another name; comments in it are not in the new one. The numbers, with date, version and model, are
