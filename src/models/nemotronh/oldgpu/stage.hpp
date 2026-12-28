@@ -40,6 +40,7 @@ public:
         int window = 1;                    ///< rows a decoded forward has at most; keep() drops all but the first
         int64_t head_rows = 0;             ///< of the output matrix, the first ones; 0: all
         uint64_t keep_free = 0;
+        int ring = 0;                      ///< parts of the experts' upload ring at most, as RoutedExperts::Setup::ring
         bool lends = false;                ///< chunks over kPiece rows borrow places of experts, on a card with room for both (Model::lay)
         double cpu_share = -1.0;           ///< RoutedExperts::Setup's
         bool half_cores = false;           ///< every card of the run has FP16 tensor cores, for a long prompt's attention and MXFP8 experts

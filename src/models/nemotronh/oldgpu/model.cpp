@@ -74,11 +74,11 @@ bool Model::lay(const model::LoadRequest& req, const Pack& pack, const uint8_t* 
     }
     // the longest prompt chunk with which every card holds its layers: a shorter one's buffers take less, and a long prompt more time
     bool read = true;
-    (void) basalt::oldgpu::halve_to_fit(s.chunk, Stage::kPiece, [&](int rows) {
+    (void) basalt::oldgpu::chunk_to_fit(s.chunk, Stage::kPiece, {RoutedExperts::kRing, RoutedExperts::kRing / 2}, [&](int rows, int parts) {
         out.needs.clear(), out.why.clear();
         for (size_t i = 0; i < devices.size() && read && out.why.empty(); ++i) {
             Stage::Setup& t = out.stages[i];
-            for (Stage::Setup& all : out.stages) all.chunk = rows;
+            for (Stage::Setup& all : out.stages) all.chunk = rows, all.ring = parts;
             t.device = devices[i];
             // the count leaves out what the driver rounds each of the tier's allocations up to
             const auto room = [&](const Stage::Need& n) { return n.all() + (i == 0 ? out.head : 0) + 8 * backend::WeightMemory::kPage + t.keep_free; };
