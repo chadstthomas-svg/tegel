@@ -1039,7 +1039,7 @@ double micros(const std::function<void()>& f, int reps) {
 
 /// The hyper-connection read in the prompt arithmetic against the same rows out of it.  Runs with the prompt products ready.
 /// `coarse`: 8-bit codes.
-void test_prompt_hc(bool coarse) {
+void test_prompt_hc(bool coarse, bool cores = false) {
     const int rows = 130, hc = 4, N = 2048, LR = 256, D = hc * N;
     const auto norm = mat(QuantFormat::F32, hc, N, 1.0f), down = mat(QuantFormat::Q8_0, LR, D), up = mat(QuantFormat::Q6_K, D, LR),
                inj = mat(QuantFormat::Q8_0, hc, D);
@@ -1069,6 +1069,10 @@ void test_prompt_hc(bool coarse) {
     for (size_t i = 0; i < 3; ++i) {
         const std::string what = std::string("prompt hc_read ") + names[i];
         same(what, cut[i], got[i]);
+        if (cores) {   // FP16 rows on exact weights
+            compare_rounded(what, got[i], want[i], 1e-6, 2e-3);
+            continue;
+        }
         if (coarse) {
             compare_rounded(what, got[i], want[i], 1e-3, 3e-2);
             continue;
@@ -1082,7 +1086,7 @@ void test_prompt_hc(bool coarse) {
 
 /// `coarse`: the dense products take 8-bit codes (PromptProductsArgs::dense8), else 16-bit ones.
 /// A piece's read of the hyper-connections at the 35B-A3B's sizes.
-void bench_prompt_hc(bool coarse) {
+void bench_prompt_hc(const char* how) {
     const int rows = 512, hc = 4, N = 2048, LR = 256, D = hc * N;
     const auto norm = mat(QuantFormat::F32, hc, N, 1.0f), down = mat(QuantFormat::Q8_0, LR, D), up = mat(QuantFormat::Q6_K, D, LR),
                inj = mat(QuantFormat::Q8_0, hc, D);
@@ -1096,9 +1100,19 @@ void bench_prompt_hc(bool coarse) {
     a.lo = dev_zero<float>(static_cast<size_t>(rows) * LR), a.rs = dev_zero<float>(static_cast<size_t>(rows) * hc);
     a.inject_out = dev_zero<float>(static_cast<size_t>(rows) * hc), a.rows = rows;
     ext::cuda::prompt_arithmetic(true);
-    std::printf("  bench prompt hc_read %d rows, %d-bit codes: %9.1f us\n", rows, coarse ? 8 : 16, micros([&] { ops->hc_read(*device, p, a); }, 20));
+    std::printf("  bench prompt hc_read %d rows, %s: %9.1f us\n", rows, how, micros([&] { ops->hc_read(*device, p, a); }, 20));
     ext::cuda::prompt_arithmetic(false);
     free_all();
+}
+
+/// The hyper-connections' products of a long prompt on the FP16 tensor cores.
+void test_prompt_hc_cores() {
+    if (!core::device_tensor_cores()) return;
+    ext::PromptProductsArgs sizes{2048, 2048, 2560};
+    sizes.dense8 = sizes.hc_cores = true;
+    if (!ops->prompt_products(*device, sizes).ok()) return;
+    test_prompt_hc(true, true);
+    bench_prompt_hc("FP16 rows on the tensor cores");
 }
 
 /// The recurrence of a long prompt, in chunks of 16 rows on the FP16 tensor cores, against the row form on the same
@@ -1215,7 +1229,7 @@ void test_prompt_products(bool coarse) {
         free_all();
     }
     test_prompt_hc(coarse);
-    bench_prompt_hc(coarse);
+    bench_prompt_hc(coarse ? "8-bit codes" : "16-bit codes");
     for (const QuantFormat f : {QuantFormat::Q8_0, QuantFormat::BF16}) test_ple(2048, f, true, coarse);
     std::vector<ExpertShape> shapes = with_every_type({{QuantFormat::IQ4_XS, QuantFormat::Q4_K, 2048, 512}, {QuantFormat::IQ2_XXS, QuantFormat::Q2_0, 2560, 640},
         {QuantFormat::IQ2_XS, QuantFormat::IQ4_NL, 2560, 640}, {QuantFormat::IQ2_S, QuantFormat::Q2_0, 2560, 640},
@@ -1983,6 +1997,7 @@ int main(int argc, char** argv) {
     test_qsa_attention(16, 2, 256, 75, true, true);
     test_qsa_select();
     for (const bool coarse : {false, true}) test_prompt_products(coarse);
+    test_prompt_hc_cores();
     test_prompt_gdn(16, 32);
     test_prompt_gdn(8, 24);
     test_row_products();

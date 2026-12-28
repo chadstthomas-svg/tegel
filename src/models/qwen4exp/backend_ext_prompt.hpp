@@ -24,6 +24,8 @@ bool prompt_arithmetic();
 /// Whether they are in it and the GDN recurrence runs in chunks of 16 rows (backend_ext_gdn_chunk.hpp): the model asked
 /// (PromptProductsArgs::gdn_chunks), the card has FP16 tensor cores and no card of the run lacks them (fp32 not set).
 bool prompt_gdn_chunks();
+/// The same for the hyper-connections' products on the FP16 tensor cores (backend_ext_hc_chunk.hpp, PromptProductsArgs::hc_cores).
+bool prompt_hc_cores();
 
 /// Whether prompt_product() takes this product now: the device is in the prompt arithmetic, prompt_products_op() readied it,
 /// and the format, the matrix and the row count suit it.
