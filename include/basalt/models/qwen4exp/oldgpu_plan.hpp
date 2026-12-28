@@ -146,8 +146,10 @@ inline constexpr int kOwnParts = 3;           ///< parts of the upload buffer be
 inline constexpr int64_t kHistoryCells = 20480;   ///< of a layer's K/V on the card at least when the history lies in RAM
 inline constexpr int kFileParts = 6;          ///< parts of the page-locked buffer for experts read from the file
 }  // namespace shape
+/// Page-locked bytes of a chunk's row: its embeddings, its routing and its experts' tables.
+uint64_t host_row_bytes(int64_t n_embd, int64_t n_expert, int64_t used, bool ngrams);
 /// Page-locked bytes the run takes beside the experts: a chunk's tables, and with `from_file` the read buffer.
-uint64_t host_bytes(const backend_ext::Geometry& g, int64_t context, bool split, uint64_t expert_bytes, bool from_file);
+uint64_t host_bytes(const backend_ext::Geometry& g, int64_t context, uint64_t expert_bytes, bool from_file);
 
 /// Device bytes of a run beside the weights and the experts.
 struct RunBytes {
