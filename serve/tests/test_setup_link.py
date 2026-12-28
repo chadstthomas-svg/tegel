@@ -323,8 +323,8 @@ def test_a_pack_of_a_link_is_there_the_next_time(link_pc, site, tiny, tmp_path, 
     assert [m["id"] for m in rows if m["installed"]] == ["pack/a--Tiny-Q8_0.basalt"] == [first["size"]] and not any(m["size"] for m in rows[1:])
     assert (first["name"], first["title"], first["about"], first["verdict"]) == ("Tiny", "Q8_0 by a", "a--Tiny-Q8_0.basalt", "Fits")
     again.begin(first["size"])
-    view = again.view()                                                     # at once: nothing to download, to convert or to ask Hugging Face
-    assert view["state"] == "settings" and view["can_delete"] == [] and len(site.asked) == asked
+    view = arrive(again, "settings")                                        # nothing to download, to convert or to ask Hugging Face
+    assert view["can_delete"] == [] and len(site.asked) == asked
     assert {k: again.model[k] for k in ("memory", "takes", "context", "two-cards", "expert-types")} == {
         k: made[k] for k in ("memory", "takes", "context", "two-cards")} | {"expert-types": []}
     again.save("recommended")
@@ -334,7 +334,7 @@ def test_a_pack_of_a_link_is_there_the_next_time(link_pc, site, tiny, tmp_path, 
     size = arrive(again, "choose")["models"][-1]["sizes"][0]
     assert size["installed"] and not size["estimate"]
     again.begin(size["id"])
-    assert again.view()["state"] == "settings"
+    arrive(again, "settings")
 
 
 @posix

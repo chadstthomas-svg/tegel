@@ -19,7 +19,7 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-from serve import ROOT, setup_disk as disk, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_packs, setup_text as words
+from serve import ROOT, setup_disk as disk, setup_fetch as fetching, setup_link as linked, setup_models as table, setup_packs, setup_plan as plan, setup_text as words
 from serve.engine import lifeline
 
 CONVERTER = ROOT / "tools" / "convert" / "convert.py"
@@ -97,6 +97,7 @@ class Setup:
         self.progress: Progress | None = None
         self.port = PORT
         self.tunable = False                    # `tegel tune` has something to measure for the settings
+        self._answers: dict[str, dict] = {}     # the program's own, by preset, where the model has a dry run
         self._chat_drives: list[dict] | None = None     # of _chats(), once they were looked for
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -145,7 +146,7 @@ class Setup:
         if self._missing():
             self._run(DOWNLOAD, self._prepare)
         else:
-            self.state, self.step, self.error, self.port = SETTINGS, SETTINGS, None, free_port()
+            self._run(VERIFY, self._settle)
 
     def look(self, link: str) -> None:
         """Asks Hugging Face what is behind a link; ends in `choose` with one more model, or in `failed`."""
@@ -221,7 +222,10 @@ class Setup:
         `chats`: {"drive", "gib"} as view()["chats"] names them, to keep chats on disk."""
         if self.state not in (SETTINGS, READY):
             raise SetupError("the setup is not at this step")
-        settings = {**self.changed(preset, changes or {}), **self._chats_kept(chats)}
+        settings = self.changed(preset, changes or {})
+        if changes and (answer := self._ask(settings)) and not answer["fits"]:
+            raise SetupError(words.refused(answer))
+        settings |= self._chats_kept(chats)
         if self.config.exists():
             if existing not in ("replace", "beside"):
                 raise ConfigExists(words.config_exists(str(self.config), "")["text"])
@@ -333,7 +337,7 @@ class Setup:
         if state == SETTINGS:
             out["can_delete"] = [f"{p.relative_to(self.models_dir).as_posix()} ({words.gb(p.stat().st_size)})" for p in self._deletable()]
             out["delete_text"] = words.delete(str(self.models_dir))
-            out["presets"] = [{"id": p["id"], "title": p["title"], "text": words.preset(p)} for p in table.presets(self.model, self.report)]
+            out["presets"] = [{"id": p["id"], "title": p["title"], "text": words.preset(p)} for p in self._presets()]
             out["presets"].append({"id": OWN, "title": words.OWN, "text": "",
                                    "details": table.details(self.model, self._cards(), self._settings(OWN))})
             out["chats"] = self._chats()
@@ -430,8 +434,25 @@ class Setup:
                 must_not_exist(pack)
                 new.rename(pack)
                 self.verified += self._sources(part)
-        self.port = free_port()
-        self.state = SETTINGS
+        self._settle()
+
+    def _settle(self) -> None:
+        """Asks the program whether the presets fit, now that it can read the pack, and goes on to the settings."""
+        self._enter(VERIFY, "Checking what fits")
+        self._answers = {}
+        for name, settings in [(p["id"], self._settings(p["id"])) for p in self._presets()]:
+            if (answer := self._ask(settings)) is None:
+                break
+            self._answers[name] = answer
+        if not self._presets():
+            raise SetupError(f"{self.model['name']} {self.model['quant']} does not fit this PC: {self._answers['recommended']['why']}")
+        self.port, self.state, self.step = free_port(), SETTINGS, SETTINGS
+
+    def _ask(self, settings: dict) -> dict | None:
+        return plan.ask(self.engine_bin, self._named(self._pack()), settings, self.config.parent, self.report)
+
+    def _presets(self) -> list[dict]:
+        return table.confirmed(self.model, self.report, table.presets(self.model, self.report), self._answers)
 
     def _download(self, part: dict) -> None:
         source = part["source"]
@@ -534,7 +555,7 @@ class Setup:
         self.state = RUNNING
 
     def _settings(self, preset: str) -> dict:
-        presets = table.presets(self.model, self.report)
+        presets = self._presets()
         found = presets[0] if preset == OWN else next((p for p in presets if p["id"] == preset), None)
         if found is None:
             raise SetupError("there is no such choice of settings")

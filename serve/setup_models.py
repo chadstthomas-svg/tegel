@@ -18,10 +18,12 @@ FAMILIES = {"6.0", "6.1", "7.5", "8.0", "8.6"}      # doctor's `arch` of the car
 # How a size fits this PC. `slow` runs, with a part of it outside the memory it should lie in; `short` runs only with shorter chats than
 # CONTEXT, which is offered and never recommended.
 GOOD, SLOW, SHORT, NO = "good", "slow", "short", "no"
+SHORT_TITLE = "The longest chat that fits"
 DRIVER = 600 * MIB                          # of each card, taken by the driver and a desktop
 PROGRAM = 4 * GIB                           # free RAM beside what a model holds: 2 GiB the program takes, 2 it leaves free (--ram-reserve-mib)
 PINNED = 1 + 1 / 36                         # the driver's list of page-locked RAM (pin_tracking_bytes)
 MAPPED = 1 / 512                            # the card's table of it (pin_mapping_bytes)
+NEAR = 0.05                                 # with less than this part of the memory left, setup's sum is not certain
 BARE = 0.02                                 # a card that holds less of the experts than this holds none that matter
 CONTEXT, LONGER = 128 << 10, 256 << 10      # the tokens a chat can have: what every choice is judged by and offers, and the longer choice
 CONTEXT_MIN = 2048                          # what a person can type
@@ -163,7 +165,8 @@ def fit(model: dict, report: dict, disk_needed: int = 0, disk_free: int | None =
 def fits(model: dict, report: dict, disk_needed: int, disk_free: int | None, context: int, keep: int) -> dict:
     """What the size takes on this PC with `context` tokens (else the recommended ones), in bytes, and how that fits: {"fit", "verdict",
     "vram", "ram", "over", ...}. `over` is what lies outside the memory it should lie in, `hosted` what the CPU has a part in.
-    `disk_needed`: bytes still to be written, `keep`: bytes of each card to be left free. Too little RAM for the experts is never a no: the others are read from the SSD."""
+    `near`: close to what the program refuses. `disk_needed`: bytes still to be written, `keep`: bytes of each card to be left free. Too
+    little RAM for the experts is never a no: the others are read from the SSD."""
     cards, ram_free = cards_for(model, report), ((report.get("ram") or {}).get("available_mib") or 0) * MIB
     room = sum(map(free_vram, cards)) - keep * len(cards)
     model = stored(model, report)
@@ -185,7 +188,8 @@ def fits(model: dict, report: dict, disk_needed: int, disk_free: int | None, con
     else:
         outside = max(0, need - room)                       # a dense model's MLPs that run from RAM
     fixed = history * PINNED + held["table"] + PROGRAM
-    out |= {"vram": need, "ram": outside * PINNED + fixed, "history": history, "hosted": outside}
+    out |= {"vram": need, "ram": outside * PINNED + fixed, "history": history, "hosted": outside,
+            "near": need - held["mlp"] > (1 - NEAR) * room or bool(history) and fixed > (1 - NEAR) * ram_free}
     short = out["ram"] - ram_free
     if need - held["mlp"] > room:
         return answer(NO, "vram", vram=need - held["mlp"])
@@ -208,7 +212,7 @@ def presets(model: dict, report: dict) -> list[dict]:
     if len(cards) > 1:
         base["gpu-mode"] = model["two-cards"]
     base["max-context"] = context
-    out = [{"id": "recommended", "title": "The longest chat that fits" if first["fit"] == SHORT else "Recommended", "settings": base, "fit": first}]
+    out = [{"id": "recommended", "title": SHORT_TITLE if first["fit"] == SHORT else "Recommended", "settings": base, "fit": first}]
     if first["fit"] != SHORT and model.get("context", 0) >= LONGER and ((longer := fit(model, report, context=LONGER))["fit"] in (GOOD, out[0]["fit"]["fit"])
                                                        or longer["verdict"] == "bare"):
         out.append({"id": "longer", "title": "Longer context", "settings": {**base, "max-context": LONGER}, "fit": longer})
@@ -216,6 +220,26 @@ def presets(model: dict, report: dict) -> list[dict]:
     spare = roomy["fit"] != NO                              # else only the pause frees memory
     out.append({"id": "roomy", "title": "Leave room for other programs", "spare": spare, "fit": roomy if spare else out[0]["fit"],
                 "settings": {**base, **({"vram-reserve-mib": 1024} if spare else {}), "idle-unload": 600}})
+    return out
+
+
+def confirmed(model: dict, report: dict, offered: list[dict], answers: dict[str, dict]) -> list[dict]:
+    """The presets as the program's dry run left them. `answers`: setup_plan.ask() by preset. One that it refuses goes; the recommended one
+    gets the longest context that starts, if there is one worth it."""
+    out = []
+    for p in offered:
+        a = answers.get(p["id"])
+        if a and a["fits"]:
+            p = {**p, "fit": {**p["fit"], "near": False}, "busy": a["busy"]}
+        elif a and p["id"] != "recommended":
+            continue
+        elif a:
+            if (context := a["context"] // STEP * STEP) < SHORTEST:
+                return []
+            f = fit(model, report, context=context)
+            f |= {"fit": SHORT, "verdict": "short", "near": False, "wanted": p["fit"].get("wanted", p["fit"]["context"]), "slower": f["verdict"] if f["fit"] == SLOW else None}
+            p = {**p, "title": SHORT_TITLE, "settings": {**p["settings"], "max-context": context}, "fit": f, "busy": a["busy"]}
+        out.append(p)
     return out
 
 

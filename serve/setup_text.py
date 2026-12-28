@@ -122,9 +122,22 @@ def preset(p: dict) -> str:
         card = "the" if len(p["fit"]["cards"]) == 1 else "each"
         text = (f"Also up to {tokens(p['settings']['max-context'])} tokens" + (", with the chat in RAM" if p["fit"]["history"] else "")
                 + (f". Keeps 1 GB of {card} card free and u" if p["spare"] else ". U") + "nloads the model after 10 minutes without a question")
-        return text + ("" if p["fit"]["fit"] == "good" else f". {verdict(p['fit'])}")
+        return text + rest(p)
     text = f"A chat can have up to {tokens(p['settings']['max-context'])} tokens. {takes(p['fit'])}" + (", with the chat in RAM" if p["fit"]["history"] else "")
-    return text + ("" if p["fit"]["fit"] == "good" else f". {verdict(p['fit'])}")
+    return text + rest(p)
+
+
+def rest(p: dict) -> str:
+    """What is not plain good about a choice of settings."""
+    cards = "the card" if len(p["fit"]["cards"]) == 1 else "the cards"
+    return (f". {verdict(p['fit'])}" if p["fit"]["fit"] != "good" or p["fit"].get("near") else "") + (
+        f". Close other programs before the start: they use {memory(p['busy'])} of {cards}" if p.get("busy") else "")
+
+
+def refused(answer: dict) -> str:
+    """The program's answer to settings that do not fit (setup_plan.ask)."""
+    longest = f"The longest chat that fits has {answer['context']:,} tokens" if answer["context"] else "No chat fits with these settings"
+    return f"This does not fit: {answer['why']}. {longest}"
 
 
 def basis(context: int) -> str:
@@ -138,9 +151,13 @@ def short(name: str, f: dict) -> str:
 
 
 def verdict(f: dict) -> str:
+    return how_it_fits(f) + (". This is close to the limit: the start will tell for certain" if f.get("near") and f["fit"] != "no" else "")
+
+
+def how_it_fits(f: dict) -> str:
     if f["verdict"] == "short":
         return (f"Not recommended: a chat of {tokens(f['wanted'])} tokens does not fit, {tokens(f['context'])} does"
-                + (f". {verdict({**f, 'verdict': f['slower']})}" if f["slower"] else ""))
+                + (f". {how_it_fits({**f, 'verdict': f['slower']})}" if f["slower"] else ""))
     over, chat = memory(f["over"]), f"for a chat of {tokens(f['context'])} tokens"
     cards = ("the card's" if len(f["cards"]) == 1 else "the cards'") + f" {sum(f['cards'])} GB"
     return {

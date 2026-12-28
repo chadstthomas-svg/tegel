@@ -58,6 +58,13 @@ The numbers are calculated from the sizes of the model's parts, for a chat of 12
 - **Not recommended: ... does not fit, ... does:** the file runs only with chats of up to the second length, and the numbers are for that one.
 - **Does not fit:** even that is not enough, and the size cannot be chosen. About 0.6 GB of each card count as taken by the driver and a desktop.
 
+- **This is close to the limit: the start will tell for certain:** setup's own sum leaves less than 5 % of the memory.
+
+This is setup's sum, from the files' sizes. When the pack is made, setup asks the program itself, with the function that its start uses
+(`--gpu-plan`): settings that would not start are not offered, and the chat gets the longest length that does. Values you set yourself are
+asked about too. If they fit only once other programs give back the cards' memory, setup says how much. So far only Nemotron Cascade 3 has
+such an answer on cards before RTX 40; for the other models setup's sum stands.
+
 Qwen4-35B-A3B also has an n-gram table that stays in the file: 11 GB in the two smaller sizes, 20 GB in the others. A token waits for its
 rows unless RAM has kept them, so RAM beyond the shown number still helps.
 

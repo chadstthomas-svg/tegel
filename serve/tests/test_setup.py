@@ -106,7 +106,8 @@ def test_what_fits_and_what_does_not():
     chat = "for a chat of 128K tokens"
     assert fit("qwen4/UD-IQ4_XS", report(R3070)) == (table.GOOD, "5.3 GB VRAM, 19 GB RAM", "Fits")
     assert fit("qwen4/UD-IQ4_XS", report(R3070, ram=15.5, free=13)) == (table.SLOW, "5.3 GB VRAM, 19 GB RAM", "Slower: 6.2 GB are read from the SSD")
-    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "7.4 GB VRAM, 14 GB RAM", "Slower: 7.4 GB run from RAM")
+    assert fit("muse/GSQ-RCO-IQ3_S", report(R3070)) == (table.SLOW, "7.4 GB VRAM, 14 GB RAM",
+                                                           "Slower: 7.4 GB run from RAM. This is close to the limit: the start will tell for certain")
     assert fit("muse/GSQ-RCO-IQ3_S", report(card(0, "RTX 3090", "8.6", 24)))[0] == table.GOOD
     assert fit("muse/GSQ-RCO-IQ3_S", report(G1660)) == (table.NO, "", f"Does not fit: needs 7.2 GB VRAM {chat}, 5.4 GB of the card's 6 GB are usable")
     assert fit("inkling2/IQ4_NL", report(R3070))[2] == "Slower: a full chat leaves no room for experts on the card, so the CPU computes them"
@@ -322,6 +323,9 @@ if "--list-flags" in sys.argv:
     print({flags!r})
 elif sys.argv[1] == "doctor":
     print(open({report!r}).read())
+elif sys.argv[1] == "--gpu-plan":
+    import plans
+    print(json.dumps({{"memory": plans.answer(dict(zip(sys.argv[2::2], sys.argv[3::2])))}}))
 elif sys.argv[1] == "serve":
     import http.server
     port = json.load(open(sys.argv[3]))["server"]["port"]
@@ -490,7 +494,7 @@ def test_a_pack_that_is_there_comes_first(pc, tmp_path, monkeypatch):
     rows = arrive(pc, "choose")["models"]
     assert [(m["id"], m["installed"]) for m in rows] == [("flash-next/GSQ-RCO-IQ3_XXS", True), ("qwen4", False)]    # and not a second time below
     pc.begin(rows[0]["size"])
-    assert pc.view()["state"] == "settings"
+    arrive(pc, "settings")
     pc.back()
     (tmp_path / "models/q.basalt").unlink()
     assert not any(m["installed"] for m in pc.view()["models"])
