@@ -51,10 +51,11 @@ The last two are dense: they have no experts.
 | [24 Draft with a part of the output matrix](#24-the-models-own-drafter) | yes | - | - | - | - | yes | **COULD** |
 | [25 Read n-gram rows ahead](#25-read-n-gram-rows-ahead) | yes | yes | - | - | - | - | - |
 | [26 Page-locked memory](#26-page-locked-memory-huge-pages) | yes | yes | yes | yes | yes | yes | yes |
-| [27 Ask for several cache cells before the first is used](#27-ask-for-several-cache-cells-before-the-first-is-used) | yes | yes | tried | yes | yes | yes | tried (i) |
+| [27 Ask for several cache cells before the first is used](#27-ask-for-several-cache-cells-before-the-first-is-used) | yes | yes | tried | yes | yes | yes | yes (i) |
 | [28 A block keeps its weights while many rows pass](#28-a-block-keeps-its-weights-while-many-rows-pass) | (j) | (j) | (j) | (j) | yes | (j) | (j) |
 | [29 Fixed places in a RAM too small for all experts](#29-fixed-places-in-a-ram-too-small-for-all-experts) | yes | yes | (k) | (k) | (k) | - | - |
 | [35 Small tables on the card, not in host memory](#35-small-tables-on-the-card-not-in-host-memory) | yes | yes | yes | yes | yes | - | - |
+| [37 Written rows in 16 bits](#37-written-rows-in-16-bits) | (m) | (m) | (m) | (m) | (m) | (m) | yes |
 
 - (a) Not in chunks of over 2,048 rows on one card: see the limits of 2.
 - (b) Windows of up to 64 rows. From 8 or 9 rows the CPU was too slow on the two machines measured, and the window crosses the link whole.
@@ -64,10 +65,11 @@ The last two are dense: they have no experts.
 - (f) Never timed with this model.
 - (g) On by default with two cards. One card was not measured, so there it is off by default.
 - (h) Only while the model's drafter is loaded. Without one the window is one row.
-- (i) Its tensor-core prompt kernel has it. The FP32 kernel of GTX cards and of a few rows was tried with it: see 27.
+- (i) Not its drafter's layers, which were slower with it.
 - (j) Its small FP32 products of a prompt (norms, gates, low-rank parts) were not read for this.
 - (k) `RoutedExperts` decides expert by expert what the link, the CPU and the other card may take, and its experts change places. Fixed places are not tried there.
 - (l) Only in a run whose cards have no tensor cores (GTX 10, GTX 16): see 1.
+- (m) Not tried. It pays only for weights of the types IQ1 to IQ3, and needs a KL comparison for each model.
 
 ## Experts and the link
 
@@ -356,6 +358,23 @@ points, lower bound -1.11 over 597 rows, against a limit of -0.3).
   tokens 333 to 253, 59 to 68 tokens 513 to 405; RTX 2070 SUPER 275 to 199, 387 to 297, 610 to 464; both cards 230 to 151, 253 to 210, 365 to 324. GTX 1080, the first prompt of a process:
   18 tokens 480 to 247 ms, 37 tokens 832 to 491, 63 tokens 1,154 to 808. The idea is Basalt's, which reads a short part through its decode
   windows (Basalt-Ampere 4aaccf2ab: 38 tokens in 258 ms on the RTX 3070 with windows of 8 rows); the code is Tegel's own.
+
+### 37 Written rows in 16 bits
+- **What:** most of an FP32 product with weights of the types IQ1 to IQ3 is turning their table entries into floats. The entries stay signed bytes
+  instead, the activations become 16-bit codes (two bytes, a scale every 256 values), and byte dot products add 256 values up exactly. One
+  float step follows per 256 values, so a row's bits are its own, alone and in a window.
+- **When:** every matrix of those types is on the cards. The CPU has no such rows yet. K types and IQ4_XS stay FP32: they are cheap to decode and
+  were slower this way.
+- **Where:** `src/oldgpu/int_rows.*`, `int_block.cuh`, through `Dense` (`Room::few`). Muse has it.
+- **Kernel alone,** IQ3_S, 4096 x 4096, FP32 and 16 bits. RTX 3070: 1 row 0.036 and 0.028 ms, 4 rows 0.058 and 0.051, 8 rows 0.070 and 0.078,
+  16 rows 0.134 and 0.109. RTX 2070 SUPER: 0.054 and 0.051, 0.087 and 0.088, 0.162 and 0.138, 0.269 and 0.247.
+- **In the engine,** Muse GSQ-RCO-IQ3_S without the drafter, wholly on one RTX A4000, 72 conversations of 1,000 to 32,500 tokens, 128 rows written
+  after each while another run used the box's second card, half of each arm on either card (4578300d9 against 173b315b1): 55.8 to 51.0 ms a row after
+  900 to 2,700 tokens, 58.5 to 53.5 after 29,000 to 32,000.
+  RTX 3070 with RTX 2070 SUPER: 43.0 and 43.4 ms after 2,048 and 8,192 tokens, with the drafter 32.0 and 34.8; not a timed run. The timed run before it,
+  without this and without 27 in Muse, had 47.6 and 47.8, with the drafter 32.2 and 35.8.
+- **Output:** changes it. The same 72 conversations, 9,216 rows, KL divergence to the BF16 model: 0.11499 with either, one-sided bound of the
+  difference +0.00001, first choice right 89.87 and 89.85 %. With 8-bit codes, on 36 of them: +0.00275 over FP32, more than the limit of +0.002.
 
 ### 16 Recurrence beside the next products
 - **What:** a recurrence has few threads and long waits. On a second stream the next piece's products fill the card.

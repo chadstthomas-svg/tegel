@@ -5,6 +5,7 @@
 #include "basalt/artifact/dequant.hpp"
 #include "basalt/core/on_device.hpp"
 #include "backend/common/lowbit_decode.hpp"
+#include "model/conversation_session.hpp"
 #include "oldgpu/blocks.hpp"
 #include "oldgpu/pack_form.hpp"
 #include "oldgpu/rows.hpp"
@@ -124,7 +125,7 @@ bool Stage::buffers(std::string& err) {
             !mem_.take_host(logits_h_, V, err))
             return false;
     }
-    mem_.room.rows = static_cast<int>(P);
+    mem_.room.rows = static_cast<int>(P), mem_.room.few = s_.few_codes ? model::Conversation::kExactRows : 0;
     return s_.hosted == 0 || mem_.take_host(host_rows_, kDivided * E, err);
 }
 
