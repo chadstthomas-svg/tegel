@@ -318,7 +318,7 @@ std::vector<model::ConversationCells> Model::cells(int64_t positions) const {
     std::vector<std::pair<int, model::ConversationCells>> found;
     for (const Stage* t : stages_)
         for (const Stage::Cells& c : t->full_cells())
-            found.emplace_back(c.slot, basalt::oldgpu::cells_of(t->device(), positions, pack_.geo.n_head_kv, pack_.geo.head_dim, {{c.k, t->cell_bytes()}, {c.v, t->cell_bytes()}}));
+            found.emplace_back(c.slot, basalt::oldgpu::cells_of(t->device(), positions, pack_.geo.n_head_kv, pack_.geo.head_dim, {{c.k, t->cell_bytes()}, {c.v, t->cell_bytes()}}, static_cast<int>(kv_)));
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<model::ConversationCells> all;
     for (auto& f : found) all.push_back(std::move(f.second));
