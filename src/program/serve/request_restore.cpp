@@ -108,6 +108,40 @@ void Request::respell_prompt() {
     n = grown;
 }
 
+/// The most tokens this prompt has once respell_prompt() has put held ids in it: what the admission backs cells for. It asks
+/// every conversation the respell may take, before the restore has chosen the slot, so it may name more than is needed.
+int64_t Request::respelled_length() {
+    if (runtime_.o.prompt_cache <= 0 || geni || ppl != nullptr || !runtime_.text_tokenizer_note.empty()) return n;
+    const bool cvec = cvec_wanted();
+    const std::vector<int32_t> prompt(ids.begin(), ids.end());
+    const auto bytes = [this](int32_t id) { return runtime_.token_bytes(id); };
+    const int64_t first_image = runtime_.req_imgs.empty() ? -1 : runtime_.req_imgs.front().start;
+    const int64_t ctx = runtime_.admit_slot >= 0 ? runtime_.slot_context(runtime_.admit_slot) : runtime_.o.max_context;
+    const int64_t want = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : max_new;
+    int64_t most = n;
+    const auto offer = [&](const std::vector<int32_t>& held) {
+        const HeldMeet m = meet_held(prompt.data(), n, held.data(), (int64_t) held.size(), true, bytes);
+        if (respell_refusal(m, HeldMeet{}, n, want, ctx, req_clip, first_image, INT64_MAX) == RespellRefusal::Eligible)
+            most = std::max(most, respell_grown(m, n));
+    };
+    const auto chain = [&](const std::vector<ConvCheckpoint>& checks) {
+        for (const ConvCheckpoint& c : checks) if (c.imgs.empty()) offer(c.ids);
+    };
+    if (runtime_.cvec_cached == cvec) {
+        if (runtime_.live_ok && runtime_.live_imgs.empty()) offer(runtime_.live);
+        chain(runtime_.checks);
+    }
+    for (const BSlot& sl : runtime_.bs) {
+        if (sl.active || !sl.cached || sl.cvec != cvec) continue;
+        if (sl.imgs.empty()) offer(sl.ids);
+        chain(sl.checks);
+    }
+    runtime_.conversations->each_live_ids(cvec, offer);
+    runtime_.conversations->each_checkpoint_ids(cvec, offer);
+    if (runtime_.disk.enabled()) runtime_.disk.each_live_ids(cvec, offer);
+    return most;
+}
+
 Flow Request::restore() {
     mark_first_phase(FirstTokenTiming::Other);
     runtime_.ckd_finish();   // a save that a request left behind (an error, a cancel) lands before anything moves

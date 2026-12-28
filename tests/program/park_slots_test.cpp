@@ -1,5 +1,5 @@
 // tests/program/park_slots_test.cpp - what the server does with a chat that leaves for RAM, by its number of batch slots: a
-// model of one conversation has none (every old card's), a pooled one has one. The server's own park_current on cells in host memory.
+// model of one conversation has none (on old cards all but Qwen4 on one card), a pooled one has one. The server's own park_current on cells in host memory.
 #include "session_runtime.hpp"
 
 #include "basalt/program/flag_rules.hpp"

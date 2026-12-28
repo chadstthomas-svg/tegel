@@ -11,10 +11,15 @@ namespace basalt::program::serve {
 Flow SessionRequest::admit_room() {
     const int b = runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot >= 0 ? runtime_.admit_slot : 0;
     const int cap = ppl != nullptr ? max_verify_window() : max_window();
-    const int64_t want = std::min<int64_t>(n + cap, runtime_.o.max_context);
+    // a held reply may stand in the prompt in more pieces than the client's text has: cells for those too, unless they are what
+    // the memory lacks
+    int64_t want = std::min<int64_t>(respelled_length() + cap, runtime_.o.max_context);
+    const int64_t least = std::min<int64_t>(n + cap, runtime_.o.max_context);
     const bool batch = runtime_.admit_slot >= 0;
     mark_first_phase(FirstTokenTiming::Other);
-    const basalt::model::Result r = batch ? rt_.pool_admit(b, want) : rt_.pool_back(b, want, b != 0);
+    const auto back = [&](int64_t positions) { return batch ? rt_.pool_admit(b, positions) : rt_.pool_back(b, positions, b != 0); };
+    basalt::model::Result r = back(want);
+    if (want > least && r.status == basalt::model::Status::Refused) r = back(want = least);
     mark_first_phase(FirstTokenTiming::Kv);
     if (r.ok()) {
         runtime_.admit_backed = want;
