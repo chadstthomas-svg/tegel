@@ -35,6 +35,7 @@ public:
         if (ended && c_.error() == kReadStopped) {   // as at a chunk's end: the caller sees its own stop
             read = c_.settle() || c_.error() == kReadStopped ? Result{} : Result{Status::Error, c_.error()};   // a card's own fault stays one
         }
+        if (!read.ok()) (void) c_.settle();   // another card may still be asking
         if (r.stop) c_.stop_when(nullptr);
         c_.coming({});
         aside_at_[0] = aside_at_[1] = -1;   // whichever way the read ended, its copies are not checkpoints of the next one
@@ -67,6 +68,7 @@ public:
                               !(c_.sets_aside() && copies < 2 && better_next(r, keep, at + n));
             while (here && keep != r.keep.end() && *keep <= end) ++keep;
             if (here && c_.sets_aside()) c_.aside(copy);
+            as_kept_ = std::min(as_kept_, r.pos + at);
             if (!c_.feed(r.tokens + at, n, true)) return {Status::Error, c_.error()};
             if (!hand_aside()) return {Status::Error, kNotTaken};
             if (here && c_.sets_aside()) {
@@ -109,6 +111,7 @@ public:
         if (r.n_tokens < 1 || r.n_tokens > c_.lookup_rows())
             return {Status::NotImplemented, "this runtime decodes up to " + std::to_string(c_.lookup_rows()) + " tokens at a time"};
         if (Result s = seek(r.pos, r.n_tokens); !s.ok()) return s;
+        as_kept_ = std::min(as_kept_, r.pos);
         if (!c_.feed(r.tokens, r.n_tokens, false)) return {Status::Error, c_.error()};
         window_from_ = r.pos;
         rows_.resize(static_cast<size_t>(r.n_tokens));
@@ -268,7 +271,10 @@ public:
         for (size_t i = 0; i < layers.size(); ++i)
             for (size_t j = 0; j < layers[i].parts.size(); ++j)
                 add_pieces(pieces, layers[i], j, *parts_of(kv[i])[j], 0);
-        return c_.move_cells(pieces, false) ? Result{} : no_copy();
+        as_kept_ = 0;
+        if (!c_.move_cells(pieces, false)) return no_copy();
+        as_kept_ = positions;
+        return {};
     }
     /// The cells of a request's positions, asked before its read and before each of its windows: a runtime that lacks the
     /// room refuses the request and keeps what it held.
@@ -322,7 +328,10 @@ public:
         const auto sink = [&](size_t layer, int part, uint64_t at, const uint8_t* p, uint64_t n) {
             return c_.copy_cells(layers[layer].device, layers[layer].parts[static_cast<size_t>(part)].at + at, p, n, false);
         };
-        return kv.read(sink, err) ? Result{} : Result{Status::Error, err.empty() ? no_copy().message : err};
+        as_kept_ = 0;
+        if (!kv.read(sink, err)) return {Status::Error, err.empty() ? no_copy().message : err};
+        as_kept_ = positions;
+        return {};
     }
 
     ExpertCounts expert_counts() const override { return c_.expert_counts(); }
@@ -394,10 +403,11 @@ private:
         std::vector<CellPiece> pieces;
         kv.clear();
         const bool given = start != nullptr && *start;
-        if (given && (again || !continues(**start, layers, positions))) {
+        if (given && (again || !continues(**start, layers, positions) || (*start)->tokens() > as_kept_)) {   // written below it since: another chat's cells
             if (!again || !begins_with(held, **start)) start->reset();
         } else if (start != nullptr && !*start && !again && root != nullptr && static_cast<int64_t>(root->ids.size()) <= positions) {
             *start = new_start(*root, layers, pieces);
+            as_kept_ = std::max(as_kept_, (*start)->tokens());
         }
         for (size_t i = 0; i < layers.size(); ++i) {
             core::ConversationKv& to = kv.emplace_back(std::move(layers[i].shape));
@@ -522,6 +532,7 @@ private:
     int64_t window_from_ = 0;                // where the last window starts
     static constexpr const char* kLost = "the state was lost when a read was stopped, and no checkpoint has been restored";
     bool lost_ = false;                      // a read was stopped inside a chunk: its position says nothing about the state
+    int64_t as_kept_ = 0;                    // the cells below it are those of the last restore, or of the start made since
     std::vector<int32_t> history_;           // of every row of the window
     int history_len_ = 0;
     int32_t anchor_ = -1;                    // what draft_end() drafts from
