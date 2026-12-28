@@ -615,13 +615,14 @@ void test_norm_rope() {
 
 /// Attention over selected cells: rows of very different widths, a masked page, both pool formats.
 /// A row alone has the same bits, but not in the prompt arithmetic, which is close to it for any number of rows.
-void test_qsa_attention(int64_t H, int64_t KV, int64_t D, int rows, bool prompt, bool fp32 = false) {
+/// `exact`: queries a half holds, so that the prompt arithmetic rounds the softmax weights alone.
+void test_qsa_attention(int64_t H, int64_t KV, int64_t D, int rows, bool prompt, bool fp32 = false, bool exact = false) {
     const int64_t PS = 256, pages = 9, cap = 2051;
     const int widths[] = {3, prompt ? 256 : 64, 257, prompt ? 1500 : 20, 2051};
     ext::cuda::prompt_arithmetic(prompt);
     for (const ext::QsaKvMode mode : {ext::QsaKvMode::F16, ext::QsaKvMode::INT8}) {
         const std::string kind = mode == ext::QsaKvMode::F16 ? "qsa F16" : "qsa INT8";
-        const std::string name = kind + " " + std::to_string(H) + "/" + std::to_string(KV) + " x" + std::to_string(rows) + (fp32 ? " FP32" : "");
+        const std::string name = kind + " " + std::to_string(H) + "/" + std::to_string(KV) + " x" + std::to_string(rows) + (fp32 ? " FP32" : "") + (exact ? " exact" : "");
         const size_t n = static_cast<size_t>(pages * KV * PS * D);
         std::vector<int32_t> table(static_cast<size_t>(pages));
         for (int64_t i = 0; i < pages; ++i) table[static_cast<size_t>(i)] = static_cast<int32_t>((i * 4 + 1) % pages);
@@ -640,7 +641,10 @@ void test_qsa_attention(int64_t H, int64_t KV, int64_t D, int rows, bool prompt,
             vs[i] = math::f32_to_fp16(0.02f + 0.0001f * static_cast<float>(i % 70));
         }
         const size_t nq = static_cast<size_t>(rows * H * D), nk = static_cast<size_t>(rows * KV * D);
-        const std::vector<float> q = randn(nq), qf = randn(2 * nq), kk = randn(nk), vv = randn(nk);
+        std::vector<float> q = randn(nq);
+        if (exact)
+            for (float& v : q) v = std::round(v * 64.0f) / 64.0f;
+        const std::vector<float> qf = randn(2 * nq), kk = randn(nk), vv = randn(nk);
         std::vector<int32_t> ids(static_cast<size_t>(rows * cap), -1), steps(static_cast<size_t>(rows * ext::kQsaStepCount));
         for (int r = 0; r < rows; ++r) {
             const int pos = static_cast<int>(pages * PS) - rows + r;
@@ -690,8 +694,10 @@ void test_qsa_attention(int64_t H, int64_t KV, int64_t D, int rows, bool prompt,
         d.stream = bstream();
         run(ops->qsa_prompt_attn(*device, plan, d), "qsa_prompt_attn");
         const auto ga = fetch(da, nq), gg = fetch(dg, nq);
-        compare(name + " attention", ga, want, 2e-5);
-        compare(name + " gated", gg, want_g, 2e-5, &want);   // the gate halves the rms, not the attention's largest error
+        // queries and weights rounded to FP16 once: half of 2^-10 of values up to 4, the rms is 0.3; the weights alone (measured 1.7e-3)
+        const double tol = !prompt || fp32 ? 2e-5 : exact ? 2.5e-3 : 1e-2;
+        compare(name + " attention", ga, want, tol);
+        compare(name + " gated", gg, want_g, tol, &want);   // the gate halves the rms, not the attention's largest error
         if (prompt) {
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < 20; ++i) ops->qsa_prompt_attn(*device, plan, d);
@@ -2260,6 +2266,7 @@ int main(int argc, char** argv) {
     test_row_moe(QuantFormat::IQ4_XS, QuantFormat::Q4_K), test_row_moe(QuantFormat::BF16, QuantFormat::F16);
     test_row_moe(QuantFormat::F32, QuantFormat::IQ3_S);
     test_qsa_attention(16, 2, 256, 5, false), test_qsa_attention(24, 2, 256, 5, false);
+    test_qsa_attention(16, 2, 256, 75, true, false, true), test_qsa_attention(24, 2, 256, 129, true, false, true);   // last: the tests before keep their random inputs
     bench_row_tokens();
     bench_linear();
     std::printf("RESULT: %s (%d checks, %d failed)\n", fails == 0 ? "PASS" : "FAIL", checks, fails);

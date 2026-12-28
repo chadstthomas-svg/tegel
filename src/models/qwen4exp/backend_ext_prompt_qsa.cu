@@ -4,7 +4,7 @@
 // Eight adjacent rows walk the union of their selected blocks once per KV head, so a key and a value are read once for
 // eight rows and eight query heads.  Adapted from kernels/qsa_prompt_union*.cu, itself from NInfer (Apache-2.0, see
 // THIRD_PARTY_LICENSES).  Differences: only m16n8k8 products, which every one of these cards has, and a union wide
-// enough for eight rows that share nothing.
+// enough for eight rows that share nothing.  Queries and softmax weights are FP16, as there (Basalt-Ampere 4aaccf2ab).
 #include "models/qwen4exp/backend_ext_prompt_qsa.hpp"
 
 #include "basalt/core/device.hpp"
@@ -131,8 +131,6 @@ __device__ __forceinline__ uint32_t pack(float lo, float hi) {
     return *reinterpret_cast<const uint32_t*>(&h);
 }
 __device__ __forceinline__ float2 unpack(uint32_t h) { return __half22float2(*reinterpret_cast<const __half2*>(&h)); }
-/// What rounding x to a half leaves over.
-__device__ __forceinline__ float left(float x) { return x - __half2float(__float2half_rn(x)); }
 
 #if __CUDA_ARCH__ >= 750
 __device__ __forceinline__ void load2(uint32_t (&r)[2], uint32_t at) {
@@ -208,32 +206,25 @@ __global__ void __launch_bounds__(256) qsa_union_attn_kernel(Args a) {
     const UnionBlock* blocks = reinterpret_cast<const UnionBlock*>(at + sizeof(UnionHead));
     const int row = tile * kRows + warp;
 
-    // a query is the sum of two halves, and so is a weight below: one half alone costs accuracy on long prompts
-    uint32_t q[2][kDim / 16][2];
-#pragma unroll
-    for (int part = 0; part < 2; ++part) {
-        for (int i = tid; i < kRows * kHeads * (kDim / 8); i += 256) {
-            const int line = i / (kDim / 8), d = i % (kDim / 8) * 8, r = tile * kRows + line / kHeads, h = line % kHeads;
-            uint4 v = make_uint4(0u, 0u, 0u, 0u);
-            if (r < a.rows && h < heads) {
-                const float4* src = reinterpret_cast<const float4*>(a.q + (static_cast<int64_t>(r) * a.heads + head0 + h) * kDim + d);
-                float4 x = src[0], y = src[1];
-                if (part == 1) {
-                    x = make_float4(left(x.x), left(x.y), left(x.z), left(x.w));
-                    y = make_float4(left(y.x), left(y.y), left(y.z), left(y.w));
-                }
-                v = make_uint4(pack(x.x, x.y), pack(x.z, x.w), pack(y.x, y.y), pack(y.z, y.w));
-            }
-            *reinterpret_cast<uint4*>(s.q + line * kDim + spread(line, d)) = v;
+    // queries and, below, softmax weights are rounded to FP16 once, as in Basalt's prompt attention
+    uint32_t q[kDim / 16][2];
+    for (int i = tid; i < kRows * kHeads * (kDim / 8); i += 256) {
+        const int line = i / (kDim / 8), d = i % (kDim / 8) * 8, r = tile * kRows + line / kHeads, h = line % kHeads;
+        uint4 v = make_uint4(0u, 0u, 0u, 0u);
+        if (r < a.rows && h < heads) {
+            const float4* src = reinterpret_cast<const float4*>(a.q + (static_cast<int64_t>(r) * a.heads + head0 + h) * kDim + d);
+            const float4 x = src[0], y = src[1];
+            v = make_uint4(pack(x.x, x.y), pack(x.z, x.w), pack(y.x, y.y), pack(y.z, y.w));
         }
-        __syncthreads();
-#pragma unroll
-        for (int k = 0; k < kDim / 16; ++k) {
-            const int line = warp * kHeads + (lane & 7);
-            load2(q[part][k], shared_at(s.q + line * kDim + spread(line, k * 16 + ((lane >> 3) & 1) * 8)));
-        }
-        __syncthreads();
+        *reinterpret_cast<uint4*>(s.q + line * kDim + spread(line, d)) = v;
     }
+    __syncthreads();
+#pragma unroll
+    for (int k = 0; k < kDim / 16; ++k) {
+        const int line = warp * kHeads + (lane & 7);
+        load2(q[k], shared_at(s.q + line * kDim + spread(line, k * 16 + ((lane >> 3) & 1) * 8)));
+    }
+    __syncthreads();
 
     float acc[kDim / 16][4] = {};
     float top[2] = {-INFINITY, -INFINITY}, sum[2] = {0.0f, 0.0f};
@@ -287,8 +278,7 @@ __global__ void __launch_bounds__(256) qsa_union_attn_kernel(Args a) {
                         uint32_t key[4];
                         const int line = n * 16 + (lane & 15);
                         load4(key, shared_at(s.k + line * kDim + spread(line, k * 16 + (lane >> 4) * 8)));
-                        product(some, key, q[0][k]);
-                        product(some, key, q[1][k]);
+                        product(some, key, q[k]);
                     }
 #pragma unroll
                     for (int j = 0; j < 4; ++j)
@@ -322,17 +312,17 @@ __global__ void __launch_bounds__(256) qsa_union_attn_kernel(Args a) {
                 }
             }
             // from the keys' rows to the columns the next product reads, times the values' scales
-            uint32_t weight[2][kKeys / 16][2];
+            uint32_t weight[kKeys / 16][2];
             const auto weigh = [&](int n, int of) {
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < 2; ++j) {
                     const int key = n * 16 + gid + (j % 2) * 8;
                     const float scale = Int8 ? s.v_scale[key][of] : 1.0f;
                     const float x = p[n][j % 2 * 2] * scale, y = p[n][j % 2 * 2 + 1] * scale;
-                    const uint32_t mine = j < 2 ? pack(x, y) : pack(left(x), left(y));
+                    const uint32_t mine = pack(x, y);
                     const uint32_t lo = __shfl_sync(0xffffffffu, mine, lid * 8 + gid / 2);
                     const uint32_t hi = __shfl_sync(0xffffffffu, mine, lid * 8 + gid / 2 + 4);
-                    weight[j / 2][n][j % 2] = __byte_perm(lo, hi, (gid & 1) != 0 ? 0x7632 : 0x5410);
+                    weight[n][j] = __byte_perm(lo, hi, (gid & 1) != 0 ? 0x7632 : 0x5410);
                 }
             };
             sum[0] = fmaf(sum[0], keep[0], part[0]);
@@ -348,8 +338,7 @@ __global__ void __launch_bounds__(256) qsa_union_attn_kernel(Args a) {
                     uint32_t value[4];
                     const int line = k * 16 + (lane & 7) + (lane >> 4) * 8;
                     load4_turned(value, shared_at(s.v + line * kDim + spread(line, n * 16 + ((lane >> 3) & 1) * 8)));
-                    product(acc[n], value, weight[0][k]);
-                    product(acc[n], value, weight[1][k]);
+                    product(acc[n], value, weight[k]);
                 }
             }
         }
