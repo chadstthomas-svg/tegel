@@ -5653,10 +5653,15 @@ bool OldGpuQwen4Runtime::feed(const int32_t* tokens, int n, bool prompt) {
     }
     history_tokens_.resize(static_cast<size_t>(position_));
     history_tokens_.insert(history_tokens_.end(), tokens, tokens + n);
-    if (!run_chunk(history_tokens_, n, position_, prompt)) return false;
+    // A short part goes through the rows' path a few tokens at a time: one read of the weights serves them, where the
+    // chunk's exact products take a token's time for each.
+    const int piece = long_ ? n : std::min(n, kRowTokens);
+    for (int done = 0; done < n; done += last_rows_) {
+        last_rows_ = std::min(piece, n - done);
+        if (!run_chunk(history_tokens_, last_rows_, position_, prompt)) return false;
+        position_ += last_rows_;
+    }
     if (!timing_) report_host("prompt chunk");
-    position_ += n;
-    last_rows_ = n;
     return true;
 }
 
