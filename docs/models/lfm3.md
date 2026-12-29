@@ -63,3 +63,26 @@ one text (documentation and source code) on an RTX 2060, prompts read in chunks 
   16 and of 512 rows.
 
 The kernels have a test of their own, `lfm3_oldgpu_parity`, against double precision.
+
+## Speed
+
+RTX 2060 6 GB (172 W, PCIe 3.0 x16) that also drives a desktop, through the server, greedy, commit 9211044b2. Prompts of random words read cold, then
+128 tokens written, two runs each:
+
+| Pack | Prompt tokens | Reading, tok/s | Writing, tok/s |
+|---|---|---|---|
+| without the drafter, context 32,768 | 1,784 and 1,790 | 6,478 and 6,015 | 164.0 and 162.8 |
+| | 14,255 and 14,281 | 6,207 and 6,120 | 147.5 and 148.7 |
+| with it, context 16,384 | 1,786 and 1,777 | 6,300 and 5,768 | 171.9 and 149.5 |
+| | 14,201 | 6,001 and 5,817 | 107.6 and 119.6 |
+
+What the drafter gains depends on the text. Whole replies of up to 500 tokens to short questions, two runs each:
+
+| Reply | Without the drafter | With it |
+|---|---|---|
+| a story | 166 and 166 tok/s | 202 and 201 |
+| a calculation in steps | 174 and 174 | 362 and 362 |
+| new code | 187 and 188 | 396 and 407 |
+| a file written again with one change | 436 and 444 | 1,338 and 1,429 |
+
+After a long prompt of random words it lost: the drafts are rarely right there, and a refused window costs more than a token.
